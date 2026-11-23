@@ -1,0 +1,5 @@
+schema_version: 1
+name: "jet_server (VM build)"
+version: "0.3"
+website: https://pub.dev/packages/jet_server
+description: "jet_server, the variant the benchmark lists for the Dart VM; the platform kit builds every Dart framework the same way; the handler receives the raw request bytes and returns the response bytes (routing and JSON by hand)."

@@ -1,0 +1,5 @@
+schema_version: 1
+name: "jet_server"
+version: "0.3"
+website: https://pub.dev/packages/jet_server
+description: "jet_server compiled to a native executable (AOT); the handler receives the raw request bytes and returns the response bytes (routing and JSON by hand)."

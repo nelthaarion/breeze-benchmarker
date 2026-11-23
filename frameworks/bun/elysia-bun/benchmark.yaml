@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Elysia (Bun)"
+version: "1.4"
+website: https://elysiajs.com
+description: "Elysia on Bun with typed handlers (query/params/body/headers/set); workers bind with reusePort."

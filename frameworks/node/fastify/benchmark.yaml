@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Fastify"
+version: "5.x"
+website: https://fastify.dev
+description: "Fastify with logging disabled (framework defaults otherwise)."

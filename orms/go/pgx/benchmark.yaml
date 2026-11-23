@@ -1,0 +1,8 @@
+schema_version: 1
+name: pgx
+version: "5.x"
+website: https://github.com/jackc/pgx
+description: >-
+  Baseline, not an ORM: the canonical SQL executed verbatim through pgx (pgxpool).
+  Shows how much overhead each ORM adds on top of the driver.
+raw_sql: [orm_single, orm_multiple, orm_complex, orm_insert, orm_bulk_insert, orm_update, orm_delete, orm_relations]

@@ -1,0 +1,11 @@
+schema_version: 1
+name: BreezeORM
+version: "main"
+website: https://github.com/nelthaarion/breezeorm
+description: >-
+  BreezeORM's native query builder (Model[T].Where/OrderBy/Limit/Offset/Find/Create/Delete) for single,
+  multiple, insert, delete and relations, running on the native pgx driver through its own pgxadapter
+  (orm.OpenDriver(pgxadapter.Open(pool))). The correlated-subquery join, the multi-row INSERT ... RETURNING and the
+  UPDATE ... SET views = views + 1 are executed through the adapter's pgx pool with the canonical SQL.
+notes: BreezeORM defaults (compiled-plan and statement caches only cache SQL, never results). Pool size comes from the platform.
+raw_sql: [orm_complex, orm_bulk_insert, orm_update]

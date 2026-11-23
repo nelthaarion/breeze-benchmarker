@@ -1,0 +1,23 @@
+# PLATFORM-OWNED (see .github/CODEOWNERS). Defines how every Node.js framework is built, run and linted.
+# A framework directory contains only handlers: server.js, package.json (+ lockfile) and benchmark.yaml.
+id: node
+name: Node.js
+allowed_files: ["*.js", "*.cjs", "*.mjs", "package.json", "package-lock.json", "benchmark.yaml", "README.md"]
+required_files: ["benchmark.yaml", "package.json", "server.js"]
+reserved_files: ["zz_launcher.js"]      # platform-owned: starts server.js once per CPU
+source_globs: ["*.js", "*.cjs", "*.mjs", "package.json"]
+max_files: 12
+max_file_bytes: 65536
+max_total_bytes: 262144
+forbidden:
+  - {pattern: '(require|import|from)\s*\(?\s*[''"](node:)?(child_process|worker_threads|cluster|dgram|net|tls|vm|v8|inspector|repl)[''"]', message: "module not allowed (processes, threads, raw sockets, VM, V8 tuning); the platform already runs one worker per CPU"}
+  - {pattern: 'process\.(binding|dlopen)|\beval\s*\(|new\s+Function\s*\(', message: "dynamic code / native bindings are not allowed"}
+  - {pattern: '\.node[''"]', message: "native addons are not allowed"}
+  - {pattern: 'NODE_OPTIONS|setFlagsFromString|--max-old-space|--expose-gc', message: "runtime tuning is applied by the platform"}
+  - {pattern: '"(preinstall|install|postinstall|prepare|prepublish\w*)"\s*:', message: "lifecycle scripts are not allowed in package.json"}
+  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+  - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+  - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+env_patterns: ['process\.env\.([A-Za-z0-9_]+)', 'process\.env\[\s*[''"]([A-Za-z0-9_]+)[''"]\s*\]']
+dynamic_env: ['process\.env\[\s*[^''"\s\]]', '\{[^}]*\}\s*=\s*process\.env', '\.\.\.\s*process\.env', 'Object\.\w+\(\s*process\.env']
+allowed_env: [PORT]

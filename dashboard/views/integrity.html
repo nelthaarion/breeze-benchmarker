@@ -1,0 +1,24 @@
+{{define "content"}}
+<div class="wrap">
+  <div class="page-head">
+    <p class="crumbs"><a href="/">Overview</a> / Integrity</p>
+    <div class="row">
+      <div><p class="eyebrow"><i></i>{{.Data.Verified}} of {{.Data.Total}} verified</p><h1>Every audit, in the open</h1>
+      <p class="sub">{{.Data.Verified}} of {{.Data.Total}} implementations passed every check.{{if .Data.Updated}} Last measured {{.Data.Updated}}.{{end}} Pick an implementation to see its provenance, static lint, route check, randomised conformance cases and, for ORMs, the SQL audit.</p></div>
+    </div>
+  </div>
+
+  <div class="filters" style="margin-top:1.6rem">
+    <details class="combo field"><summary>{{range .Data.Options}}{{if .Selected}}<span style="display:inline-flex;align-items:center;gap:.5rem"><span class="dot {{.LangClass}}"></span>{{.Name}} <i class="lang">{{.Language}} &middot; {{.Kind}}</i></span>{{end}}{{end}}</summary>
+      <div class="combo-panel">
+        <form class="search" role="search" onsubmit="return false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" placeholder="Search by name, language or type" data-filter aria-label="Search implementations" autocomplete="off"></form>
+        <div class="opts">{{range .Data.Options}}<a class="opt {{.LangClass}}{{if .Selected}} on{{end}}" href="{{.Href}}" data-item data-search="{{.Search}}"><span class="dot"></span>{{.Name}} <i class="lang">{{.Language}}</i><span class="st">{{if .OK}}{{component "badge" (map "text" "verified" "class" "verified")}}{{else}}{{component "badge" (map "text" "failed" "class" "bad")}}{{end}}</span></a>{{end}}</div>
+      </div>
+    </details>
+  </div>
+  {{if .Data.Attention}}<div class="attn"><small>Needs attention:</small>{{range .Data.Attention}}<a href="{{.Href}}">{{.Name}}</a>{{end}}</div>{{end}}
+
+  <div style="margin-top:1.4rem">{{component "integrity" (map "items" .Data.Chosen "open" "yes")}}</div>
+  {{with .Data.Env}}<div class="sec-head"><div><h3>Measured on</h3></div></div><div class="panel-box">{{component "kv" (map "items" .)}}</div>{{end}}
+</div>
+{{end}}

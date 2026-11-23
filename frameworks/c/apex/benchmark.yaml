@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Apex"
+version: "1.3"
+website: https://github.com/xdearboy/apex
+description: "Apex C HTTP server with its router (apex_get / apex_post); JSON bodies built by a small shared header."

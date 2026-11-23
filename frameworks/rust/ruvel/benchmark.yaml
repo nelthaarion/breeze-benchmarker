@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Ruvel"
+version: "0.10"
+website: https://crates.io/crates/ruvel
+description: "Ruvel router with Response::json; bodies built with serde_json."

@@ -1,0 +1,31 @@
+# PLATFORM-OWNED (see .github/CODEOWNERS). Every Go ORM shares ONE platform-written HTTP harness
+# (routing, parameter parsing, JSON), so the only difference between ORMs is the data-access code
+# they contribute: a type implementing harness.Store, constructed by `func NewStore(harness.Config)`.
+id: go
+name: Go
+allowed_files: ["*.go", "go.mod", "go.sum", "benchmark.yaml", "README.md"]
+required_files: ["benchmark.yaml"]
+required_symbols: ['func NewStore\(']
+reserved_files: ["zz_*.go", "main.go"]   # main.go is provided by the platform
+source_globs: ["*.go"]
+max_files: 12
+max_file_bytes: 65536
+max_total_bytes: 262144
+forbidden:
+  - {pattern: 'func main\(', message: "main() is provided by the platform harness"}
+  - {pattern: '"(os/exec|syscall|unsafe|plugin|net/rpc|runtime/debug|os/signal|net/http)"', message: "import not allowed (processes, syscalls, GC tuning, HTTP is the harness' job)"}
+  - {pattern: '^\s*"net"\s*$', message: "raw network access is not allowed"}
+  - {pattern: 'import\s+"C"', message: "cgo is not allowed"}
+  - {pattern: '//go:(linkname|embed)', message: "go:linkname / go:embed are not allowed"}
+  - {pattern: 'GOMAXPROCS|SetGCPercent|SetMemoryLimit|runtime\.GC\(', message: "runtime tuning is applied by the platform"}
+  - {pattern: '(?i)\b(synchronous_commit|fsync|full_page_writes|session_replication_role|pg_sleep|set\s+local|listen\s+\w+|prepare\s+\w+\s+as)\b', message: "database session/engine tuning is not allowed: the database is shared and fixed"}
+  - {pattern: '(?i)\b(create|alter|drop)\s+(temp\w*|unlogged|table|index|view|function|trigger|extension|role|database|system)\b', message: "DDL is not allowed"}
+  - {pattern: '(?i)\b(sync\.Map|redis|memcache\w*|bigcache|ristretto|groupcache|freecache|go-cache|lru)\b', message: "result caching is not allowed: every request must query the database"}
+  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+  - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+  - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+env_patterns: ['(?:os\.Getenv|os\.LookupEnv)\(\s*"([A-Za-z0-9_]+)"\s*\)']
+dynamic_env: ['(?:os\.Getenv|os\.LookupEnv|os\.ExpandEnv)\(\s*[^"\s)]', 'os\.Environ\(\)']
+allowed_env: []                         # configuration arrives through harness.Config, never the environment
+file_rules:
+  - {file: go.mod, pattern: '(?m)^module bench\s*$', message: "the module must be named bench"}

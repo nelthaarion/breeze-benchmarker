@@ -1,0 +1,5 @@
+schema_version: 1
+name: "micro-web"
+version: "0.3"
+website: https://crates.io/crates/micro-web
+description: "micro-web router (path-parameter + extractor handlers) on tokio; bodies built with serde_json."

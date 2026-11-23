@@ -1,0 +1,5 @@
+schema_version: 1
+name: "http.zig"
+version: "e8272bf"
+website: https://github.com/karlseguin/http.zig
+description: "http.zig router with req.query()/req.header()/res.json (framework defaults otherwise)."

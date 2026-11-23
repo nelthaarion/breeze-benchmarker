@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Jooby"
+version: "4.5"
+website: https://jooby.io
+description: "Jooby on Netty (event-loop mode, default headers off) with ctx.query/ctx.header/ctx.body; Jackson for bodies."

@@ -1,0 +1,117 @@
+{{define "content"}}
+<section class="hero"><div class="wrap hero-grid">
+  <div class="hero-copy">
+    <p class="eyebrow"><i></i>Open web benchmarks</p>
+    <h1>Fast is easy to claim. <em>Here it is measured, audited and ranked.</em></h1>
+    <p class="lede">Web frameworks and ORMs, driven at constant request rates and held to identical rules. A number only counts after randomised audits have verified every response.</p>
+    <div class="cta">
+      {{if .Data.Frameworks}}<a class="btn" href="/frameworks">Explore frameworks</a>{{end}}
+      {{if .Data.ORMs}}<a class="btn ghost" href="/orms">Explore ORMs</a>{{end}}
+      <a class="btn ghost" href="/compare/frameworks">Compare</a>
+    </div>
+    {{if .Data.Updated}}<p class="fine">Last measured {{.Data.Updated}}</p>{{end}}
+    <div class="hero-meta"><span>◷ audited responses only</span><span>⬡ identical rig &amp; rules</span><span>✓ reproducible runs</span></div>
+  </div>
+  <div class="board seg-tabs {{if not .Data.ORMs}}single{{end}}{{if not .Data.Frameworks}} single{{end}}">
+    <input type="radio" name="hs" id="hs-fw" {{if .Data.Frameworks}}checked{{end}}>
+    <input type="radio" name="hs" id="hs-orm" {{if not .Data.Frameworks}}checked{{end}}>
+    <div class="board-top"><h3>The podium right now</h3>
+      <div class="tabrow"><label for="hs-fw">Frameworks</label><label for="hs-orm">ORMs</label></div></div>
+    <div class="panels">
+      {{with .Data.Frameworks}}<div class="panel p-fw">
+        <div class="podium">{{range .Top}}<div class="pod p{{.Rank}} {{.LangClass}}"><svg class="mi big" role="img" aria-label="Rank {{.Rank}}"><use href="#medal-{{.Rank}}" width="100%" height="100%"/></svg><b>{{.Name}}</b><i class="lang">{{.Language}}</i><span class="pc">{{.Score}}</span><small>{{.Wins}} endpoint wins</small><span class="step"></span></div>{{end}}</div>
+        {{if .Rest}}{{component "lanes" (map "rows" .Rest "empty" "")}}{{end}}
+        <a class="more" href="{{.Link}}">All {{.Total}} frameworks &rarr;</a>
+      </div>{{end}}
+      {{with .Data.ORMs}}<div class="panel p-orm">
+        <div class="podium">{{range .Top}}<div class="pod p{{.Rank}} {{.LangClass}}"><svg class="mi big" role="img" aria-label="Rank {{.Rank}}"><use href="#medal-{{.Rank}}" width="100%" height="100%"/></svg><b>{{.Name}}</b><i class="lang">{{.Language}}</i><span class="pc">{{.Score}}</span><small>{{.Wins}} endpoint wins</small><span class="step"></span></div>{{end}}</div>
+        {{if .Rest}}{{component "lanes" (map "rows" .Rest "empty" "")}}{{end}}
+        <a class="more" href="{{.Link}}">All {{.Total}} ORMs &rarr;</a>
+      </div>{{end}}
+    </div>
+  </div>
+</div></section>
+
+<div class="wrap">
+  <div class="stats">
+    {{range .Data.Stats}}<div class="stat"><b data-countup>{{.Value}}</b><span>{{.Label}}</span></div>{{end}}
+  </div>
+
+  <div class="seg-tabs glance {{if not .Data.ORMs}}single{{end}}{{if not .Data.Frameworks}} single{{end}}">
+    <input type="radio" name="gl" id="gl-fw" {{if .Data.Frameworks}}checked{{end}}>
+    <input type="radio" name="gl" id="gl-orm" {{if not .Data.Frameworks}}checked{{end}}>
+    <div class="sec-head"><div><p class="eyebrow"><i></i>At a glance</p><h2>The whole field in four pictures</h2>
+      <p>Where every implementation stands: capacity on each endpoint, how the languages share the wins, how speed trades against latency and what a request costs in energy.</p></div>
+      <div class="tabrow"><label for="gl-fw">Frameworks</label><label for="gl-orm">ORMs</label></div></div>
+    <div class="panels">
+      {{with .Data.Frameworks}}<div class="panel p-fw"><div class="glance-grid">
+        <div class="card span2"><p class="viz-t">Capacity heat map</p>
+          <div class="hm" role="img" aria-label="Capacity of the best implementations on every endpoint, shaded by closeness to the best">
+            <div class="row head"><span class="nm"></span>{{range .HeatHead}}<em>{{.}}</em>{{end}}</div>
+            {{range .Heat}}<div class="row {{.LangClass}}"><span class="nm">{{.Name}}</span>{{range .Cells}}<i style="--v:{{.Pct}}" title="{{.Title}}"></i>{{end}}</div>{{end}}
+          </div>
+          <div class="key"><span>weaker</span><b></b><span>best on the endpoint</span></div></div>
+        <div class="card"><p class="viz-t">Endpoint wins by language</p>{{if .Donut}}<div class="donut" data-chart="donut" data-payload="{{.Donut}}"></div>{{end}}</div>
+        <div class="card span2"><p class="viz-t">Speed against latency</p>
+          {{if .Scatter}}<div class="scatter" data-chart="scatter" data-payload="{{.Scatter}}"></div><p class="fine" style="margin:.4rem 0 0">Overall score against the geometric mean of p99 latency. The best corner is bottom right: fast and low-latency.</p>{{else}}<p class="fine">Not enough implementations with latency data yet.</p>{{end}}</div>
+        <div class="card"><p class="viz-t">Energy per request</p>
+          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol><p class="fine" style="margin:.5rem 0 0">Lowest first. Package energy above the idle baseline, attributed by CPU share (a model, see How it works).</p>{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
+      </div></div>{{end}}
+      {{with .Data.ORMs}}<div class="panel p-orm"><div class="glance-grid">
+        <div class="card span2"><p class="viz-t">Capacity heat map</p>
+          <div class="hm" role="img" aria-label="Capacity of the best ORMs on every endpoint, shaded by closeness to the best">
+            <div class="row head"><span class="nm"></span>{{range .HeatHead}}<em>{{.}}</em>{{end}}</div>
+            {{range .Heat}}<div class="row {{.LangClass}}"><span class="nm">{{.Name}}</span>{{range .Cells}}<i style="--v:{{.Pct}}" title="{{.Title}}"></i>{{end}}</div>{{end}}
+          </div>
+          <div class="key"><span>weaker</span><b></b><span>best on the endpoint</span></div></div>
+        <div class="card"><p class="viz-t">Endpoint wins by language</p>{{if .Donut}}<div class="donut" data-chart="donut" data-payload="{{.Donut}}"></div>{{end}}</div>
+        <div class="card span2"><p class="viz-t">Speed against latency</p>
+          {{if .Scatter}}<div class="scatter" data-chart="scatter" data-payload="{{.Scatter}}"></div><p class="fine" style="margin:.4rem 0 0">Overall score against the geometric mean of p99 latency. The best corner is bottom right: fast and low-latency.</p>{{else}}<p class="fine">Not enough implementations with latency data yet.</p>{{end}}</div>
+        <div class="card"><p class="viz-t">Energy per request</p>
+          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol><p class="fine" style="margin:.5rem 0 0">Lowest first, including PostgreSQL's share. Per database operation is on the ORM pages.</p>{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
+      </div></div>{{end}}
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <div><p class="eyebrow"><i></i>Capacity</p><h2>Fastest on every endpoint</h2>
+    <p>Each endpoint is overloaded until it stops scaling; the highest sustained requests per second wins. Only implementations that passed every audit are ranked.</p></div>
+  </div>
+  <div class="seg-tabs {{if not .Data.ORMWinners}}single{{end}}{{if not .Data.Winners}} single{{end}}">
+    <input type="radio" name="wn" id="wn-fw" {{if .Data.Winners}}checked{{end}}>
+    <input type="radio" name="wn" id="wn-orm" {{if not .Data.Winners}}checked{{end}}>
+    <div class="tabrow"><label for="wn-fw">Frameworks</label><label for="wn-orm">ORMs</label></div>
+    <div class="panels" style="margin-top:1rem">
+      {{if .Data.Winners}}<div class="panel p-fw champs">{{range .Data.Winners}}<a class="champ {{.LangClass}}" href="{{.Link}}"><span class="ct"><span class="method">{{.Method}}</span>{{.Name}}</span><svg class="mi" aria-hidden="true"><use href="#medal-1" width="100%" height="100%"/></svg><b class="cw"><span class="dot"></span>{{.Winner}}</b><span class="cv">{{.Value}} <small>req/s</small></span><span class="cg">{{.Margin}}</span></a>{{end}}</div>{{end}}
+      {{if .Data.ORMWinners}}<div class="panel p-orm champs">{{range .Data.ORMWinners}}<a class="champ {{.LangClass}}" href="{{.Link}}"><span class="ct"><span class="method">{{.Method}}</span>{{.Name}}</span><svg class="mi" aria-hidden="true"><use href="#medal-1" width="100%" height="100%"/></svg><b class="cw"><span class="dot"></span>{{.Winner}}</b><span class="cv">{{.Value}} <small>req/s</small></span><span class="cg">{{.Margin}}</span></a>{{end}}</div>{{end}}
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <div><p class="eyebrow"><i></i>Integrity</p><h2>Why the numbers hold up</h2>
+    <p>Benchmarks are easy to game. These are the rules that make that hard, and every implementation's audit record is public.</p></div>
+    <a class="btn ghost small" href="/integrity">See every audit</a>
+  </div>
+  <div class="pillars">
+    <div class="pillar"><span class="pic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5L16 9.5"/></svg></span>
+      <h3>One build recipe</h3><p>Contributors never supply a Dockerfile. Every implementation is built by the same platform-owned recipe, in a sandbox with no internet access.</p></div>
+    <div class="pillar"><span class="pic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="18" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span>
+      <h3>Randomised audits</h3><p>Responses are checked against inputs that are never the same twice, so a canned or cached answer fails. Routes outside the contract must be rejected.</p></div>
+    <div class="pillar"><span class="pic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span>
+      <h3>The same SQL, witnessed</h3><p>PostgreSQL itself fingerprints every statement an ORM runs. It must match the canonical query: no hidden cache, no skipped work.</p></div>
+    <div class="pillar"><span class="pic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+      <h3>Probes under load</h3><p>While the load runs, separate probe requests keep verifying correctness, and latency is corrected for coordinated omission.</p></div>
+  </div>
+
+  <div class="band">
+    <div><h2>Put your contenders head to head</h2><p>Pick any frameworks or ORMs and compare them in charts: capacity, latency, CPU, memory and more.</p></div>
+    <div class="cta">
+      {{if .Data.Frameworks}}<a class="btn dark" href="/compare/frameworks">Compare frameworks</a>{{end}}
+      {{if .Data.ORMs}}<a class="btn ghost" href="/compare/orms">Compare ORMs</a>{{end}}
+    </div>
+  </div>
+
+  {{with .Data.Env}}<div class="sec-head"><div><h3>Measured on</h3></div></div>
+  <div class="panel-box">{{component "kv" (map "items" .)}}</div>{{end}}
+</div>
+{{end}}

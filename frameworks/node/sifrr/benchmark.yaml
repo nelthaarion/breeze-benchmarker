@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Sifrr"
+version: "0.0.9"
+website: https://github.com/sifrr/sifrr
+description: "@sifrr/server App (a uWebSockets.js wrapper: get/post/any routes); one worker per CPU from the platform."

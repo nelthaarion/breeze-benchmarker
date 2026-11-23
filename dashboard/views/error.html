@@ -1,0 +1,9 @@
+{{define "content"}}
+<section class="wrap page-head" style="padding-bottom:3rem">
+  <p class="eyebrow"><i></i>Benchmarks</p>
+  <h1>No results to show yet</h1>
+  <p class="sub" style="margin-bottom:1.2rem">Results appear here as soon as the first benchmark has been published. Please check back shortly.</p>
+  {{if .Data.Error}}<div class="notice info">{{.Data.Error}}</div>{{end}}
+  <p><a class="btn" href="/">Back to the overview</a></p>
+</section>
+{{end}}

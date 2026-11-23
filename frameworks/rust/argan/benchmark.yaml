@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Argan"
+version: "0.1"
+website: https://github.com/argan-rs/argan
+description: "Argan resource tree on hyper-util with its Json and query-parameter extractors."

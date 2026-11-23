@@ -1,0 +1,1499 @@
+diff --git a/.env.example b/.env.example
+index ce7310d..a77cf82 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,4 +1,5 @@
+-# Copy to .env (`make setup` does that and generates a token). Everything here is optional.
++# Copy to .env (`make setup` creates the file for the API). These are resource ceilings, not reservations.
++# Docker Engine / Docker Desktop VM must expose at least 8 CPUs and 16 GiB RAM for benchmark execution.
+ 
+ # Only needed for the optional HTTP API (`make api`): a random secret of at least 16 characters.
+ # The engine refuses to start the API without it. Generate one with: openssl rand -hex 24
+@@ -11,14 +12,22 @@ BENCH_API_TOKEN=
+ # Dashboard: the interface to publish on. Use 127.0.0.1 behind a reverse proxy.
+ # DASHBOARD_BIND=0.0.0.0
+ 
+-# The system under test gets the WHOLE machine by default (no CPU quota, no core pinning).
+-# Set these only to deliberately emulate a smaller one; they are part of the result fingerprint.
+-# BENCH_SUT_CPUS=4
+-# BENCH_SUT_CPUSET=2-5
+-# BENCH_LOADGEN_CPUSET=0-1
+-# BENCH_SUT_MEMORY=2g
++# 8-CPU / 16-GiB benchmark host. These are per-container upper limits, not dedicated resources:
++# the runner, PostgreSQL and active SUT share the Docker Engine's actual 8 CPUs / 16 GiB.
++BENCH_RUNNER_CPUS=8
++BENCH_RUNNER_MEMORY=4g
++BENCH_POSTGRES_CPUS=4
++BENCH_POSTGRES_MEMORY=8g
++BENCH_SUT_CPUS=8
++BENCH_SUT_MEMORY=16g
+ 
+-# Database pool (connections in total per ORM, whatever the language), SQL audit mode and build parallelism.
++# Optional pinning. Specify CPU IDs that actually exist in Docker's VM; leave empty by default.
++# For 8 exposed CPUs, a possible split is BENCH_LOADGEN_CPUSET=0-1 and BENCH_SUT_CPUSET=2-7,
++# but choose IDs using the VM's real CPU topology. Do not copy that example blindly.
++# BENCH_SUT_CPUSET=
++# BENCH_LOADGEN_CPUSET=
++
++# Database pool, SQL audit mode and build parallelism.
+ # BENCH_DB_POOL_SIZE=10
+ # BENCH_SQL_AUDIT=enforce
+ # BENCH_BUILD_PARALLEL=4
+diff --git a/README.md b/README.md
+index 24e4d62..47076f1 100644
+--- a/README.md
++++ b/README.md
+@@ -20,15 +20,33 @@ orms/<language>/<orm>/               only a data-access class (+ benchmark.yaml)
+ ## Quick start
+ 
+ ```bash
+-make up            # dashboard on http://localhost:3000 (empty until results exist; needs nothing else)
+-make bench         # PARTIAL: benchmark only what is new or changed, publish results.json, exit
+-make bench-full    # FULL: measure everything from scratch
++make up                    # dashboard on http://localhost:3000
++scripts/run-partial.sh     # PARTIAL: only new/changed implementations and missing endpoints
++scripts/run-full.sh        # FULL: remeasure every selected implementation
++# Windows: scripts\run-partial.bat or scripts\run-full.bat
+ ```
+ 
++The scripts check Docker Compose and require the Docker Engine/VM to expose at least **8 CPUs and 16 GiB RAM**.
++`run-partial` and `run-full` pass `-threads 4` (the default load-generator allocation for an 8-CPU host); extra
++`benchd run` flags can be appended, for example `scripts/run-full.sh -frameworks go-gin -endpoints json`. Existing
++`.env` values override `.env.example`; an existing `BENCH_SUT_MEMORY=4g` must be changed to `16g`. Clear any stale CPU pinning such as `BENCH_SUT_CPUSET=2-9` / `BENCH_LOADGEN_CPUSET=0-1` when the Docker VM exposes only 8 CPUs; those IDs are out of range or leave too few cores. Pinning is disabled by default.
++
+ Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). On **arm64**, upstream
+ wrk2's bundled LuaJIT does not build: run the runner as `linux/amd64` or build with
+ `--build-arg WRK2_REPO=<arm64-capable fork>`. Copy `.env.example` to `.env` (`make setup` does) for optional settings.
+ 
++### Cleanup
++
++```sh
++scripts/clean-all.sh        # asks for the exact word DELETE
++scripts/clean-all.sh --yes  # non-interactive
++# Windows: scripts\clean-all.bat (or scripts\clean-all.bat /y)
++```
++
++Full cleanup removes this Compose project's containers, local images, internal networks and named `bench-data` /
++`bench-results` volumes (including run history and published results). Export any results you need first. It does not run a
++global `docker system prune` and does not delete unrelated Docker images or volumes.
++
+ ### On a native Linux host (needed for energy)
+ 
+ Only Docker is installed on the host: Engine with Compose v2 and BuildKit, plus `make` and `git`. PostgreSQL (the
+@@ -50,18 +68,23 @@ make export-file               # results/results.json, to serve on a dashboard o
+ ## Roles and security
+ 
+ ```
+- you ──make bench──▶  runner  (profile "bench": one-shot container, NO ports, NO listener)
+-                        │  docker.sock (builds + starts the implementations)      writes
+-                        ├──▶ benchnet (internal, no internet): PostgreSQL + every system under test
+-                        └──▶ results.json ─────────────────────────────────┐ (volume "bench-results")
+- visitors ──▶ dashboard (public, read-only, no socket, no DB, not on benchnet) ◀┘ reads, reloads on change
++ you ──run script──▶ runner (one-shot: no ports/listener; Docker socket for build/run)
++                         ├── benchnet (internal): probes/control + SUT↔PostgreSQL traffic
++                         ├── benchload (internal): wrk2 ──load──▶ SUT load-network IP
++                         └── results.json ─────────────────────────────┐ (bench-results volume)
++ visitors ──▶ dashboard (read-only, separate frontend network) ◀─────┘
++
++ SUT containers are attached to BOTH benchnet and benchload; PostgreSQL is benchnet-only.
+ ```
+ 
+ * **The dashboard cannot reveal the runner.** It has no connection to it, and `results.json` contains finished results
+   only: no queued/running/failed runs, progress, stages, containers or API. Anything the runner is doing stays inside it.
+-* **The runner is the only component that touches `docker.sock`** (root-equivalent), and nothing can reach it: `make bench`
+-  starts it on demand, it has no published port and no network listener, and it exits when the run is done. It runs on
+-  the internal `benchnet` network, so it has no route to the internet either.
++* **The runner is the only component that touches `docker.sock`** (root-equivalent), and nothing can reach it: the run
++  scripts start it on demand, it has no published port and no network listener, and it exits when the run is done.
++  `benchnet` carries control/probe and database traffic. `benchload` is a second internal bridge: wrk2 explicitly targets
++  each SUT's IP on this network, so benchmark request traffic does not share the control/database bridge. The direct-IP
++  URL preserves the old virtual-host semantics with an explicit `Host: bench-framework-...` header. Both bridges are
++  `internal: true` (no internet route).
+ * **Optional HTTP API** (`make api`) for scripts: published on `127.0.0.1:8000` only, and `benchd serve` refuses to start
+   unless `BENCH_API_TOKEN` (>= 16 characters, `make setup` generates one) is set. With a token *every* call except
+   `/health` needs it (reads too), and `/health` reveals nothing. Run bodies are validated (unknown fields rejected, bounded
+@@ -85,7 +108,9 @@ load levels, threads, ...), and the benchmark machine (CPU model/count, memory,
+ fingerprint is stored with every result. Details that keep the comparison honest:
+ 
+ * Implementations are still **built** in a partial run (cached builds take seconds) so a moved base-image tag or a floating
+-  dependency is noticed and triggers a new measurement.
++  dependency is noticed and triggers a new measurement. Each SUT image tag includes the manifest version and source hash;
++  the stored fingerprint also includes the immutable Docker `ImageID`. Before every measured phase, the old named SUT
++  container is removed and a new container is started from the freshly inspected image.
+ * All implementations of a suite are compared at **the same offered load** (a fraction of the slowest valid one). If a new
+   or changed implementation moves that reference, the carried-over results keep their audits and capacity numbers but their
+   fixed-rate levels are measured again; unchanged reference: nothing is repeated.
+@@ -107,25 +132,34 @@ endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load
+ payload_values, large_items, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+ `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+ 
+-## Whole-machine benchmarking
++## Whole-machine benchmarking (8 CPUs / 16 GiB)
++
++The target Docker Engine/VM must expose at least **8 logical CPUs and 16 GiB RAM**. The engine checks this at startup and
++both run scripts fail early when the resource envelope is smaller. Defaults are ceilings: runner `8 CPU / 4 GiB`,
++PostgreSQL `4 CPU / 8 GiB`, each SUT `8 CPU / 16 GiB`. They are not reservations and the active containers still share
++the host's actual 8 CPUs and 16 GiB; for repeatable results, close other workloads and avoid memory pressure/OOM.
++
++The runner and SUT are capped for a consistent environment. Optional `BENCH_LOADGEN_CPUSET` and `BENCH_SUT_CPUSET`
++can separate wrk2 from SUT CPU cores; CPU IDs must exist inside the Docker VM. Do not assume Windows host CPU indexes
++map directly to Docker Desktop's VM CPU indexes.
+ 
+-No implementation is limited to a number of CPU cores (`--cpus`) or pinned to particular cores by default, so each one
+-can use everything the machine has. To keep that comparison fair across runtimes:
++To keep comparisons fair across runtimes:
+ 
+ * **Node.js** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
+   single-threaded runtime is not compared with multi-core Go. Contributors may not use `cluster`/threads themselves.
+ * **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections *in total*; the Node launcher splits
+   them across its workers.
+-* **wrk2 threads** scale with the machine (half the logical CPUs, 2-16, chosen so every connection level divides evenly:
+-  wrk2 would otherwise silently drop the remainder). The old fixed 2 threads would have become the bottleneck.
+-* Memory stays capped (default 2 GB) for every implementation. To deliberately emulate a smaller machine set
+-  `BENCH_SUT_CPUS`, `BENCH_SUT_CPUSET` or `BENCH_LOADGEN_CPUSET`; they are part of the result fingerprint.
++* **wrk2 threads** default to half the logical CPUs (2-16), reduced as needed so each connection level divides evenly;
++  the supplied 8-CPU scripts pin this to 4 threads. This is the load generator's thread count, not a claim that it always
++  avoids being the bottleneck: `loadgen_bound` is reported when wrk2 itself saturates.
++* SUT memory defaults to a 16-GiB ceiling (not a reservation). `BENCH_SUT_CPUS`, `BENCH_SUT_MEMORY`,
++  `BENCH_SUT_CPUSET` and `BENCH_LOADGEN_CPUSET` are included in the result fingerprint.
+ 
+ ## Repository layout
+ 
+ ```
+ frameworks/
+-  go/    _platform/{language.yaml,Dockerfile,benchstats.go}                gin/  nethttp/
++  go/    _platform/{language.yaml,Dockerfile,benchstats.go}                breeze/ gin/ gofiber/ nethttp/
+   node/  _platform/{language.yaml,Dockerfile,launcher.js}                  express/  fastify/
+ orms/
+   queries.yaml                                                             canonical SQL (platform-owned)
+@@ -222,7 +256,7 @@ relative to the best, within one suite, for implementations valid on every endpo
+   host has CPUs left for the implementation.
+ * **`saturated`** (row tag) means a fixed-load run delivered less than 97 % of the requested rate: the implementation could
+   not keep up at that load.
+-* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 4, ORMs 5) is part of every result's fingerprint. Any change
++* **`methodVersion`** (`engine/internal/runner/reuse.go`, current: frameworks 5, ORMs 6) is part of every result's fingerprint. Any change
+   that can alter a result (audit rules, how windows are cut, energy attribution, how the ceiling is chosen) must bump it:
+   partial mode then measures everything again instead of carrying over numbers from older logic.
+ 
+@@ -418,6 +452,9 @@ RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py
+ 
+ * One host: load generator, SUT and PostgreSQL share a machine and, by default, all of its cores; keep the host quiet
+   (or pin cores with `BENCH_SUT_CPUSET` / `BENCH_LOADGEN_CPUSET` to separate them).
++* Startup verifies that the configured binary is **wrk2**, not ordinary `wrk`: its help must advertise constant-rate `-R`,
++  `--latency` and Lua `-s`. The output parser requires a positive recorded-window duration and falls back field-by-field to
++  the text report when an older/incomplete Lua JSON line omits `duration_us`; it never counts the calibration period as load.
+ * wrk2 is HTTP/1.1 without TLS, and its Lua request generation costs CPU on the load-generator side.
+ * Energy is modelled, needs native Linux with readable RAPL and is only comparable within one run on one machine (see
+   [Energy](#energy)); on Docker Desktop it is simply not available.
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 8383085..17311af 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -12,10 +12,10 @@ name: framework-bench
+ #              and useless without BENCH_API_TOKEN (>= 16 characters): the engine refuses to start without it.
+ #
+ # Networks
+-#   benchnet  INTERNAL (no route to the internet): PostgreSQL, the runner and every system under test live
+-#             here, so benchmarked code cannot phone home, download precomputed answers or proxy work.
+-#   frontend  the dashboard's network.
+-#   local     only the optional api service, so Docker can publish its port on the loopback interface.
++#   benchnet  INTERNAL (no route to the internet): PostgreSQL, runner control/probes and SUT database traffic.
++#   benchload INTERNAL and dedicated: runner + SUT only. wrk2 targets the SUT's IP on this bridge, not benchnet.
++#   frontend  dashboard only.
++#   local     only the optional API's loopback-published endpoint.
+ 
+ x-runner: &runner
+   build:
+@@ -23,16 +23,19 @@ x-runner: &runner
+   depends_on:
+     postgres:
+       condition: service_healthy
++  cpus: "${BENCH_RUNNER_CPUS:-8}"
++  mem_limit: "${BENCH_RUNNER_MEMORY:-4g}"
+   environment:
+     BENCH_DB_URL: postgres://bench:bench@postgres:5432/bench?sslmode=disable
+     BENCH_APP_DB_URL: postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable
+     BENCH_DOCKER_NETWORK: benchnet
+-    # No CPU quota and no core pinning by default: every implementation may use the whole machine.
+-    # Set these only to deliberately emulate a smaller one.
+-    BENCH_SUT_CPUS: "${BENCH_SUT_CPUS:-}"
++    BENCH_LOAD_DOCKER_NETWORK: benchload
++    # SUT ceilings reflect the 8-CPU / 16-GiB benchmark host. Runner and PostgreSQL
++    # have smaller ceilings below; all containers still share the same physical CPU/RAM pool.
++    BENCH_SUT_CPUS: "${BENCH_SUT_CPUS:-8}"
+     BENCH_SUT_CPUSET: "${BENCH_SUT_CPUSET:-}"
+     BENCH_LOADGEN_CPUSET: "${BENCH_LOADGEN_CPUSET:-}"
+-    BENCH_SUT_MEMORY: "${BENCH_SUT_MEMORY:-2g}"
++    BENCH_SUT_MEMORY: "${BENCH_SUT_MEMORY:-16g}"
+     BENCH_DB_POOL_SIZE: "${BENCH_DB_POOL_SIZE:-10}"
+     BENCH_SQL_AUDIT: "${BENCH_SQL_AUDIT:-enforce}"
+     BENCH_BUILD_PARALLEL: "${BENCH_BUILD_PARALLEL:-0}"
+@@ -65,6 +68,8 @@ services:
+   postgres:
+     profiles: [bench, api]
+     image: postgres:18-alpine
++    cpus: "${BENCH_POSTGRES_CPUS:-4}"
++    mem_limit: "${BENCH_POSTGRES_MEMORY:-8g}"
+     environment:
+       POSTGRES_USER: bench
+       POSTGRES_PASSWORD: bench
+@@ -104,7 +109,7 @@ services:
+     <<: *runner
+     profiles: [bench]
+     command: ["run"]
+-    networks: [benchnet]
++    networks: [benchnet, benchload]
+ 
+   api:
+     <<: *runner
+@@ -112,12 +117,15 @@ services:
+     command: ["serve"]
+     ports:
+       - "127.0.0.1:8000:8000"
+-    networks: [benchnet, local]
++    networks: [benchnet, benchload, local]
+ 
+ networks:
+   benchnet:
+     name: benchnet
+     internal: true
++  benchload:
++    name: benchload
++    internal: true
+   frontend: {}
+   local: {}
+ 
+diff --git a/engine/cmd/benchd/main.go b/engine/cmd/benchd/main.go
+index 28eeff0..23caff8 100644
+--- a/engine/cmd/benchd/main.go
++++ b/engine/cmd/benchd/main.go
+@@ -20,7 +20,6 @@ import (
+ 	"log/slog"
+ 	"net/http"
+ 	"os"
+-	"os/exec"
+ 	"os/signal"
+ 	"path/filepath"
+ 	"sort"
+@@ -39,6 +38,7 @@ import (
+ 	"benchplatform/internal/sqlaudit"
+ 	"benchplatform/internal/store"
+ 	"benchplatform/internal/sysmetrics"
++	"benchplatform/internal/wrk"
+ )
+ 
+ const usageText = `benchd - benchmark engine
+@@ -93,11 +93,34 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
+ 		return e, nil
+ 	}
+ 
+-	if _, err := exec.LookPath(cfg.Wrk2Bin); err != nil {
+-		log.Error("wrk2 binary not found: benchmarks cannot run", "path", cfg.Wrk2Bin)
++	if err := wrk.VerifyBinary(ctx, cfg.Wrk2Bin); err != nil {
++		return nil, fmt.Errorf("wrk2 preflight failed: %w", err)
++	}
++	if cfg.Network == "" || cfg.LoadNetwork == "" || cfg.Network == cfg.LoadNetwork {
++		return nil, fmt.Errorf("benchmark networks must be set and distinct (control=%q load=%q)", cfg.Network, cfg.LoadNetwork)
+ 	}
+ 	d := sysmetrics.NewDocker(cfg.DockerSock)
+-	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
++	d.Network, d.LoadNetwork, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.LoadNetwork, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
++	dockerInfo, err := d.Info(ctx)
++	if err != nil {
++		return nil, fmt.Errorf("cannot inspect Docker Engine resources: %w", err)
++	}
++	const minDockerMemory = uint64(16 << 30)
++	if dockerInfo.NCPU < 8 || dockerInfo.MemTotal < minDockerMemory {
++		return nil, fmt.Errorf("Docker Engine resource budget is too small: reports %d CPUs and %.1f GiB RAM; benchmark requires at least 8 CPUs and 16 GiB (increase Docker Desktop/VM resources)",
++			dockerInfo.NCPU, float64(dockerInfo.MemTotal)/(1<<30))
++	}
++	if err := platform.ValidateTargetLimits(cfg); err != nil {
++		return nil, err
++	}
++	if err := platform.ValidateCPUSetSeparation(cfg.LoadgenCPUSet, cfg.SUTCPUSet, dockerInfo.NCPU); err != nil {
++		return nil, err
++	}
++	for _, network := range []string{cfg.Network, cfg.LoadNetwork} {
++		if err := d.NetworkExists(ctx, network); err != nil {
++			return nil, fmt.Errorf("required Docker network %q is unavailable: %w", network, err)
++		}
++	}
+ 	rapl, reason := sysmetrics.OpenRAPL(cfg.RAPLPath)
+ 	if rapl == nil {
+ 		log.Info("power/energy metrics disabled", "reason", reason)
+@@ -444,7 +467,9 @@ func printSummary(run *model.Run) {
+ 		for r := range count {
+ 			reasons = append(reasons, r)
+ 		}
+-		sort.Slice(reasons, func(i, j int) bool { return count[reasons[i]] > count[reasons[j]] || (count[reasons[i]] == count[reasons[j]] && reasons[i] < reasons[j]) })
++		sort.Slice(reasons, func(i, j int) bool {
++			return count[reasons[i]] > count[reasons[j]] || (count[reasons[i]] == count[reasons[j]] && reasons[i] < reasons[j])
++		})
+ 		for i, r := range reasons {
+ 			if i == 3 {
+ 				fmt.Printf("      ... and %d more kind(s) of reason\n", len(reasons)-3)
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index 351fcf0..c05d5d3 100644
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -318,15 +318,17 @@ type Environment struct {
+ 
+ // Signature identifies the benchmark machine and its fixed limits. Two results are comparable (and one
+ // may stand in for the other in a partial run) only if their signatures are equal. It deliberately
+-// leaves out the kernel and Docker versions so a routine system update does not discard results, and it
+-// includes PostgreSQL only for ORMs: framework containers never see a database.
++// leaves out the kernel and Docker versions so a routine system update does not discard results. It
++// includes the Docker daemon resource envelope because it can change contention, and PostgreSQL only
++// for ORMs: framework containers never see a database.
+ func (e *Environment) Signature(withDB bool) string {
+ 	if e == nil {
+ 		return ""
+ 	}
+ 	h := sha256.New()
+-	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|wrk2=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
+-		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.Wrk2Commit, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
++	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|docker_ncpu=%d|docker_mem=%d|arch=%s|wrk2=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
++		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.DockerNCPU, e.DockerMemMB, e.Arch, e.Wrk2Commit,
++		e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+ 	if withDB {
+ 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
+ 	}
+diff --git a/engine/internal/model/model_test.go b/engine/internal/model/model_test.go
+index f3c6c7e..56f0a2c 100644
+--- a/engine/internal/model/model_test.go
++++ b/engine/internal/model/model_test.go
+@@ -61,6 +61,12 @@ func TestEnvironmentSignature(t *testing.T) {
+ 	if a.Signature(false) == b.Signature(false) {
+ 		t.Fatal("another core count is another machine")
+ 	}
++	b = *a
++	b.DockerNCPU = 8
++	b.DockerMemMB = 16 * 1024
++	if a.Signature(false) == b.Signature(false) {
++		t.Fatal("a different Docker VM resource budget must invalidate partial-run reuse")
++	}
+ 	var none *Environment
+ 	if none.Signature(true) != "" {
+ 		t.Fatal("unknown environment has no signature")
+diff --git a/engine/internal/platform/platform.go b/engine/internal/platform/platform.go
+index 3e73659..0796de0 100644
+--- a/engine/internal/platform/platform.go
++++ b/engine/internal/platform/platform.go
+@@ -3,35 +3,39 @@
+ package platform
+ 
+ import (
++	"fmt"
++	"math"
+ 	"os"
+ 	"runtime"
+ 	"strconv"
++	"strings"
+ )
+ 
+ type Config struct {
+-	Listen        string
+-	FrameworksDir string
+-	ORMsDir       string
+-	QueriesPath   string
+-	DataDir       string
+-	DockerSock    string
+-	Network       string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
+-	DBURL         string // engine's own superuser connection (resets, audits)
+-	AppDBURL      string // unprivileged role handed to ORM applications
+-	AppRole       string
+-	ResetSQL      string
+-	DBPoolSize    int
+-	SUTCPUs       string // "" = no CPU quota: every implementation may use the whole machine
+-	SUTMemory     string
+-	SUTCPUSet     string // "" = not pinned to particular cores
+-	LoadgenCPUSet string // "" = not pinned to particular cores
+-	RAPLPath      string
+-	Wrk2Bin       string
++	Listen         string
++	FrameworksDir  string
++	ORMsDir        string
++	QueriesPath    string
++	DataDir        string
++	DockerSock     string
++	Network        string // internal control/database network shared by the SUTs, PostgreSQL and engine
++	LoadNetwork    string // separate internal bridge dedicated to wrk2-to-SUT load traffic
++	DBURL          string // engine's own superuser connection (resets, audits)
++	AppDBURL       string // unprivileged role handed to ORM applications
++	AppRole        string
++	ResetSQL       string
++	DBPoolSize     int
++	SUTCPUs        string // "" = no CPU quota: every implementation may use the whole machine
++	SUTMemory      string
++	SUTCPUSet      string // "" = not pinned to particular cores
++	LoadgenCPUSet  string // "" = not pinned to particular cores
++	RAPLPath       string
++	Wrk2Bin        string
+ 	Wrk2CommitFile string
+-	SQLAudit      string // default mode: enforce | report | off
+-	APIToken      string // bearer token; when set every API call except /health needs it
+-	PublishDir    string // results.json is written here for the (standalone) dashboard; "" disables publishing
+-	BuildParallel int    // docker builds that may run at the same time (builds happen before any measurement)
++	SQLAudit       string // default mode: enforce | report | off
++	APIToken       string // bearer token; when set every API call except /health needs it
++	PublishDir     string // results.json is written here for the (standalone) dashboard; "" disables publishing
++	BuildParallel  int    // docker builds that may run at the same time (builds happen before any measurement)
+ }
+ 
+ func env(k, def string) string {
+@@ -57,13 +61,14 @@ func FromEnv() Config {
+ 		DataDir:        env("BENCH_DATA_DIR", "/data"),
+ 		DockerSock:     env("BENCH_DOCKER_SOCK", "/var/run/docker.sock"),
+ 		Network:        env("BENCH_DOCKER_NETWORK", "benchnet"),
++		LoadNetwork:    env("BENCH_LOAD_DOCKER_NETWORK", "benchload"),
+ 		DBURL:          env("BENCH_DB_URL", "postgres://bench:bench@postgres:5432/bench?sslmode=disable"),
+ 		AppDBURL:       env("BENCH_APP_DB_URL", "postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable"),
+ 		AppRole:        env("BENCH_APP_ROLE", "bench_app"),
+ 		ResetSQL:       env("BENCH_DB_RESET_SQL", "/db/reset.sql"),
+ 		DBPoolSize:     envInt("BENCH_DB_POOL_SIZE", 10),
+-		SUTCPUs:        env("BENCH_SUT_CPUS", ""),
+-		SUTMemory:      env("BENCH_SUT_MEMORY", "2g"),
++		SUTCPUs:        env("BENCH_SUT_CPUS", "8"),
++		SUTMemory:      env("BENCH_SUT_MEMORY", "16g"),
+ 		SUTCPUSet:      env("BENCH_SUT_CPUSET", ""),
+ 		LoadgenCPUSet:  env("BENCH_LOADGEN_CPUSET", ""),
+ 		RAPLPath:       env("BENCH_RAPL_PATH", "/sys/class/powercap"),
+@@ -75,3 +80,110 @@ func FromEnv() Config {
+ 		BuildParallel:  envInt("BENCH_BUILD_PARALLEL", min(4, max(1, runtime.NumCPU()/2))),
+ 	}
+ }
++
++// ValidateTargetLimits enforces the requested 8-CPU / 16-GiB SUT envelope. Docker limits are
++// ceilings, not reservations; the SUT still shares the host with wrk2 and PostgreSQL.
++func ValidateTargetLimits(c Config) error {
++	cpus, err := strconv.ParseFloat(strings.TrimSpace(c.SUTCPUs), 64)
++	if err != nil || math.IsNaN(cpus) || math.IsInf(cpus, 0) || cpus < 8 {
++		return fmt.Errorf("BENCH_SUT_CPUS must be at least 8 (got %q)", c.SUTCPUs)
++	}
++	memory, err := parseMemoryBytes(c.SUTMemory)
++	if err != nil {
++		return fmt.Errorf("invalid BENCH_SUT_MEMORY %q: %w", c.SUTMemory, err)
++	}
++	if memory < 16<<30 {
++		return fmt.Errorf("BENCH_SUT_MEMORY must be at least 16g (got %q)", c.SUTMemory)
++	}
++	return nil
++}
++
++// ValidateCPUSetSeparation validates Docker/taskset CPU-list syntax and rejects overlap when
++// both sides are pinned. Docker Engine's NCPU count defines the visible index range 0..NCPU-1.
++func ValidateCPUSetSeparation(loadgen, sut string, ncpu int) error {
++	load, err := parseCPUSet("BENCH_LOADGEN_CPUSET", loadgen, ncpu)
++	if err != nil {
++		return err
++	}
++	app, err := parseCPUSet("BENCH_SUT_CPUSET", sut, ncpu)
++	if err != nil {
++		return err
++	}
++	for id := range load {
++		if _, ok := app[id]; ok {
++			return fmt.Errorf("BENCH_LOADGEN_CPUSET and BENCH_SUT_CPUSET overlap on CPU %d; use disjoint CPU IDs or clear one setting", id)
++		}
++	}
++	return nil
++}
++
++func parseCPUSet(name, value string, ncpu int) (map[int]struct{}, error) {
++	out := make(map[int]struct{})
++	value = strings.TrimSpace(value)
++	if value == "" {
++		return out, nil
++	}
++	if ncpu < 1 {
++		return nil, fmt.Errorf("cannot validate %s without a positive Docker CPU count", name)
++	}
++	for _, part := range strings.Split(value, ",") {
++		part = strings.TrimSpace(part)
++		if part == "" {
++			return nil, fmt.Errorf("%s contains an empty CPU-list item", name)
++		}
++		first, last := 0, 0
++		if a, b, ok := strings.Cut(part, "-"); ok {
++			var err error
++			first, err = strconv.Atoi(strings.TrimSpace(a))
++			if err != nil {
++				return nil, fmt.Errorf("%s has invalid CPU range %q", name, part)
++			}
++			last, err = strconv.Atoi(strings.TrimSpace(b))
++			if err != nil {
++				return nil, fmt.Errorf("%s has invalid CPU range %q", name, part)
++			}
++		} else {
++			v, err := strconv.Atoi(part)
++			if err != nil {
++				return nil, fmt.Errorf("%s has invalid CPU ID %q", name, part)
++			}
++			first, last = v, v
++		}
++		if first < 0 || last < first {
++			return nil, fmt.Errorf("%s has invalid CPU range %q", name, part)
++		}
++		if last >= ncpu {
++			return nil, fmt.Errorf("%s references CPU %d, but Docker Engine exposes %d CPUs (valid IDs: 0..%d)", name, last, ncpu, ncpu-1)
++		}
++		for id := first; id <= last; id++ {
++			if _, exists := out[id]; exists {
++				return nil, fmt.Errorf("%s repeats CPU ID %d", name, id)
++			}
++			out[id] = struct{}{}
++		}
++	}
++	return out, nil
++}
++
++func parseMemoryBytes(value string) (uint64, error) {
++	s := strings.ToLower(strings.TrimSpace(value))
++	multiplier := float64(1)
++	for _, suffix := range []struct {
++		text string
++		mult float64
++	}{
++		{"gb", 1 << 30}, {"g", 1 << 30}, {"mb", 1 << 20}, {"m", 1 << 20},
++		{"kb", 1 << 10}, {"k", 1 << 10}, {"b", 1},
++	} {
++		if strings.HasSuffix(s, suffix.text) {
++			s = strings.TrimSpace(strings.TrimSuffix(s, suffix.text))
++			multiplier = suffix.mult
++			break
++		}
++	}
++	n, err := strconv.ParseFloat(s, 64)
++	if err != nil || n <= 0 || math.IsNaN(n) || math.IsInf(n, 0) || n*multiplier > float64(math.MaxUint64) {
++		return 0, fmt.Errorf("expected a positive Docker memory value such as 16g")
++	}
++	return uint64(n * multiplier), nil
++}
+diff --git a/engine/internal/platform/platform_test.go b/engine/internal/platform/platform_test.go
+new file mode 100644
+index 0000000..3d51bb5
+--- /dev/null
++++ b/engine/internal/platform/platform_test.go
+@@ -0,0 +1,64 @@
++package platform
++
++import (
++	"os"
++	"testing"
++)
++
++func TestFromEnvDefaultsToSeparateNetworksAnd8CPU16GiBTarget(t *testing.T) {
++	keys := []string{"BENCH_DOCKER_NETWORK", "BENCH_LOAD_DOCKER_NETWORK", "BENCH_SUT_CPUS", "BENCH_SUT_MEMORY"}
++	for _, key := range keys {
++		old, had := os.LookupEnv(key)
++		if err := os.Unsetenv(key); err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() {
++			if had {
++				_ = os.Setenv(key, old)
++			} else {
++				_ = os.Unsetenv(key)
++			}
++		})
++	}
++	c := FromEnv()
++	if c.Network != "benchnet" || c.LoadNetwork != "benchload" || c.Network == c.LoadNetwork {
++		t.Fatalf("unexpected benchmark/control networks: control=%q load=%q", c.Network, c.LoadNetwork)
++	}
++	if c.SUTCPUs != "8" || c.SUTMemory != "16g" {
++		t.Fatalf("unexpected SUT resource ceilings: CPUs=%q memory=%q", c.SUTCPUs, c.SUTMemory)
++	}
++}
++
++func TestValidateTargetLimits(t *testing.T) {
++	c := Config{SUTCPUs: "8", SUTMemory: "16g"}
++	if err := ValidateTargetLimits(c); err != nil {
++		t.Fatal(err)
++	}
++	for _, bad := range []Config{
++		{SUTCPUs: "6", SUTMemory: "16g"},
++		{SUTCPUs: "8", SUTMemory: "4g"},
++		{SUTCPUs: "not-a-number", SUTMemory: "16g"},
++	} {
++		if err := ValidateTargetLimits(bad); err == nil {
++			t.Errorf("invalid SUT resource limits should fail: %+v", bad)
++		}
++	}
++}
++
++func TestValidateCPUSetSeparation(t *testing.T) {
++	if err := ValidateCPUSetSeparation("0-1", "2-7", 8); err != nil {
++		t.Fatal(err)
++	}
++	for _, tc := range []struct {
++		loadgen, sut string
++	}{
++		{"0-2", "2-7"}, // overlap
++		{"0-8", "2-7"}, // outside Docker's 0..7 range
++		{"0,,1", "2-7"},
++		{"1-0", "2-7"},
++	} {
++		if err := ValidateCPUSetSeparation(tc.loadgen, tc.sut, 8); err == nil {
++			t.Errorf("invalid CPU sets must fail: loadgen=%q sut=%q", tc.loadgen, tc.sut)
++		}
++	}
++}
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index 3b80994..71a374c 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -321,7 +321,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
+ 	}()
+ 	stop := r.startSampler(ctx, s.cname, s.stats, s.suite == model.SuiteORM && s.sqlMode != "off")
+ 
+-	res, t0, t1, err := wrk.Run(ctx, wrk.Spec{Bin: r.P.Wrk2Bin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
++	res, t0, t1, err := wrk.Run(ctx, wrk.Spec{Bin: r.P.Wrk2Bin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.loadAddr, HostHeader: s.cname,
+ 		Threads: cfg.Threads, Connections: conns, DurationSec: cfg.DurationSec, Rate: rate, TimeoutSec: 5,
+ 		Lua: wrk.LuaParams{Endpoint: ep, Seed: cfg.Seed + int64(s.n)*104729, Nonce: nonce,
+ 			PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems, DeletePer: deletePer}})
+diff --git a/engine/internal/runner/reuse.go b/engine/internal/runner/reuse.go
+index b7b3db5..9037718 100644
+--- a/engine/internal/runner/reuse.go
++++ b/engine/internal/runner/reuse.go
+@@ -36,13 +36,13 @@ import (
+ // carried over with a verdict that a fixed bug had produced. It is kept per suite: a change that cannot alter
+ // the results of a suite must not make them obsolete (hours of benchmarking for nothing).
+ //
+-//	ORMs 5  the SQL audit compares statements in the form pg_stat_statements stores them (constants as $n, IN
+-//	        lists squashed, PostgreSQL 18), so the canonical text itself no longer fails it; database readings
+-//	        carry the server's clock and the last one is labelled with the end of the load, which removed a
+-//	        steady ~2 % shortfall of statements in the measured window. Frameworks have no database: unchanged.
++//	Frameworks 5  dedicated wrk2 load network, immutable version+source image tags, verified container ImageID,
++//	             and strict recorded-window duration parsing.
++//	ORMs 6       same runner changes plus the SQL audit comparing pg_stat_statements-normalized statements;
++//	             measured database windows use the server clock. Frameworks do not touch PostgreSQL.
+ const (
+-	frameworkMethodVersion = 4
+-	ormMethodVersion       = 5
++	frameworkMethodVersion = 5
++	ormMethodVersion       = 6
+ )
+ 
+ // methodVersionOf is the method version of a suite's results.
+@@ -236,7 +236,9 @@ func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, refs map[stri
+ 	return false
+ }
+ 
+-func refKey(er *model.EndpointResult) string { return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections) }
++func refKey(er *model.EndpointResult) string {
++	return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections)
++}
+ 
+ // capacityOnly drops the fixed-rate levels (measured at a stale offered load) and keeps the capacity run.
+ func capacityOnly(levels []*model.LevelResult) []*model.LevelResult {
+diff --git a/engine/internal/runner/reuse_test.go b/engine/internal/runner/reuse_test.go
+index 57b4519..5c3914f 100644
+--- a/engine/internal/runner/reuse_test.go
++++ b/engine/internal/runner/reuse_test.go
+@@ -1,12 +1,26 @@
+ package runner
+ 
+ import (
++	"strings"
+ 	"testing"
+ 
+ 	"benchplatform/internal/config"
+ 	"benchplatform/internal/model"
+ )
+ 
++func TestImplementationImageTagChangesWithDeclaredVersionAndSource(t *testing.T) {
++	base := &config.Implementation{Kind: config.KindFramework, ID: "go-gin", Manifest: config.Manifest{Version: "1.0.0"}}
++	first := implementationImageTag(base, strings.Repeat("a", 64))
++	if first == implementationImageTag(base, strings.Repeat("b", 64)) {
++		t.Fatal("changed implementation source must receive a different image tag")
++	}
++	bumped := *base
++	bumped.Manifest.Version = "1.0.1"
++	if first == implementationImageTag(&bumped, strings.Repeat("a", 64)) {
++		t.Fatal("changed manifest version must receive a different image tag")
++	}
++}
++
+ func partialCfg() model.RunConfig {
+ 	return model.RunConfig{Mode: model.ModePartial, Endpoints: []string{"json"}, Connections: []int{64}, LoadLevels: []float64{0.5, 0.9}}
+ }
+diff --git a/engine/internal/runner/runner.go b/engine/internal/runner/runner.go
+index bf7a402..c64ab0f 100644
+--- a/engine/internal/runner/runner.go
++++ b/engine/internal/runner/runner.go
+@@ -20,6 +20,7 @@ import (
+ 	"io"
+ 	"log/slog"
+ 	"math/rand"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/exec"
+@@ -61,8 +62,9 @@ type session struct {
+ 	ir          *model.IntegrationResult
+ 	suite       string
+ 	cname       string
+-	addr        string // host:8080
+-	stats       string // host:9100 (platform-injected runtime counters)
++	addr        string // benchnet address for probes/control/DB-adjacent traffic
++	loadAddr    string // benchload address used exclusively by wrk2
++	stats       string // benchnet host:9100 (platform-injected runtime counters)
+ 	sqlMode     string
+ 	canon       map[string][]sqlaudit.Canon
+ 	sqlProblems map[string][]string
+@@ -158,6 +160,16 @@ func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int
+ 	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + wrk2 runs
+ }
+ 
++// implementationImageTag is immutable for a declared version + source snapshot. This avoids
++// a mutable latest-style tag accidentally pointing a fresh session at an older image.
++func implementationImageTag(impl *config.Implementation, codeSHA string) string {
++	versionHash := fingerprint(impl.Manifest.Version)[:16]
++	if len(codeSHA) > 32 {
++		codeSHA = codeSHA[:32]
++	}
++	return "bench-" + impl.Kind + "-" + impl.ID + "-v" + versionHash + "-" + codeSHA
++}
++
+ func (r *Runner) newResult(impl *config.Implementation) *model.IntegrationResult {
+ 	return &model.IntegrationResult{Kind: impl.Kind, ID: impl.ID, Language: impl.Language, Name: impl.Manifest.Name,
+ 		Version: impl.Manifest.Version, Website: impl.Manifest.Website, Notes: impl.Manifest.Notes,
+@@ -382,13 +394,22 @@ func (r *Runner) build(ctx context.Context, run *model.Run, impl *config.Impleme
+ 	}
+ 	defer os.RemoveAll(st.Dir)
+ 	ir.SourceSHA256 = st.SourceSHA256
+-	tag := "bench-" + impl.Kind + "-" + impl.ID
+-	if err := r.D.Build(ctx, tag, st.Dir, st.Dockerfile); err != nil {
++	tag := implementationImageTag(impl, st.CodeSHA256)
++	if err := r.D.Build(ctx, tag, st.Dir, st.Dockerfile, impl.Manifest.Version); err != nil {
+ 		return "", err
+ 	}
+-	ir.ImageID = r.D.ImageID(ctx, tag)
+-	ir.Runtime, _ = r.D.ReadImageFile(ctx, tag, "/etc/bench/runtime.txt")
+-	deps, _ := r.D.ReadImageFile(ctx, tag, "/etc/bench/deps.txt")
++	ir.ImageID, err = r.D.ImageID(ctx, tag)
++	if err != nil {
++		return "", fmt.Errorf("inspect built image %q: %w", tag, err)
++	}
++	ir.Runtime, err = r.D.ReadImageFile(ctx, tag, "/etc/bench/runtime.txt")
++	if err != nil {
++		return "", fmt.Errorf("read runtime version from %q: %w", tag, err)
++	}
++	deps, err := r.D.ReadImageFile(ctx, tag, "/etc/bench/deps.txt")
++	if err != nil {
++		return "", fmt.Errorf("read dependency versions from %q: %w", tag, err)
++	}
+ 	if len(deps) > 6000 {
+ 		deps = deps[:6000] + "\n…"
+ 	}
+@@ -396,7 +417,8 @@ func (r *Runner) build(ctx context.Context, run *model.Run, impl *config.Impleme
+ 
+ 	orm := impl.Kind == config.KindORM
+ 	ir.EnvSig = run.Environment.Signature(orm)
+-	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, st.CodeSHA256, st.KitSHA256, ir.Runtime, deps, ir.EnvSig,
++	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, impl.Manifest.Version,
++		st.CodeSHA256, st.KitSHA256, ir.ImageID, ir.Runtime, deps, ir.EnvSig,
+ 		settingsSignature(run.Config, r.sqlMode(run.Config), impl.Kind)}
+ 	if orm {
+ 		// the canonical SQL and the database scripts (schema, seed, reset) shape every ORM number
+@@ -444,7 +466,17 @@ func (r *Runner) withSession(ctx context.Context, run *model.Run, impl *config.I
+ 	if err := r.D.Run(ctx, cname, tag, env); err != nil {
+ 		return err
+ 	}
+-	s := &session{run: run, impl: impl, ir: ir, suite: impl.Kind, cname: cname, addr: cname + ":8080", stats: cname + ":9100",
++	dbIP, err := r.D.NetworkIP(ctx, cname, r.P.Network)
++	if err != nil {
++		return fmt.Errorf("resolve SUT address on control/database network %q: %w", r.P.Network, err)
++	}
++	loadIP, err := r.D.NetworkIP(ctx, cname, r.P.LoadNetwork)
++	if err != nil {
++		return fmt.Errorf("resolve SUT address on benchmark load network %q: %w", r.P.LoadNetwork, err)
++	}
++	s := &session{run: run, impl: impl, ir: ir, suite: impl.Kind, cname: cname,
++		addr: net.JoinHostPort(dbIP, "8080"), loadAddr: net.JoinHostPort(loadIP, "8080"),
++		stats:   net.JoinHostPort(dbIP, "9100"),
+ 		sqlMode: r.sqlMode(run.Config), sqlProblems: map[string][]string{}, canon: map[string][]sqlaudit.Canon{}}
+ 	if r.Canon != nil {
+ 		s.canon = r.Canon.Endpoints
+diff --git a/engine/internal/sysmetrics/docker.go b/engine/internal/sysmetrics/docker.go
+index 535652b..c34e4e7 100644
+--- a/engine/internal/sysmetrics/docker.go
++++ b/engine/internal/sysmetrics/docker.go
+@@ -18,11 +18,16 @@ import (
+ 	"time"
+ )
+ 
+-const label = "benchplatform.sut=1"
++const (
++	label        = "benchplatform.sut=1"
++	tempLabel    = "benchplatform.temp=1"
++	projectLabel = "benchplatform.project=framework-bench"
++)
+ 
+ type Docker struct {
+-	hc                             *http.Client
+-	Network, CPUs, Memory, CPUSet string
++	hc                   *http.Client
++	Network, LoadNetwork string
++	CPUs, Memory, CPUSet string
+ }
+ 
+ func NewDocker(sock string) *Docker {
+@@ -69,7 +74,7 @@ func (d *Docker) Stat(ctx context.Context, name string) (ContainerStat, error) {
+ 		return ContainerStat{}, err
+ 	}
+ 	mem := raw.Mem.Usage
+-	inactive := raw.Mem.Stats["inactive_file"] // cgroup v2
++	inactive := raw.Mem.Stats["inactive_file"]             // cgroup v2
+ 	if v, ok := raw.Mem.Stats["total_inactive_file"]; ok { // cgroup v1
+ 		inactive = v
+ 	}
+@@ -117,8 +122,11 @@ func (d *Docker) cli(ctx context.Context, args ...string) (string, error) {
+ 	return out.String(), nil
+ }
+ 
+-func (d *Docker) Build(ctx context.Context, tag, contextDir, dockerfile string) error {
+-	_, err := d.cli(ctx, "build", "-t", tag, "-f", dockerfile, contextDir)
++func (d *Docker) Build(ctx context.Context, tag, contextDir, dockerfile, version string) error {
++	// --pull makes floating FROM tags observable on partial runs; the OCI label and immutable
++	// tag ensure a declared-version change produces a distinct image config and container target.
++	_, err := d.cli(ctx, "build", "--pull", "--label", projectLabel, "--label", "org.opencontainers.image.version="+version,
++		"-t", tag, "-f", dockerfile, contextDir)
+ 	return err
+ }
+ 
+@@ -127,20 +135,45 @@ func (d *Docker) Pull(ctx context.Context, image string) error {
+ 	return err
+ }
+ 
+-// ImageID returns "" when the image does not exist locally.
+-func (d *Docker) ImageID(ctx context.Context, ref string) string {
++// ImageID returns the immutable content ID of a local image.
++func (d *Docker) ImageID(ctx context.Context, ref string) (string, error) {
+ 	out, err := d.cli(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
+ 	if err != nil {
+-		return ""
++		return "", err
+ 	}
+-	return strings.TrimSpace(out)
++	id := strings.TrimSpace(out)
++	if id == "" {
++		return "", fmt.Errorf("docker image inspect returned an empty ID for %q", ref)
++	}
++	return id, nil
++}
++
++// NetworkExists fails early when Compose did not attach the runner to a required network.
++func (d *Docker) NetworkExists(ctx context.Context, name string) error {
++	_, err := d.cli(ctx, "network", "inspect", name)
++	return err
++}
++
++// NetworkIP returns a container's address on one particular bridge. This matters for multi-homed
++// SUTs: DNS can return either interface, so wrk2 must use the benchload address explicitly.
++func (d *Docker) NetworkIP(ctx context.Context, container, network string) (string, error) {
++	template := fmt.Sprintf("{{with index .NetworkSettings.Networks %q}}{{.IPAddress}}{{end}}", network)
++	out, err := d.cli(ctx, "inspect", "--format", template, container)
++	if err != nil {
++		return "", err
++	}
++	ip := strings.TrimSpace(out)
++	if ip == "" {
++		return "", fmt.Errorf("container %q has no IPv4 address on network %q", container, network)
++	}
++	return ip, nil
+ }
+ 
+ // Run starts the system under test. Every SUT gets identical CPU/memory limits and the same
+ // sandbox: no internet (the network is internal), read-only root filesystem, no capabilities, no
+ // privilege escalation, bounded processes. The image's own ENTRYPOINT comes from the platform kit.
+ func (d *Docker) Run(ctx context.Context, name, image string, env map[string]string) error {
+-	args := []string{"run", "-d", "--name", name, "--label", label, "--network", d.Network,
++	args := []string{"run", "-d", "--name", name, "--label", projectLabel, "--label", label, "--network", d.Network,
+ 		"--ulimit", "nofile=1048576:1048576", "--read-only", "--tmpfs", "/tmp:rw,nosuid,size=64m",
+ 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--pids-limit", "2048",
+ 		"--sysctl", "net.core.somaxconn=4096"}
+@@ -161,13 +194,47 @@ func (d *Docker) Run(ctx context.Context, name, image string, env map[string]str
+ 	for _, k := range keys {
+ 		args = append(args, "-e", k+"="+env[k])
+ 	}
+-	_, err := d.cli(ctx, append(args, image)...)
+-	return err
++	if _, err := d.cli(ctx, append(args, image)...); err != nil {
++		return err
++	}
++	if d.LoadNetwork != "" && d.LoadNetwork != d.Network {
++		if _, err := d.cli(ctx, "network", "connect", "--alias", name, d.LoadNetwork, name); err != nil {
++			d.Remove(context.Background(), name)
++			return fmt.Errorf("attach SUT %q to load network %q: %w", name, d.LoadNetwork, err)
++		}
++	}
++	wantID, err := d.ImageID(ctx, image)
++	if err != nil {
++		d.Remove(context.Background(), name)
++		return fmt.Errorf("inspect newly started image %q: %w", image, err)
++	}
++	actualID, err := d.ContainerImageID(ctx, name)
++	if err != nil || actualID != wantID {
++		d.Remove(context.Background(), name)
++		if err != nil {
++			return fmt.Errorf("inspect new SUT container %q image: %w", name, err)
++		}
++		return fmt.Errorf("SUT container %q uses image %s, expected freshly built image %s", name, actualID, wantID)
++	}
++	return nil
++}
++
++// ContainerImageID returns the immutable image ID actually used by a container.
++func (d *Docker) ContainerImageID(ctx context.Context, name string) (string, error) {
++	out, err := d.cli(ctx, "inspect", "--format", "{{.Image}}", name)
++	if err != nil {
++		return "", err
++	}
++	id := strings.TrimSpace(out)
++	if id == "" {
++		return "", fmt.Errorf("docker inspect returned an empty image ID for container %q", name)
++	}
++	return id, nil
+ }
+ 
+ // ReadImageFile returns a small text file from an image without running it (docker create + cp).
+ func (d *Docker) ReadImageFile(ctx context.Context, image, path string) (string, error) {
+-	out, err := d.cli(ctx, "create", image)
++	out, err := d.cli(ctx, "create", "--label", projectLabel, "--label", tempLabel, image)
+ 	if err != nil {
+ 		return "", err
+ 	}
+@@ -202,12 +269,14 @@ func (d *Docker) Logs(ctx context.Context, name string, tail int) string {
+ 
+ // CleanupStale removes SUT containers left behind by a crashed engine.
+ func (d *Docker) CleanupStale(ctx context.Context) {
+-	out, err := d.cli(ctx, "ps", "-aq", "--filter", "label="+label)
+-	if err != nil {
+-		return
+-	}
+-	if ids := strings.Fields(out); len(ids) > 0 {
+-		_, _ = d.cli(ctx, append([]string{"rm", "-f"}, ids...)...)
++	for _, l := range []string{label, tempLabel} {
++		out, err := d.cli(ctx, "ps", "-aq", "--filter", "label="+projectLabel, "--filter", "label="+l)
++		if err != nil {
++			continue
++		}
++		if ids := strings.Fields(out); len(ids) > 0 {
++			_, _ = d.cli(ctx, append([]string{"rm", "-f"}, ids...)...)
++		}
+ 	}
+ }
+ 
+diff --git a/engine/internal/wrk/parse.go b/engine/internal/wrk/parse.go
+index 4ba1554..f3b947b 100644
+--- a/engine/internal/wrk/parse.go
++++ b/engine/internal/wrk/parse.go
+@@ -12,21 +12,21 @@ import (
+ // Result is everything extracted from one wrk2 run. Latencies are in microseconds and are the
+ // coordinated-omission-corrected HdrHistogram values (latency from the *intended* send time).
+ type Result struct {
+-	Raw        string
+-	Source     string // "json", "text" or "json+text"
+-	Requests   int64  // completed responses inside the recorded window
+-	NonOK      int64  // non-2xx/3xx responses
+-	Bytes      int64
+-	Connect    int64
+-	Read       int64
+-	Write      int64
+-	Timeout    int64
+-	DurationUS int64
+-	RPS        float64
+-	MinUS      float64
+-	MaxUS      float64
+-	MeanUS     float64
+-	StdevUS    float64
++	Raw                                  string
++	Source                               string // "json", "text" or "json+text"
++	Requests                             int64  // completed responses inside the recorded window
++	NonOK                                int64  // non-2xx/3xx responses
++	Bytes                                int64
++	Connect                              int64
++	Read                                 int64
++	Write                                int64
++	Timeout                              int64
++	DurationUS                           int64
++	RPS                                  float64
++	MinUS                                float64
++	MaxUS                                float64
++	MeanUS                               float64
++	StdevUS                              float64
+ 	P50, P75, P90, P95, P99, P999, P9999 float64
+ 
+ 	CPUSeconds float64 // CPU time (user + system) the wrk2 process itself used
+@@ -64,7 +64,7 @@ func unitUS(u string) float64 {
+ 	return 1000 // "ms" and the unit-less default
+ }
+ 
+-func atoi(s string) int64 { v, _ := strconv.ParseInt(s, 10, 64); return v }
++func atoi(s string) int64   { v, _ := strconv.ParseInt(s, 10, 64); return v }
+ func atof(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
+ 
+ type benchJSON struct {
+@@ -114,19 +114,27 @@ func ParseOutput(out string) (Result, error) {
+ 		return res, fmt.Errorf("could not parse wrk2 output: %s", tail(out, 400))
+ 	}
+ 
+-	// counts: prefer the Lua summary
++	// Prefer Lua's machine-readable counters, but fill each omitted field from the text report.
++	// A positive request count with duration_us=0 is malformed/older Lua output; never let that
++	// make buildRound use the process wall span, which includes wrk2's calibration period.
+ 	if js != nil && js.Requests > 0 {
+-		res.Requests, res.NonOK, res.Bytes, res.DurationUS = js.Requests, js.Status, js.Bytes, js.DurationUS
++		res.Requests, res.NonOK = js.Requests, js.Status
++		res.Bytes, res.DurationUS = js.Bytes, js.DurationUS
+ 		res.Connect, res.Read, res.Write, res.Timeout = js.Connect, js.Read, js.Write, js.Timeout
++		if res.Bytes == 0 && text.bytes > 0 {
++			res.Bytes = text.bytes
++		}
++		if res.DurationUS <= 0 {
++			res.DurationUS = text.durationUS
++		}
+ 	} else {
+ 		res.Requests, res.NonOK, res.Bytes, res.DurationUS = text.requests, text.nonOK, text.bytes, text.durationUS
+ 		res.Connect, res.Read, res.Write, res.Timeout = text.connect, text.read, text.write, text.timeout
+ 	}
+-	if res.DurationUS > 0 {
+-		res.RPS = float64(res.Requests) / (float64(res.DurationUS) / 1e6)
+-	} else {
+-		res.RPS = text.rps
++	if res.DurationUS <= 0 {
++		return res, fmt.Errorf("wrk2 output has no valid recorded-window duration: %s", tail(out, 400))
+ 	}
++	res.RPS = float64(res.Requests) / (float64(res.DurationUS) / 1e6)
+ 
+ 	// latencies (µs): text is authoritative; JSON fills gaps (p95) only if its unit matches
+ 	useJSON := js != nil && js.P99 > 0
+@@ -165,12 +173,12 @@ func ParseOutput(out string) (Result, error) {
+ }
+ 
+ type textResult struct {
+-	ok                              bool
+-	requests, nonOK, bytes          int64
+-	durationUS                      int64
+-	connect, read, write, timeout   int64
+-	rps, meanUS, stdevUS, p95       float64
+-	p                               map[float64]float64
++	ok                            bool
++	requests, nonOK, bytes        int64
++	durationUS                    int64
++	connect, read, write, timeout int64
++	rps, meanUS, stdevUS, p95     float64
++	p                             map[float64]float64
+ }
+ 
+ func parseText(out string) textResult {
+diff --git a/engine/internal/wrk/wrk.go b/engine/internal/wrk/wrk.go
+index 59b2628..3d66aec 100644
+--- a/engine/internal/wrk/wrk.go
++++ b/engine/internal/wrk/wrk.go
+@@ -7,6 +7,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"strconv"
++	"strings"
+ 	"time"
+ )
+ 
+@@ -15,6 +16,7 @@ type Spec struct {
+ 	Bin         string // path of the wrk2 binary
+ 	Cpuset      string // pin the load generator ("" = unpinned), e.g. "2-5"
+ 	URL         string // http://host:port (paths come from the Lua script)
++	HostHeader  string // preserve the logical SUT hostname when URL uses a direct network IP
+ 	Threads     int
+ 	Connections int
+ 	DurationSec int // seconds wrk2 records (it also calibrates for ~10 s before recording)
+@@ -25,11 +27,15 @@ type Spec struct {
+ 
+ // Args returns the argument vector (without the binary).
+ func (s Spec) Args(luaPath string) []string {
+-	return []string{
++	args := []string{
+ 		"-t", strconv.Itoa(s.Threads), "-c", strconv.Itoa(s.Connections),
+ 		"-d", strconv.Itoa(s.DurationSec) + "s", "-R", strconv.Itoa(s.Rate),
+-		"--timeout", strconv.Itoa(s.TimeoutSec) + "s", "--latency", "-s", luaPath, s.URL,
++		"--timeout", strconv.Itoa(s.TimeoutSec) + "s", "--latency",
+ 	}
++	if s.HostHeader != "" {
++		args = append(args, "-H", "Host: "+s.HostHeader)
++	}
++	return append(args, "-s", luaPath, s.URL)
+ }
+ 
+ // Run executes wrk2 and returns the parsed result plus the wall-clock span of the process.
+@@ -69,6 +75,40 @@ func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
+ 	return res, start, end, perr
+ }
+ 
++// VerifyBinary refuses to benchmark with the original wrk binary or a wrapper that does not
++// support wrk2's constant-throughput and latency options. Help commands may exit non-zero; the
++// usage text, not the exit status, is the compatibility signal.
++func VerifyBinary(ctx context.Context, bin string) error {
++	if strings.TrimSpace(bin) == "" {
++		return fmt.Errorf("wrk2 binary path is empty")
++	}
++	path, err := exec.LookPath(bin)
++	if err != nil {
++		return fmt.Errorf("cannot find wrk2 binary %q: %w", bin, err)
++	}
++	cmd := exec.CommandContext(ctx, path, "-h")
++	out, runErr := cmd.CombinedOutput()
++	if ctx.Err() != nil {
++		return ctx.Err()
++	}
++	if err := verifyHelp(string(out)); err != nil {
++		if runErr != nil {
++			return fmt.Errorf("%w (help command: %v)", err, runErr)
++		}
++		return err
++	}
++	return nil
++}
++
++func verifyHelp(out string) error {
++	for _, option := range []string{"-R", "--latency", "-s", "-H"} {
++		if !strings.Contains(out, option) {
++			return fmt.Errorf("binary does not advertise wrk2 option %q; install giltene/wrk2, not upstream wrk", option)
++		}
++	}
++	return nil
++}
++
+ func tail(s string, n int) string {
+ 	if len(s) > n {
+ 		return "…" + s[len(s)-n:]
+diff --git a/engine/internal/wrk/wrk_test.go b/engine/internal/wrk/wrk_test.go
+index 1b1efb1..eade00b 100644
+--- a/engine/internal/wrk/wrk_test.go
++++ b/engine/internal/wrk/wrk_test.go
+@@ -99,6 +99,44 @@ func TestParseFailures(t *testing.T) {
+ 	}
+ }
+ 
++func TestParseJSONDurationFallsBackToRecordedTextWindow(t *testing.T) {
++	jsonWithoutDuration := strings.Replace(sampleJSON, `"duration_us":30000000`, `"duration_us":0`, 1)
++	r, err := ParseOutput(sampleText + jsonWithoutDuration)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r.DurationUS != 30_000_000 || !near(r.RPS, 4166.67, 0.1) {
++		t.Fatalf("duration/RPS must come from the text recorded window when JSON omits duration: %+v", r)
++	}
++}
++
++func TestParseRejectsMissingRecordedDuration(t *testing.T) {
++	bad := strings.Replace(sampleJSON, `"duration_us":30000000`, `"duration_us":0`, 1)
++	if _, err := ParseOutput(bad); err == nil || !strings.Contains(err.Error(), "recorded-window duration") {
++		t.Fatalf("missing duration must fail rather than include calibration time, got %v", err)
++	}
++}
++
++func TestVerifyBinaryRequiresWrk2Options(t *testing.T) {
++	if err := verifyHelp("Usage: wrk2 [options] <url>\n -R, --rate <N>\n --latency\n -s, --script <file>\n -H, --header <H>\n"); err != nil {
++		t.Fatalf("valid wrk2 help rejected: %v", err)
++	}
++	if err := verifyHelp("Usage: wrk [options] <url>\n -t, --threads <N>\n -s, --script <file>\n"); err == nil {
++		t.Fatal("ordinary wrk without constant-rate support must be rejected")
++	}
++}
++
++func TestVerifyBinaryRunsHelp(t *testing.T) {
++	dir := t.TempDir()
++	bin := filepath.Join(dir, "wrk2")
++	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Usage: wrk2 -R --latency -s script -H header URL'\nexit 1\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := VerifyBinary(context.Background(), bin); err != nil {
++		t.Fatalf("wrk2 help's non-zero status should not invalidate supported options: %v", err)
++	}
++}
++
+ func TestLuaGeneration(t *testing.T) {
+ 	byID := map[string]spec.Endpoint{}
+ 	for _, e := range spec.Catalog() {
+@@ -138,7 +176,7 @@ func TestRunPlumbingWithFakeBinary(t *testing.T) {
+ 	}
+ 	ep := byIDEndpoint("query")
+ 	res, start, end, err := Run(context.Background(), Spec{Bin: bin, URL: "http://x:8080", Threads: 2, Connections: 64,
+-		DurationSec: 20, Rate: 1000, TimeoutSec: 5, Lua: LuaParams{Endpoint: ep, Nonce: "n"}})
++		DurationSec: 20, Rate: 1000, TimeoutSec: 5, HostHeader: "bench-go-gin", Lua: LuaParams{Endpoint: ep, Nonce: "n"}})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -146,7 +184,7 @@ func TestRunPlumbingWithFakeBinary(t *testing.T) {
+ 		t.Fatalf("%+v", res)
+ 	}
+ 	got, _ := os.ReadFile(argsFile)
+-	for _, want := range []string{"-t 2", "-c 64", "-d 20s", "-R 1000", "--timeout 5s", "--latency", "-s ", "http://x:8080"} {
++	for _, want := range []string{"-t 2", "-c 64", "-d 20s", "-R 1000", "--timeout 5s", "--latency", "-H Host: bench-go-gin", "-s ", "http://x:8080"} {
+ 		if !strings.Contains(string(got), want) {
+ 			t.Errorf("args %q missing %q", got, want)
+ 		}
+diff --git a/frameworks/go/goFiber/benchmark.yaml b/frameworks/go/gofiber/benchmark.yaml
+similarity index 91%
+rename from frameworks/go/goFiber/benchmark.yaml
+rename to frameworks/go/gofiber/benchmark.yaml
+index 28630e9..76cbdff 100644
+--- a/frameworks/go/goFiber/benchmark.yaml
++++ b/frameworks/go/gofiber/benchmark.yaml
+@@ -1,5 +1,5 @@
+ schema_version: 1
+-name: goFiber
++name: GoFiber
+ version: "3.7.0"
+ website: https://gofiber.io/
+ description: goFiber ——— An Express-inspired web framework written in Go.
+\ No newline at end of file
+diff --git a/frameworks/go/goFiber/main.go b/frameworks/go/gofiber/main.go
+similarity index 100%
+rename from frameworks/go/goFiber/main.go
+rename to frameworks/go/gofiber/main.go
+diff --git a/scripts/clean-all.bat b/scripts/clean-all.bat
+new file mode 100644
+index 0000000..273fe1e
+--- /dev/null
++++ b/scripts/clean-all.bat
+@@ -0,0 +1,29 @@
++@echo off
++setlocal EnableExtensions
++cd /d "%~dp0\.." || exit /b 2
++
++if /I "%~1"=="/y" goto confirmed
++if /I "%~1"=="-y" goto confirmed
++echo This removes this Compose project's containers, networks, images and named volumes.
++echo The bench-data and bench-results volumes (history/results) will be deleted.
++set /p "ANSWER=Type DELETE to continue: "
++if /I not "%ANSWER%"=="DELETE" (
++  echo Cancelled.
++  exit /b 1
++)
++
++:confirmed
++where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
++docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
++
++docker compose --profile bench --profile api down --remove-orphans --volumes --rmi all
++if errorlevel 1 exit /b %ERRORLEVEL%
++
++for /f "usebackq tokens=*" %%C in (`docker ps -aq --filter "label=benchplatform.project=framework-bench" --filter "label=benchplatform.sut=1"`) do docker rm -f %%C >nul
++for /f "usebackq tokens=*" %%C in (`docker ps -aq --filter "label=benchplatform.project=framework-bench" --filter "label=benchplatform.temp=1"`) do docker rm -f %%C >nul
++for /f "usebackq tokens=*" %%I in (`docker image ls -q --filter "reference=bench-framework-*" --filter "label=benchplatform.project=framework-bench"`) do docker image rm -f %%I >nul
++for /f "usebackq tokens=*" %%I in (`docker image ls -q --filter "reference=bench-orm-*" --filter "label=benchplatform.project=framework-bench"`) do docker image rm -f %%I >nul
++docker network rm benchnet benchload >nul 2>&1
++
++echo Full cleanup complete. Named history/result volumes and benchmark images were removed.
++exit /b 0
+diff --git a/scripts/clean-all.sh b/scripts/clean-all.sh
+new file mode 100755
+index 0000000..c053d64
+--- /dev/null
++++ b/scripts/clean-all.sh
+@@ -0,0 +1,46 @@
++#!/usr/bin/env bash
++# Destructive cleanup for this benchmark project only (no global docker prune).
++set -Eeuo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++cd "$ROOT"
++
++case "${1:-}" in
++  "" )
++    echo "This removes this Compose project's containers, networks, images and named volumes."
++    echo "The bench-data and bench-results volumes (history/results) will be deleted."
++    read -r -p "Type DELETE to continue: " answer
++    [[ "$answer" == "DELETE" ]] || { echo "Cancelled."; exit 1; }
++    ;;
++  -y|--yes) ;;
++  *) echo "Usage: $0 [-y|--yes]" >&2; exit 2 ;;
++esac
++
++command -v docker >/dev/null 2>&1 || { echo "docker CLI not found" >&2; exit 1; }
++docker info >/dev/null 2>&1 || { echo "Docker Engine is not reachable" >&2; exit 1; }
++
++# Compose owns the fixed services, the named data/result volumes and its networks.
++docker compose --profile bench --profile api down --remove-orphans --volumes --rmi all
++
++# SUT and docker-create inspection containers are created by the engine through docker.sock,
++# not by Compose. Remove only containers carrying the platform's labels.
++for label in benchplatform.sut=1 benchplatform.temp=1; do
++  ids="$(docker ps -aq --filter "label=benchplatform.project=framework-bench" --filter "label=$label")"
++  if [[ -n "$ids" ]]; then
++    # shellcheck disable=SC2086
++    docker rm -f $ids >/dev/null
++  fi
++done
++
++# Remove immutable SUT images by their project-specific tag prefixes. Do not prune unrelated images.
++for pattern in 'bench-framework-*' 'bench-orm-*'; do
++  ids="$(docker image ls -q --filter "reference=$pattern" --filter "label=benchplatform.project=framework-bench" | sort -u)"
++  if [[ -n "$ids" ]]; then
++    # shellcheck disable=SC2086
++    docker image rm -f $ids >/dev/null
++  fi
++done
++
++# The Compose down normally removes these. Ignore absence (for example after a partial setup).
++docker network rm benchnet benchload >/dev/null 2>&1 || true
++
++echo "Full cleanup complete. Named history/result volumes and benchmark images were removed."
+diff --git a/scripts/run-full.bat b/scripts/run-full.bat
+new file mode 100644
+index 0000000..7472a30
+--- /dev/null
++++ b/scripts/run-full.bat
+@@ -0,0 +1,26 @@
++@echo off
++setlocal EnableExtensions
++cd /d "%~dp0\.." || exit /b 2
++
++where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
++docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
++docker compose version >nul 2>&1 || (echo Docker Compose v2 is required 1>&2 & exit /b 1)
++docker buildx version >nul 2>&1 || (echo Docker Buildx/BuildKit is required 1>&2 & exit /b 1)
++docker compose config --quiet
++if errorlevel 1 (echo docker compose config failed; check .env and compose files 1>&2 & exit /b 1)
++
++for /f "tokens=1,2" %%A in ('docker info --format "{{.NCPU}} {{.MemTotal}}"') do (
++  set "DOCKER_NCPU=%%A"
++  set "DOCKER_MEM=%%B"
++)
++powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([int]$env:DOCKER_NCPU -lt 8 -or [double]$env:DOCKER_MEM -lt 17179869184) { exit 1 }" >nul 2>&1
++if errorlevel 1 (
++  echo Docker Engine must expose at least 8 CPUs and 16 GiB RAM. Increase Docker Desktop/VM resources. 1>&2
++  exit /b 1
++)
++
++echo Starting FULL benchmark (wrk2: 4 threads on an 8-CPU Docker VM).
++docker compose --profile bench run --build --rm runner run -mode full -threads 4 %*
++set "RC=%ERRORLEVEL%"
++docker compose --profile bench stop postgres >nul 2>&1
++exit /b %RC%
+diff --git a/scripts/run-full.sh b/scripts/run-full.sh
+new file mode 100755
+index 0000000..5f6c974
+--- /dev/null
++++ b/scripts/run-full.sh
+@@ -0,0 +1,29 @@
++#!/usr/bin/env bash
++# Run all selected implementations from scratch, ignoring saved partial results.
++set -Eeuo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++cd "$ROOT"
++
++command -v docker >/dev/null 2>&1 || { echo "docker CLI not found" >&2; exit 1; }
++docker info >/dev/null 2>&1 || { echo "Docker Engine is not reachable" >&2; exit 1; }
++docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required" >&2; exit 1; }
++docker buildx version >/dev/null 2>&1 || { echo "Docker Buildx/BuildKit is required" >&2; exit 1; }
++docker compose config --quiet || { echo "docker compose config failed; check .env and compose files" >&2; exit 1; }
++
++read -r docker_cpus docker_mem < <(docker info --format '{{.NCPU}} {{.MemTotal}}')
++if [[ ! "$docker_cpus" =~ ^[0-9]+$ || ! "$docker_mem" =~ ^[0-9]+$ ]]; then
++  echo "Could not read Docker Engine CPU/RAM values" >&2
++  exit 1
++fi
++if (( docker_cpus < 8 || docker_mem < 17179869184 )); then
++  printf 'Docker Engine exposes %s CPUs and %.1f GiB; need at least 8 CPUs and 16 GiB.\n' \
++    "$docker_cpus" "$(awk -v n="$docker_mem" 'BEGIN {print n / 1073741824}')" >&2
++  echo "Increase the Docker Desktop/VM resource allocation and retry." >&2
++  exit 1
++fi
++
++cleanup() { docker compose --profile bench stop postgres >/dev/null 2>&1 || true; }
++trap cleanup EXIT
++
++echo "Starting FULL benchmark (wrk2: 4 threads on an 8-CPU Docker VM)."
++docker compose --profile bench run --build --rm runner run -mode full -threads 4 "$@"
+diff --git a/scripts/run-partial.bat b/scripts/run-partial.bat
+new file mode 100644
+index 0000000..5c3dbb4
+--- /dev/null
++++ b/scripts/run-partial.bat
+@@ -0,0 +1,26 @@
++@echo off
++setlocal EnableExtensions
++cd /d "%~dp0\.." || exit /b 2
++
++where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
++docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
++docker compose version >nul 2>&1 || (echo Docker Compose v2 is required 1>&2 & exit /b 1)
++docker buildx version >nul 2>&1 || (echo Docker Buildx/BuildKit is required 1>&2 & exit /b 1)
++docker compose config --quiet
++if errorlevel 1 (echo docker compose config failed; check .env and compose files 1>&2 & exit /b 1)
++
++for /f "tokens=1,2" %%A in ('docker info --format "{{.NCPU}} {{.MemTotal}}"') do (
++  set "DOCKER_NCPU=%%A"
++  set "DOCKER_MEM=%%B"
++)
++powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([int]$env:DOCKER_NCPU -lt 8 -or [double]$env:DOCKER_MEM -lt 17179869184) { exit 1 }" >nul 2>&1
++if errorlevel 1 (
++  echo Docker Engine must expose at least 8 CPUs and 16 GiB RAM. Increase Docker Desktop/VM resources. 1>&2
++  exit /b 1
++)
++
++echo Starting PARTIAL benchmark (wrk2: 4 threads on an 8-CPU Docker VM).
++docker compose --profile bench run --build --rm runner run -mode partial -threads 4 %*
++set "RC=%ERRORLEVEL%"
++docker compose --profile bench stop postgres >nul 2>&1
++exit /b %RC%
+diff --git a/scripts/run-partial.sh b/scripts/run-partial.sh
+new file mode 100755
+index 0000000..840b671
+--- /dev/null
++++ b/scripts/run-partial.sh
+@@ -0,0 +1,29 @@
++#!/usr/bin/env bash
++# Run only new/changed implementations and missing measurements.
++set -Eeuo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++cd "$ROOT"
++
++command -v docker >/dev/null 2>&1 || { echo "docker CLI not found" >&2; exit 1; }
++docker info >/dev/null 2>&1 || { echo "Docker Engine is not reachable" >&2; exit 1; }
++docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required" >&2; exit 1; }
++docker buildx version >/dev/null 2>&1 || { echo "Docker Buildx/BuildKit is required" >&2; exit 1; }
++docker compose config --quiet || { echo "docker compose config failed; check .env and compose files" >&2; exit 1; }
++
++read -r docker_cpus docker_mem < <(docker info --format '{{.NCPU}} {{.MemTotal}}')
++if [[ ! "$docker_cpus" =~ ^[0-9]+$ || ! "$docker_mem" =~ ^[0-9]+$ ]]; then
++  echo "Could not read Docker Engine CPU/RAM values" >&2
++  exit 1
++fi
++if (( docker_cpus < 8 || docker_mem < 17179869184 )); then
++  printf 'Docker Engine exposes %s CPUs and %.1f GiB; need at least 8 CPUs and 16 GiB.\n' \
++    "$docker_cpus" "$(awk -v n="$docker_mem" 'BEGIN {print n / 1073741824}')" >&2
++  echo "Increase the Docker Desktop/VM resource allocation and retry." >&2
++  exit 1
++fi
++
++cleanup() { docker compose --profile bench stop postgres >/dev/null 2>&1 || true; }
++trap cleanup EXIT
++
++echo "Starting PARTIAL benchmark (wrk2 default: 4 threads on an 8-CPU Docker VM)."
++docker compose --profile bench run --build --rm runner run -mode partial -threads 4 "$@"
+diff --git a/.env b/.env
+index 6ec4c95..9d4934b 100644
+--- a/.env
++++ b/.env
+@@ -11,12 +11,12 @@ BENCH_API_TOKEN=
+ # Dashboard: the interface to publish on. Use 127.0.0.1 behind a reverse proxy.
+ # DASHBOARD_BIND=0.0.0.0
+ 
+-# The system under test gets the WHOLE machine by default (no CPU quota, no core pinning).
+-# Set these only to deliberately emulate a smaller one; they are part of the result fingerprint.
++# Requested benchmark target: 8 logical CPUs / 16 GiB available in the Docker Engine/VM.
++# These are SUT ceilings, not dedicated resources. Leave pinning disabled unless the VM CPU IDs are verified.
+ BENCH_SUT_CPUS=8
+-BENCH_SUT_CPUSET=2-9
+-BENCH_LOADGEN_CPUSET=0-1
+-BENCH_SUT_MEMORY=4g
++BENCH_SUT_CPUSET=
++BENCH_LOADGEN_CPUSET=
++BENCH_SUT_MEMORY=16g
+ 
+ # Database pool (connections in total per ORM, whatever the language), SQL audit mode and build parallelism.
+ # BENCH_DB_POOL_SIZE=10

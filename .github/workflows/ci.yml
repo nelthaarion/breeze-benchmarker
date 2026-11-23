@@ -1,0 +1,58 @@
+name: CI
+
+# Checks the platform itself: engine unit tests, that the dashboard compiles, and that every implementation
+# in the repository still passes the static rules. (New contributions are verified by verify-contribution.yml.)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "engine/**"
+      - "dashboard/**"
+      - "frameworks/**"
+      - "orms/**"
+      - "db/**"
+      - ".github/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine-tests:
+    name: Engine tests (go vet + go test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - run: docker build --target test ./engine
+
+  dashboard-build:
+    name: Dashboard builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - run: docker build --target test ./dashboard
+      - run: docker build -t dashboard ./dashboard
+
+  static-rules:
+    name: Static rules for every implementation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - run: make lint RUNFLAGS=-T

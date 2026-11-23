@@ -1,0 +1,542 @@
+{{define "scripts"}}<script>
+(function () {
+  'use strict';
+  var NS = 'http://www.w3.org/2000/svg';
+
+  /* ---------- tiny SVG helpers ---------- */
+  function el(tag, attrs, kids) {
+    var n = document.createElementNS(NS, tag), k, i, c;
+    if (attrs) {
+      for (k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k) && attrs[k] !== null && attrs[k] !== undefined) {
+          n.setAttribute(k, attrs[k]);
+        }
+      }
+    }
+    if (kids) {
+      for (i = 0; i < kids.length; i++) {
+        c = kids[i];
+        if (c === null || c === undefined) { continue; }
+        n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+      }
+    }
+    return n;
+  }
+  function txt(x, y, s, attrs) {
+    var a = attrs || {};
+    a.x = x; a.y = y;
+    return el('text', a, [String(s)]);
+  }
+  function title(s) { return el('title', null, [s]); }
+  function cut(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; }
+  function color(i) { return 'var(--p' + (i % 8) + ')'; }
+
+  /* same rounding rules as the server-side formatter */
+  function fmt(v) {
+    var a = Math.abs(v);
+    if (a === 0) { return '0'; }
+    if (a >= 1000) { return Math.round(v).toLocaleString('en-US'); }
+    if (a >= 100) { return v.toFixed(0); }
+    if (a >= 10) { return v.toFixed(1); }
+    if (a >= 1) { return v.toFixed(2); }
+    return String(Number(v.toPrecision(3)));
+  }
+  function rnd(x) { return String(Math.round(x * 100) / 100); }
+  function short(v) {
+    var a = Math.abs(v);
+    if (a >= 1e6) { return rnd(v / 1e6) + 'M'; }
+    if (a >= 1e3) { return rnd(v / 1e3) + 'k'; }
+    return rnd(v);
+  }
+  /* a "nice" axis: about four steps of 1, 2, 5 or 10 times a power of ten */
+  function nice(max) {
+    if (!(max > 0)) { return { max: 1, step: 0.25 }; }
+    var raw = max / 4, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), r = raw / mag;
+    var step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * mag;
+    return { max: Math.ceil(max / step - 1e-9) * step, step: step };
+  }
+  function ticks(sc) {
+    var out = [], t;
+    for (t = 0; t <= sc.max + sc.step / 1000; t += sc.step) { out.push(t); }
+    return out;
+  }
+  function svgRoot(w, h, label) {
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, role: 'img', 'aria-label': label, preserveAspectRatio: 'xMidYMid meet' });
+  }
+  function legend(host, series) {
+    var box = document.createElement('div'), i, s, span, sw;
+    box.className = 'legend';
+    for (i = 0; i < series.length; i++) {
+      s = series[i];
+      span = document.createElement('span');
+      span.className = 's' + (s.i % 8);
+      sw = document.createElement('i');
+      span.appendChild(sw);
+      span.appendChild(document.createTextNode(s.n));
+      box.appendChild(span);
+    }
+    host.appendChild(box);
+  }
+
+  /* Charts are drawn at the width of their container (no scaling), so text stays readable on a phone. */
+  function bodyWidth(host) {
+    var w = host.clientWidth;
+    return w > 0 ? Math.round(w) : 720;
+  }
+
+  /* ---------- horizontal bars: one metric, one endpoint, with 95% confidence whiskers ---------- */
+  function renderBar(host, d, W) {
+    var compact = W < 560, left = compact ? 112 : 190, right = compact ? 74 : 124, top = 30, rowH = 50, items = d.items.slice(), series = d.series;
+    items.sort(function (a, b) {
+      if (a.v === null && b.v === null) { return a.s - b.s; }
+      if (a.v === null) { return 1; }
+      if (b.v === null) { return -1; }
+      return d.higher ? b.v - a.v : a.v - b.v;
+    });
+    var max = 0;
+    items.forEach(function (it) { if (it.v !== null) { max = Math.max(max, it.hi !== undefined && it.hi !== null ? it.hi : it.v); } });
+    var sc = nice(max), plotW = W - left - right, H = top + items.length * rowH + 36;
+    var svg = svgRoot(W, H, d.metric + ' by implementation');
+    ticks(sc).forEach(function (t) {
+      var x = left + plotW * t / sc.max;
+      svg.appendChild(el('line', { x1: x, y1: top - 8, x2: x, y2: H - 36, 'class': 'grid' }));
+      svg.appendChild(txt(x, H - 18, short(t), { 'class': 'tick', 'text-anchor': 'middle' }));
+    });
+    svg.appendChild(txt(W, 12, d.higher ? 'higher is better' : 'lower is better', { 'class': 'tick', 'text-anchor': 'end' }));
+    svg.appendChild(txt(left, H - 2, d.unit, { 'class': 'tick' }));
+    items.forEach(function (it, i) {
+      var y = top + i * rowH, s = series[it.s], c = color(s.i), mid = y + rowH / 2, w, xe, g;
+      g = el('g', null, []);
+      g.appendChild(el('circle', { cx: 5, cy: mid - 5, r: 5, fill: c }));
+      g.appendChild(txt(18, mid - 1, cut(s.n, compact ? 13 : 24), { 'class': 'lbl' }));
+      g.appendChild(txt(18, mid + 13, s.l, { 'class': 'sub' }));
+      if (it.v === null) {
+        g.appendChild(txt(left + 8, mid + 4, 'n/a', { 'class': 'na' }));
+        g.appendChild(title(s.n + ': ' + (it.why || 'not measured')));
+      } else {
+        w = Math.max(3, plotW * it.v / sc.max);
+        g.appendChild(el('rect', { x: left, y: y + 11, width: w, height: rowH - 22, rx: 6, fill: c }, [title(s.n + ': ' + fmt(it.v) + ' ' + d.unit)]));
+        xe = left + w;
+        if (it.lo !== undefined && it.lo !== null && it.hi !== undefined && it.hi !== null) {
+          var x1 = left + plotW * it.lo / sc.max, x2 = left + plotW * it.hi / sc.max;
+          g.appendChild(el('line', { x1: x1, y1: mid, x2: x2, y2: mid, 'class': 'whisk' }));
+          g.appendChild(el('line', { x1: x1, y1: mid - 6, x2: x1, y2: mid + 6, 'class': 'whisk' }));
+          g.appendChild(el('line', { x1: x2, y1: mid - 6, x2: x2, y2: mid + 6, 'class': 'whisk' }));
+          xe = Math.max(xe, x2);
+        }
+        g.appendChild(txt(xe + 9, mid + 4, fmt(it.v), { 'class': 'val' }));
+        if (i === 0 && items.length > 1) { g.appendChild(txt(xe + 9, mid - 10, 'BEST', { 'class': 'best' })); }
+      }
+      svg.appendChild(g);
+    });
+    host.appendChild(svg);
+  }
+
+  /* ---------- grouped vertical bars: endpoints (or percentiles) x implementations ---------- */
+  function renderGrouped(host, d, W) {
+    var compact = W < 560, H = compact ? 300 : 330, left = compact ? 42 : 54, right = 8, top = 14, bottom = 62, series = d.series, groups = d.groups, ns = series.length;
+    var max = 0;
+    groups.forEach(function (g) { g.items.forEach(function (it) { if (it.v !== null) { max = Math.max(max, it.v); } }); });
+    var sc = nice(max), plotW = W - left - right, plotH = H - top - bottom, gw = plotW / groups.length;
+    var bw = Math.max(4, Math.min(30, (gw * 0.82) / ns - 2)), span = bw * ns + 2 * (ns - 1), rotate = gw < 84;
+    legend(host, series);
+    var svg = svgRoot(W, H, d.metric + ' grouped by ' + (groups.length ? groups[0].label : ''));
+    ticks(sc).forEach(function (t) {
+      var y = top + plotH - plotH * t / sc.max;
+      svg.appendChild(el('line', { x1: left, y1: y, x2: W - right, y2: y, 'class': 'grid' }));
+      svg.appendChild(txt(left - 8, y + 4, short(t), { 'class': 'tick', 'text-anchor': 'end' }));
+    });
+    groups.forEach(function (g, gi) {
+      var x0 = left + gi * gw + (gw - span) / 2, lx = left + gi * gw + gw / 2, label = cut(g.label, rotate ? Math.max(6, Math.floor(gw / 5)) : Math.max(8, Math.floor(gw / 7))), lab;
+      g.items.forEach(function (it, k) {
+        var s = series[it.s], c = color(s.i), x = x0 + k * (bw + 2), h, y;
+        if (it.v === null) {
+          svg.appendChild(el('rect', { x: x, y: top + plotH - 3, width: bw, height: 3, rx: 1.5, fill: 'var(--line)' }, [title(s.n + ': ' + (it.why || 'not measured'))]));
+          return;
+        }
+        h = Math.max(2, plotH * it.v / sc.max); y = top + plotH - h;
+        svg.appendChild(el('rect', { x: x, y: y, width: bw, height: h, rx: Math.min(4, bw / 2), fill: c }, [title(s.n + ' \u00b7 ' + g.label + ': ' + fmt(it.v) + ' ' + d.unit)]));
+        if (groups.length * ns <= (compact ? 8 : 14)) { svg.appendChild(txt(x + bw / 2, y - 5, short(it.v), { 'class': 'tick', 'text-anchor': 'middle' })); }
+      });
+      lab = txt(lx, top + plotH + 18, label, { 'class': 'tick', 'text-anchor': rotate ? 'end' : 'middle' });
+      if (rotate) { lab.setAttribute('transform', 'rotate(-30 ' + lx + ' ' + (top + plotH + 18) + ')'); }
+      lab.appendChild(title(g.label));
+      svg.appendChild(lab);
+    });
+    svg.appendChild(el('line', { x1: left, y1: top + plotH, x2: W - right, y2: top + plotH, 'class': 'axis' }));
+    svg.appendChild(txt(left, H - 4, d.unit + (d.higher ? ' \u00b7 higher is better' : ' \u00b7 lower is better'), { 'class': 'tick' }));
+    host.appendChild(svg);
+  }
+
+  /* ---------- radar: every metric scaled so the best of the selection is 100 ---------- */
+  function renderRadar(host, d, W) {
+    var axes = d.axes, n = axes.length, series = d.series, narrow = W < 420;
+    var R = Math.max(70, Math.min(150, Math.floor((W - (narrow ? 150 : 210)) / 2))), cx = W / 2, cy = R + 44, H = 2 * R + 88;
+    function pt(k, v) {
+      var a = -Math.PI / 2 + 2 * Math.PI * k / n;
+      return [cx + R * v / 100 * Math.cos(a), cy + R * v / 100 * Math.sin(a)];
+    }
+    legend(host, series);
+    var svg = svgRoot(W, H, 'Profile across metrics'), k;
+    [25, 50, 75, 100].forEach(function (lv) {
+      var pts = [];
+      for (k = 0; k < n; k++) { pts.push(pt(k, lv).join(',')); }
+      svg.appendChild(el('polygon', { points: pts.join(' '), 'class': 'ring' }));
+      svg.appendChild(txt(cx + 4, cy - R * lv / 100 - 3, lv, { 'class': 'tick' }));
+    });
+    axes.forEach(function (a, k2) {
+      var e = pt(k2, 100), l = pt(k2, 114), cs = Math.cos(-Math.PI / 2 + 2 * Math.PI * k2 / n), anchor = cs > 0.25 ? 'start' : (cs < -0.25 ? 'end' : 'middle');
+      svg.appendChild(el('line', { x1: cx, y1: cy, x2: e[0], y2: e[1], 'class': 'axis' }));
+      svg.appendChild(txt(l[0], l[1] + 4, narrow ? cut(a.label, 11) : a.label, { 'class': 'lbl', 'text-anchor': anchor }));
+    });
+    series.forEach(function (s, si) {
+      var pts = [], dots = [], c = color(s.i);
+      axes.forEach(function (a, k3) {
+        var v = a.vals[si], p = pt(k3, v === null || v === undefined ? 0 : v);
+        pts.push(p.join(','));
+        dots.push(el('circle', { cx: p[0], cy: p[1], r: 3.6, fill: c }, [title(s.n + ' \u00b7 ' + a.label + ': ' + (v === null || v === undefined ? 'not available' : v + ' / 100'))]));
+      });
+      svg.appendChild(el('polygon', { points: pts.join(' '), fill: c, 'fill-opacity': 0.13, stroke: c, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+      dots.forEach(function (dt) { svg.appendChild(dt); });
+    });
+    host.appendChild(svg);
+  }
+
+  /* ---------- donut: share of endpoint wins per language; colours come from the language classes in CSS ---------- */
+  function langColor(cls) {
+    var probe = document.createElement('span'), v;
+    probe.className = cls;
+    probe.style.display = 'none';
+    document.body.appendChild(probe);
+    v = window.getComputedStyle(probe).getPropertyValue('--lang');
+    document.body.removeChild(probe);
+    return (v && v.trim()) || 'var(--accent)';
+  }
+  function renderDonut(host, d) {
+    var S = 132, c = S / 2, r = 48, sw = 17, circ = 2 * Math.PI * r, off = 0, total = 0, i, sl, len, gap, svg, list, row, sw2;
+    for (i = 0; i < d.slices.length; i++) { total += d.slices[i].value; }
+    svg = svgRoot(S, S, d.label + ' by language');
+    svg.appendChild(el('circle', { cx: c, cy: c, r: r, fill: 'none', stroke: 'var(--track)', 'stroke-width': sw }));
+    list = document.createElement('div');
+    list.className = 'dl';
+    for (i = 0; i < d.slices.length; i++) {
+      sl = d.slices[i];
+      len = circ * sl.value / total;
+      gap = d.slices.length > 1 ? 2.5 : 0;
+      svg.appendChild(el('circle', { cx: c, cy: c, r: r, fill: 'none', stroke: langColor(sl.cls), 'stroke-width': sw,
+        'stroke-dasharray': Math.max(len - gap, 0.5) + ' ' + (circ - Math.max(len - gap, 0.5)), 'stroke-dashoffset': -off,
+        transform: 'rotate(-90 ' + c + ' ' + c + ')' }, [title(sl.label + ': ' + sl.value + ' of ' + total)]));
+      off += len;
+      row = document.createElement('span');
+      sw2 = document.createElement('i');
+      sw2.className = 'dot ' + sl.cls;
+      row.appendChild(sw2);
+      row.appendChild(document.createTextNode(sl.label + ' \u00b7 ' + sl.value));
+      list.appendChild(row);
+    }
+    svg.appendChild(txt(c, c + 6, d.total, { 'text-anchor': 'middle' }));
+    svg.appendChild(txt(c, c + 20, 'WINS', { 'text-anchor': 'middle', 'class': 'sm' }));
+    host.appendChild(svg);
+    host.appendChild(list);
+  }
+
+  /* ---------- scatter: overall score (x) against p99 latency (y, log scale); bottom right is best ---------- */
+  function renderScatter(host, d, W) {
+    var H = Math.max(250, Math.min(340, Math.round(W * 0.5))), L = 52, R = 18, T = 14, B = 42, pw = W - L - R, ph = H - T - B, pts = d.points, i, ymin = Infinity, ymax = 0, svg;
+    for (i = 0; i < pts.length; i++) { ymin = Math.min(ymin, pts[i].y); ymax = Math.max(ymax, pts[i].y); }
+    ymin = ymin * 0.7; ymax = ymax * 1.4;
+    var lmin = Math.log(ymin), lmax = Math.log(ymax);
+    function px(x) { return L + pw * x / 100; }
+    function py(y) { return T + ph * (1 - (Math.log(y) - lmin) / (lmax - lmin)); }
+    svg = svgRoot(W, H, d.ylabel + ' against ' + d.xlabel);
+    [0, 25, 50, 75, 100].forEach(function (v) {
+      svg.appendChild(el('line', { x1: px(v), y1: T, x2: px(v), y2: T + ph, 'class': 'grid' }));
+      svg.appendChild(txt(px(v), H - 22, v, { 'text-anchor': 'middle' }));
+    });
+    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].forEach(function (v) {
+      if (v < ymin || v > ymax) { return; }
+      svg.appendChild(el('line', { x1: L, y1: py(v), x2: W - R, y2: py(v), 'class': 'grid' }));
+      svg.appendChild(txt(L - 8, py(v) + 4, v, { 'text-anchor': 'end' }));
+    });
+    svg.appendChild(txt(L + pw / 2, H - 4, d.xlabel, { 'text-anchor': 'middle' }));
+    svg.appendChild(txt(L, T - 3, d.ylabel + ' \u2193 better', { 'text-anchor': 'start' }));
+    svg.appendChild(txt(W - R - 2, T + ph - 6, '\u2605 BEST', { 'class': 'best', 'text-anchor': 'end' }));
+    pts.forEach(function (p, k) {
+      var cx = px(p.x), cy = py(p.y), right = cx > L + pw * 0.8, c = langColor(p.cls);
+      svg.appendChild(el('circle', { cx: cx, cy: cy, r: 7, fill: c, stroke: 'var(--surface)', 'stroke-width': 2 }, [title(p.name + ' (' + p.lang + '): score ' + p.x + '%, p99 ' + fmt(p.y) + ' ms')]));
+      svg.appendChild(txt(right ? cx - 11 : cx + 11, cy + 4, cut(p.name, 14), { 'class': 'pl', 'text-anchor': right ? 'end' : 'start' }));
+    });
+    host.appendChild(svg);
+  }
+
+  var RENDER = { bar: renderBar, grouped: renderGrouped, radar: renderRadar, donut: renderDonut, scatter: renderScatter };
+
+  function drawChart(host) {
+    var kind = host.getAttribute('data-chart'), raw = host.getAttribute('data-payload'), body = host.querySelector('[data-body]') || host, d, w;
+    host.setAttribute('data-ready', '1');
+    try {
+      d = JSON.parse(decodeURIComponent(raw));
+      w = bodyWidth(body);
+      body.innerHTML = '';
+      RENDER[kind](body, d, w);
+      host.setAttribute('data-w', String(w));
+    } catch (e) {
+      body.innerHTML = '';
+      var m = document.createElement('div');
+      m.className = 'fallback';
+      m.textContent = 'This chart could not be drawn; the values table below has the same numbers.';
+      body.appendChild(m);
+    }
+  }
+
+  /* Redraw a chart when its container width changed noticeably (rotation, window resize, layout change).
+     A chart inside a hidden panel (the other radio tab) has no width yet: it is drawn once with a guessed width,
+     so it is skipped here and redrawn the moment its tab is shown. */
+  function redrawChanged() {
+    var hosts = document.querySelectorAll('[data-chart][data-ready]'), i, body;
+    for (i = 0; i < hosts.length; i++) {
+      body = hosts[i].querySelector('[data-body]') || hosts[i];
+      if (body.clientWidth > 0 && Math.abs(bodyWidth(body) - Number(hosts[i].getAttribute('data-w') || 0)) > 24) { drawChart(hosts[i]); }
+    }
+  }
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(redrawChanged, 150);
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target && e.target.closest && e.target.closest('.seg-tabs')) {
+      (window.requestAnimationFrame || window.setTimeout)(redrawChanged);
+    }
+  });
+
+  /* ---------- live filter: one search box filters every [data-item] on the page ---------- */
+  function applyFilter(input) {
+    var words = input.value.toLowerCase().split(' '), scope = document.getElementById('breeze-app') || document;
+    var items = scope.querySelectorAll('[data-item]'), i, j, hay, ok;
+    for (i = 0; i < items.length; i++) {
+      hay = items[i].getAttribute('data-search') || '';
+      ok = true;
+      for (j = 0; j < words.length; j++) { if (words[j] && hay.indexOf(words[j]) < 0) { ok = false; break; } }
+      items[i].hidden = !ok;
+    }
+    var counts = scope.querySelectorAll('[data-count]');
+    for (i = 0; i < counts.length; i++) {
+      var box = scope.querySelector(counts[i].getAttribute('data-count'));
+      if (box) { counts[i].textContent = String(box.querySelectorAll('[data-item]:not([hidden])').length); }
+    }
+    var empties = scope.querySelectorAll('[data-empty]');
+    for (i = 0; i < empties.length; i++) {
+      var sc = scope.querySelector(empties[i].getAttribute('data-empty'));
+      empties[i].hidden = !sc || sc.querySelectorAll('[data-item]:not([hidden])').length > 0;
+    }
+  }
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t && t.hasAttribute && t.hasAttribute('data-filter')) { applyFilter(t); }
+  });
+
+  /* Every same-site link is a normal page load. Filters, tabs and pickers change the URL (and the server renders
+     the answer), so a full load keeps query strings intact and runs these scripts afresh on the new page: no state
+     can get out of sync with what the server rendered. Ctrl/Cmd/Shift-click and target=_blank still work. */
+  window.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null, href, u, keep;
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
+    if ((a.target && a.target !== '_self') || a.hasAttribute('download')) { return; }
+    href = a.getAttribute('href');
+    if (!href || href.charAt(0) === '#') { return; }
+    try { u = new URL(a.href, window.location.href); } catch (err) { return; }
+    if (u.origin !== window.location.origin) { return; }
+    keep = a.closest('.combo');
+    try { sessionStorage.setItem('combo-open', keep && a.closest('.opt') ? '1' : ''); } catch (err2) { /* optional */ }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    window.location.assign(u.href);
+  }, true);
+
+  /* ---------- sortable tables: click a column to sort by it; the state lives in the URL hash (#sort=3:-1) ---------- */
+  function cellNumber(row, col, attr) {
+    var cell = row.cells[col], v;
+    if (!cell) { return null; }
+    v = cell.getAttribute(attr);
+    if (v === null || v === '') { return null; }
+    v = parseFloat(v);
+    return isNaN(v) ? null : v;
+  }
+  function sortTable(table, col, dir, field) {
+    var body = table.tBodies[0], rows = Array.prototype.slice.call(body.rows), attr = field === 2 ? 'data-v2' : 'data-v', i, heads, th, subs;
+    rows.sort(function (a, b) {
+      var x = cellNumber(a, col, attr), y = cellNumber(b, col, attr);
+      if (x === null && y === null) { return 0; }
+      if (x === null) { return 1; }
+      if (y === null) { return -1; }
+      return (x - y) * dir;
+    });
+    for (i = 0; i < rows.length; i++) {
+      body.appendChild(rows[i]);
+      th = rows[i].querySelector('.ix');
+      if (th) { th.textContent = String(i + 1); }
+    }
+    heads = table.tHead.rows[0].cells;
+    for (i = 0; i < heads.length; i++) {
+      if (heads[i].hasAttribute('data-sort')) { heads[i].setAttribute('aria-sort', i === col ? (dir < 0 ? 'descending' : 'ascending') : 'none'); }
+    }
+    subs = table.querySelectorAll('.subsort');
+    for (i = 0; i < subs.length; i++) { subs[i].className = 'subsort' + (field === 2 && subs[i].parentNode.cellIndex === col ? ' on' : ''); }
+    table.setAttribute('data-sorted', col + ':' + dir + (field === 2 ? ':2' : ''));
+  }
+  function applyHashSort() {
+    var m = location.hash.indexOf('sort=') >= 0 ? location.hash.split('sort=')[1].split('&')[0].split(':') : null, tables, i;
+    if (!m || m.length < 2) { return; }
+    tables = document.querySelectorAll('table[data-sortable]');
+    for (i = 0; i < tables.length; i++) {
+      var col = parseInt(m[0], 10), dir = parseInt(m[1], 10) < 0 ? -1 : 1;
+      if (!isNaN(col) && tables[i].tHead && tables[i].tHead.rows[0].cells[col] && tables[i].getAttribute('data-sorted') !== m.join(':')) {
+        sortTable(tables[i], col, dir, m[2] === '2' ? 2 : 1);
+      }
+    }
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target, th, sub, table, col, field, dir, cur, first;
+    if (!t || !t.closest) { return; }
+    if (t.closest('a[href]')) { return; }
+    sub = t.closest('[data-sort-field]');
+    th = t.closest('th[data-sort]');
+    if (!th) { return; }
+    table = th.closest('table');
+    col = th.cellIndex;
+    field = sub ? 2 : 1;
+    first = (sub || th).getAttribute('data-first') === 'asc' ? 1 : -1;
+    cur = (table.getAttribute('data-sorted') || '').split(':');
+    dir = (parseInt(cur[0], 10) === col && (cur[2] === '2') === (field === 2)) ? -parseInt(cur[1], 10) : first;
+    sortTable(table, col, dir, field);
+    try { history.replaceState(null, '', '#sort=' + col + ':' + dir + (field === 2 ? ':2' : '')); } catch (err) { /* hash is a convenience only */ }
+  });
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-heat-toggle]') : null, box, on;
+    if (!b) { return; }
+    box = document.querySelector('table[data-sortable]');
+    if (!box) { return; }
+    on = box.className.indexOf(' heat') < 0;
+    box.className = box.className.replace(' heat', '') + (on ? ' heat' : '');
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
+  /* ---------- light / dark theme (the choice is remembered; without one the system setting applies) ---------- */
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-theme-toggle]') : null, next;
+    if (!b) { return; }
+    next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('theme', next); } catch (err) { /* private mode: the choice just is not remembered */ }
+  });
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (ev) {
+      var saved = null;
+      try { saved = localStorage.getItem('theme'); } catch (err) { saved = null; }
+      if (!saved) { document.documentElement.setAttribute('data-theme', ev.matches ? 'dark' : 'light'); }
+    });
+  }
+
+  /* ---------- multi-select dropdown: stay open while picking several, close on outside click / Escape ---------- */
+  document.addEventListener('click', function (e) {
+    var t = e.target, opt = t && t.closest ? t.closest('.combo .opt, .tokens .token') : null, boxes, i;
+    if (opt) {
+      try { sessionStorage.setItem('combo-open', opt.closest('.combo') ? '1' : ''); } catch (err) { /* optional */ }
+      return;
+    }
+    boxes = document.querySelectorAll('details.combo[open]');
+    for (i = 0; i < boxes.length; i++) { if (!boxes[i].contains(t)) { boxes[i].removeAttribute('open'); } }
+  });
+  document.addEventListener('keydown', function (e) {
+    var boxes, i;
+    if (e.key !== 'Escape') { return; }
+    boxes = document.querySelectorAll('details.combo[open]');
+    for (i = 0; i < boxes.length; i++) { boxes[i].removeAttribute('open'); }
+  });
+  function restoreCombo() {
+    var flag = null, box, input;
+    try { flag = sessionStorage.getItem('combo-open'); sessionStorage.removeItem('combo-open'); } catch (err) { flag = null; }
+    if (!flag) { return; }
+    box = document.querySelector('details.combo.multi');
+    if (box) {
+      box.setAttribute('open', '');
+      input = box.querySelector('input[data-filter]');
+      if (input) { input.focus(); }
+    }
+  }
+
+  /* ---------- highlight the current page in the nav (the nav sits outside the swapped area) ---------- */
+  function markNav() {
+    var p = location.pathname, links = document.querySelectorAll('[data-nav]'), i, m, on;
+    if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
+    for (i = 0; i < links.length; i++) {
+      m = links[i].getAttribute('data-nav');
+      on = m === '/' ? p === '/' : (p === m || p.indexOf(m + '/') === 0);
+      links[i].className = on ? 'on' : '';
+      if (on) { links[i].setAttribute('aria-current', 'page'); } else { links[i].removeAttribute('aria-current'); }
+    }
+  }
+
+  function init() {
+    var charts = document.querySelectorAll('[data-chart]:not([data-ready])'), i, inputs;
+    for (i = 0; i < charts.length; i++) { drawChart(charts[i]); }
+    inputs = document.querySelectorAll('input[data-filter]');
+    for (i = 0; i < inputs.length; i++) { if (inputs[i].value && !inputs[i].hasAttribute('data-applied')) { inputs[i].setAttribute('data-applied', '1'); applyFilter(inputs[i]); } }
+    markNav();
+    countUp();
+    applyHashSort();
+    restoreCombo();
+  }
+
+  /* ---------- numbers that count up once, when they scroll into view (skipped for reduced motion) ---------- */
+  function countUp() {
+    var els = document.querySelectorAll('[data-countup]:not([data-done])'), i, e, target, text, reduce;
+    reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    for (i = 0; i < els.length; i++) {
+      e = els[i];
+      e.setAttribute('data-done', '1');
+      text = e.textContent;
+      target = parseInt(text.split(',').join(''), 10);
+      if (isNaN(target) || reduce || target < 2) { continue; }
+      (function (node, to, original) {
+        function run() {
+          var t0 = null;
+          function step(ts) {
+            var p;
+            if (t0 === null) { t0 = ts; }
+            p = Math.min((ts - t0) / 900, 1);
+            node.textContent = Math.round(to * (1 - Math.pow(1 - p, 3))).toLocaleString('en-US');
+            if (p < 1) { window.requestAnimationFrame(step); } else { node.textContent = original; }
+          }
+          node.textContent = '0';
+          window.requestAnimationFrame(step);
+        }
+        if (window.IntersectionObserver) {
+          // the real number stays in the page until the moment it is seen; then it counts up once
+          var io = new window.IntersectionObserver(function (entries) {
+            var k;
+            for (k = 0; k < entries.length; k++) {
+              if (entries[k].isIntersecting) { io.disconnect(); run(); return; }
+            }
+          }, { threshold: 0.5 });
+          io.observe(node);
+        } else {
+          run();
+        }
+      })(e, target, text);
+    }
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) { return; }
+    queued = true;
+    (window.requestAnimationFrame || window.setTimeout)(function () { queued = false; init(); });
+  }
+  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); } else { init(); }
+  window.addEventListener('popstate', schedule);
+  document.addEventListener('click', function () { window.setTimeout(schedule, 150); });
+  if (window.MutationObserver) { new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true }); }
+})();
+</script>{{end}}

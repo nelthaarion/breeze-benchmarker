@@ -1,0 +1,5 @@
+schema_version: 1
+name: Breeze
+version: "2.4.0"
+website: https://nelthaarion.github.io/breeze
+description: Breeze ——— Fastest, event‑driven Go web framework — built for maximum throughput, minimal allocations, native WebSockets, and a batteries‑included path to production.

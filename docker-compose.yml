@@ -1,0 +1,126 @@
+name: framework-bench
+
+# Three roles, kept apart on purpose:
+#
+#   dashboard  PUBLIC and standalone. A read-only web page over results.json. It has no Docker socket, no
+#              database, no connection to the runner, and it is not on benchnet. It can run anywhere there
+#              is a results.json (`docker compose up -d`, or on another machine with the file copied over).
+#   runner     LOCAL ONLY, started on demand (profile "bench"). The benchmark runner: builds and starts the
+#              implementations, drives load, audits, and writes results.json when a run completes. One-shot
+#              (`make bench`): it has no network listener and no published port, so nothing can reach it.
+#   api        OPTIONAL (profile "api"). The runner's HTTP API for scripts and CI. Published on 127.0.0.1 only
+#              and useless without BENCH_API_TOKEN (>= 16 characters): the engine refuses to start without it.
+#
+# Networks
+#   benchnet  INTERNAL (no route to the internet): PostgreSQL, the runner and every system under test live
+#             here, so benchmarked code cannot phone home, download precomputed answers or proxy work.
+#   frontend  the dashboard's network.
+#   local     only the optional api service, so Docker can publish its port on the loopback interface.
+
+x-runner: &runner
+  build:
+    context: ./engine
+  depends_on:
+    postgres:
+      condition: service_healthy
+  environment:
+    BENCH_DB_URL: postgres://bench:bench@postgres:5432/bench?sslmode=disable
+    BENCH_APP_DB_URL: postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable
+    BENCH_DOCKER_NETWORK: benchnet
+    # No CPU quota and no core pinning by default: every implementation may use the whole machine.
+    # Set these only to deliberately emulate a smaller one.
+    BENCH_SUT_CPUS: "${BENCH_SUT_CPUS:-}"
+    BENCH_SUT_CPUSET: "${BENCH_SUT_CPUSET:-}"
+    BENCH_LOADGEN_CPUSET: "${BENCH_LOADGEN_CPUSET:-}"
+    BENCH_SUT_MEMORY: "${BENCH_SUT_MEMORY:-2g}"
+    BENCH_DB_POOL_SIZE: "${BENCH_DB_POOL_SIZE:-10}"
+    BENCH_SQL_AUDIT: "${BENCH_SQL_AUDIT:-enforce}"
+    BENCH_BUILD_PARALLEL: "${BENCH_BUILD_PARALLEL:-0}"
+    BENCH_PUBLISH_DIR: /results
+    BENCH_API_TOKEN: "${BENCH_API_TOKEN:-}"
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock   # the runner builds and starts the implementations
+    - ./frameworks:/frameworks:ro
+    - ./orms:/orms:ro
+    - ./db:/db:ro
+    - bench-data:/data
+    - ${RESULTS_SOURCE:-bench-results}:/results
+
+services:
+  dashboard:
+    build:
+      context: ./dashboard
+    environment:
+      DASHBOARD_PORT: "3000"
+      DASHBOARD_DATA: /data/results.json
+    ports:
+      - "${DASHBOARD_BIND:-0.0.0.0}:3000:3000"
+    volumes:
+      - ${RESULTS_SOURCE:-bench-results}:/data:ro
+    networks: [frontend]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  postgres:
+    profiles: [bench, api]
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench
+      POSTGRES_DB: bench
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - max_connections=250
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - compute_query_id=on
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - pg_stat_statements.track_utility=on
+      - -c
+      - pg_stat_statements.max=10000
+    shm_size: 1g
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP check: the temporary init server only listens on the unix socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U bench -d bench"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    networks: [benchnet]
+
+  runner:
+    <<: *runner
+    profiles: [bench]
+    command: ["run"]
+    networks: [benchnet]
+
+  api:
+    <<: *runner
+    profiles: [api]
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks: [benchnet, local]
+
+networks:
+  benchnet:
+    name: benchnet
+    internal: true
+  frontend: {}
+  local: {}
+
+volumes:
+  bench-data:
+  bench-results:

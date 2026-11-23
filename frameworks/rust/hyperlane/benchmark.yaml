@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Hyperlane"
+version: "22.8.1"
+website: https://github.com/hyperlane-dev/hyperlane
+description: "Hyperlane route + response-middleware pipeline (the response is written once, in the middleware); bodies built with serde_json."

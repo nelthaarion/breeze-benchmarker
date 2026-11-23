@@ -1,0 +1,10 @@
+schema_version: 1
+name: Sequelize
+version: "6.x"
+website: https://sequelize.org
+description: >-
+  Sequelize's native API for single/multiple/insert/bulk/update/delete/relations
+  (attributes + separate includes). The correlated-subquery join is run through sequelize.query()
+  with the canonical SQL.
+notes: Sequelize defaults (client-side parameter interpolation, no explicit transactions). Pool size comes from the platform.
+raw_sql: [orm_complex]

@@ -1,0 +1,8 @@
+schema_version: 1
+name: node-postgres
+version: "8.x"
+website: https://node-postgres.com
+description: >-
+  Baseline, not an ORM: the canonical SQL executed verbatim through node-postgres (pg.Pool).
+  Shows how much overhead each ORM adds on top of the driver.
+raw_sql: [orm_single, orm_multiple, orm_complex, orm_insert, orm_bulk_insert, orm_update, orm_delete, orm_relations]

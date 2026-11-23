@@ -1,0 +1,8 @@
+name: bench
+publish_to: none
+
+environment:
+  sdk: "^3.14.0"
+
+dependencies:
+  jet_server: ^0.3.0

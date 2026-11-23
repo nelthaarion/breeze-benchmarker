@@ -1,0 +1,5 @@
+schema_version: 1
+name: "PowPow"
+version: "0.2"
+website: https://github.com/openpeeps/powpow
+description: "PowPow event-driven server (no router: hand-written dispatcher on method + path); std/json for bodies."

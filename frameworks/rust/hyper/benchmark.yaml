@@ -1,0 +1,5 @@
+schema_version: 1
+name: "hyper"
+version: "1.5"
+website: https://hyper.rs
+description: "hyper 1.x low-level HTTP/1 server with a hand-written match on (method, path); serde_json for bodies."

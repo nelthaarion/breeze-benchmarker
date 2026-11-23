@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="wrap">
+  <div class="page-head">
+    <p class="crumbs"><a href="/">Overview</a> / How it works</p>
+    <p class="eyebrow"><i></i>Methodology</p><h1>How the numbers are produced</h1>
+    <p class="sub">The rules every framework and ORM is held to, and the reasoning behind them.</p>
+  </div>
+<div class="prose">
+  <h2>Layout</h2>
+  <p><code>frameworks/&lt;language&gt;/&lt;framework&gt;/</code> and <code>orms/&lt;language&gt;/&lt;orm&gt;/</code>. A language's <code>_platform/</code> directory is owned by the maintainers: it holds the Dockerfile, the lint rules and (for ORMs) the shared HTTP harness. A framework contains only the same 8 routes with the same parameters; an ORM contains only a data-access class.</p>
+
+  <h2>Load generation</h2>
+  <p><b>Zrk v3.0.1</b> drives HTTP/1.1 traffic. Phase&nbsp;A uses <code>--closed</code> to measure each implementation's achieved throughput ceiling at a fixed connection count. That mode is deliberately <i>not</i> coordinated-omission corrected, so its latency is not shown or compared. Phase&nbsp;B uses a fixed offered rate (<code>-R</code>) at fractions of the <i>slowest</i> valid implementation's capacity; Zrk measures latency from the scheduled send time and corrects coordinated omission. CPU, memory, energy and database readings are cut to the actual measured window.</p>
+
+  <h2>The whole machine, for everyone</h2>
+  <p>No implementation is limited to a number of CPU cores or pinned to particular ones. Go servers use every core they are given; Node.js servers are started by the platform with one worker per core, so a single-threaded runtime is not compared against a multi-core one. The load generator's thread count scales with the machine. Memory is capped at the same value for every implementation, and every ORM gets the same total number of database connections whatever its language.</p>
+
+  <h2>Same queries for every ORM</h2>
+  <p>The canonical SQL lives in <code>orms/queries.yaml</code>. PostgreSQL itself is the witness: <code>pg_stat_statements</code> (restricted to an unprivileged role) shows what each ORM executed, and every statement is reduced to a fingerprint of its generic <code>EXPLAIN</code> plan. Quoting, aliases and parameter style do not matter; tables, columns, predicates, ordering and limits do. Statement counts per request and rows per statement must match too, which exposes caching and N+1 queries.</p>
+
+  <h2>Against cheating</h2>
+  <ul>
+    <li><b>Platform-owned build:</b> contributors cannot supply a Dockerfile, ports, env vars or start commands; dependency install scripts never run.</li>
+    <li><b>Static lint</b> from the language kit: allowed file types, flat layout, no process/syscall/unsafe/GC-tuning APIs, no reading other environment variables, no references to the load generator.</li>
+    <li><b>Only the contract's routes:</b> random paths, the other suite's routes, <code>/health</code>, <code>/metrics</code> and wrong methods must all answer 404/405.</li>
+    <li><b>Randomised inputs:</b> every request uses unpredictable parameters and bodies with exactly one correct answer, so canned or cached responses fail.</li>
+    <li><b>Probes under load:</b> checked requests, indistinguishable from Zrk HTTP/1.1 traffic (Host plus the endpoint's custom headers), run next to the load; one wrong answer invalidates the result.</li>
+    <li><b>Sandbox:</b> no internet, read-only filesystem, no capabilities, a fixed memory limit, and an unprivileged database role (no DDL, no temp tables, no session tuning that the audit does not see).</li>
+    <li><b>Review gate:</b> every new or changed implementation passes the same checks automatically in CI before it can be merged, and platform-owned files cannot change in the same pull request.</li>
+    <li><b>Provenance:</b> each result records the source SHA-256, image id, runtime and dependency versions reported by the image itself, and when it was measured. An implementation whose source, platform files, dependencies, settings and machine have not changed keeps its numbers instead of being measured again.</li>
+  </ul>
+
+  <h2>Energy per request</h2>
+  <p>The processor's RAPL package counters measure the <i>whole</i> CPU: the load generator, PostgreSQL, the kernel and the machine's idle draw are all in them, so they are never presented as one implementation's own consumption. The platform attributes a share of them instead: <code>(energy of the recorded window &minus; idle power &times; window length) &times; CPU share</code>. Idle power is measured for a few seconds with the implementation's container up and no load. The CPU share is the CPU time the implementation's container used divided by the CPU time all cores of the host spent working in that window (for an ORM, the PostgreSQL container's CPU time counts as its own). Divided by the successful requests this is <b>energy per request</b>, shown in millijoules (mJ). ORMs also get <b>energy per database operation</b>: that figure divided by the SQL statements a request needed.</p>
+  <p>It is a model, not a wattmeter. It assumes CPU time is a fair key for dynamic power, it covers the CPU package only (no memory modules, disks, network card or power supply), and it leaves unattributed whatever the kernel spends outside the container's CPU accounting. Compare implementations of the same run on the same machine, not absolute figures between machines.</p>
+  <p>It needs <b>native Linux</b> with readable RAPL counters (Intel or AMD; root-only since Linux 5.10). Docker Desktop, WSL2, macOS and most virtual machines do not expose them: there the energy figures are <b>n/a</b> with the reason, the energy columns disappear from the tables and the comparison, and everything else is measured as usual. A window that used no more energy than the idle baseline is not attributed either, because the load was too light to tell.</p>
+
+  <h2>Capacity ceiling, &ge; and saturated</h2>
+  <p>Capacity is the achieved throughput in Zrk <code>--closed</code> mode: each connection sends its next request as soon as the previous response completes, so no guessed offered rate can clip a fast implementation. Capacity is specific to the configured connection count. Closed-loop latency is uncorrected and is intentionally excluded from comparative latency metrics.</p>
+  <p><b>&ge;</b> in front of a throughput value means the load generator limited the result: Zrk used at least 90&nbsp;% of its thread CPU budget, its Lua workload consumed at least 90&nbsp;% of client-thread time, or a fixed-rate run delivered less than 97&nbsp;% of the offered schedule. The achieved throughput is then only a lower bound. <b>saturated</b> marks a fixed-load run whose successful throughput was below 97&nbsp;% of the requested rate while the load generator was not the limiting factor.</p>
+
+  <p>Each Zrk invocation has a separate 10&nbsp;s unsampled warm-up. Probes and independent CPU, memory, energy and database samplers start only for the measured invocation. Fixed-rate output records <code>rate_ratio</code> and <code>max_schedule_lag_us</code>. When <code>rate_ratio</code> is below 0.97, latency is marked unavailable: Zrk warns that client backpressure has made those samples incomparable, so increase the connection count before trusting a latency result.</p>
+
+  <h2>Method version</h2>
+  <p>Every stored result carries the version of the measurement logic that produced it (<code>methodVersion</code> in the engine). Changes that can alter a result (audit rules, how windows are cut, energy attribution, how the ceiling is chosen) bump it, and the next partial run measures everything again instead of carrying over numbers from older logic.</p>
+
+  <h2>Unavailable is not zero</h2>
+  <p>Allocation counters exist only for runtimes that expose them, and energy needs readable RAPL counters (see above). Anything unavailable shows as <b>n/a</b> with the reason and is never ranked or estimated.</p>
+</div>
+</div>
+{{end}}

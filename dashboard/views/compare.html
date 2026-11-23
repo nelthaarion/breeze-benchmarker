@@ -1,0 +1,58 @@
+{{define "content"}}
+<div class="wrap compare">
+  <div class="page-head">
+    <p class="crumbs"><a href="/">Overview</a> / Compare</p>
+    <div class="row">
+      <div><p class="eyebrow"><i></i>Side by side</p><h1>Compare {{.Data.Label}}</h1>
+        <p class="sub">Pick up to {{.Data.Max}}, choose an endpoint and a metric, and see them side by side. Everything is drawn from the published measurements, at {{.Data.Level}} of the reference load.</p></div>
+      <div class="tabs"><a class="tab {{if eq .Data.Label "Frameworks"}}on{{end}}" href="/compare/frameworks">Frameworks</a><a class="tab {{if eq .Data.Label "ORMs"}}on{{end}}" href="/compare/orms">ORMs</a></div>
+    </div>
+  </div>
+
+  <section class="picker" id="picker">
+    <div class="picker-head"><h3>1 &middot; Choose contenders</h3>
+      <div><a class="btn ghost small" href="{{.Data.TopHref}}">Top 3</a>
+      <a class="btn ghost small" href="{{.Data.ClearHref}}">Clear</a></div></div>
+    <div class="tokens">
+      {{range .Data.Selected}}<a class="token s{{.Idx}}" href="{{.Href}}" title="Remove {{.Name}}">{{.Name}} <i class="lang">{{.Language}}</i><span class="x" aria-hidden="true">&times;</span></a>{{end}}
+      <details class="combo multi"><summary>+ Add</summary>
+        <div class="combo-panel">
+          <form class="search" method="get" action="{{.Data.Path}}" role="search" onsubmit="return false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" placeholder="Search name or language" data-filter aria-label="Search implementations" autocomplete="off"></form>
+          <div class="opts">{{range .Data.Picker}}<a class="opt {{.LangClass}}{{if .Selected}} on{{end}}" href="{{.Href}}" data-item data-search="{{.Search}}"><span class="chk">&#10003;</span><span class="dot"></span>{{.Name}} <i class="lang">{{.Language}}</i></a>{{end}}</div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  {{if not .Data.Ready}}
+  <div class="notice info" style="margin-top:1.2rem">Pick at least one implementation above to see the charts.</div>
+  {{else}}
+  <div class="controls">
+    <div class="row"><span class="lbl">Endpoint</span>{{component "tabs" (map "items" .Data.Endpoints)}}</div>
+    <div class="row"><span class="lbl">Metric</span>{{component "tabs" (map "items" .Data.Metrics)}}</div>
+    {{if or .Data.Levels .Data.Conns}}<div class="row"><span class="lbl">Load</span>{{component "tabs" (map "items" .Data.Levels)}}{{component "tabs" (map "items" .Data.Conns)}}</div>{{end}}
+  </div>
+
+  {{if .Data.Problem}}<div class="notice warn">{{.Data.Problem}}</div>{{end}}
+  <ul class="insights">{{range .Data.Insights}}<li>{{.}}</li>{{end}}</ul>
+
+  <div class="charts">{{range .Data.Charts}}
+    <figure class="chart{{if .Wide}} wide{{end}}" id="{{.ID}}" data-chart="{{.Kind}}" data-payload="{{.Data}}">
+      <figcaption><b>{{.Title}}</b><span>{{.Note}}</span></figcaption>
+      <div data-body><div class="fallback">Charts need JavaScript. The table below has the same numbers.</div></div>
+    </figure>{{end}}
+  </div>
+
+  <div class="sec-head"><div><p class="eyebrow"><i></i>Numbers</p><h2>Values</h2>
+    <p>{{.Data.EndpointName}}. Each value is shown with how close it is to the best of your selection.</p></div></div>
+  <div class="scroll"><table class="tbl">
+    <thead><tr><th>Implementation</th>{{range .Data.Cols}}<th class="r">{{.Label}}{{if .Unit}} <small>{{.Unit}}</small>{{end}}</th>{{end}}</tr></thead>
+    <tbody>{{range .Data.Rows}}
+      <tr><td><span class="name s{{.Idx}} {{.LangClass}}"><span class="dot" style="background:var(--c)"></span>{{.Name}} <i class="lang">{{.Language}}</i></span>{{if .Reason}}<div class="why">{{.Reason}}</div>{{end}}</td>
+        {{range .Cells}}<td class="cell {{.Class}}" title="{{.Title}}"><b>{{.Text}}</b>{{if .Sub}}<small>{{.Sub}}</small>{{end}}</td>{{end}}
+      </tr>{{end}}
+    </tbody></table></div>
+  <p class="fine" style="margin:.8rem 0 0">Columns with no data on this machine (for example energy without power counters) are left out.</p>
+  {{end}}
+</div>
+{{end}}

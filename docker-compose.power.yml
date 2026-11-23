@@ -1,0 +1,14 @@
+# Optional fallback for energy metrics (Linux hosts with Intel/AMD RAPL only).
+# On most bare-metal Linux hosts the counters under /sys/class/powercap are already visible inside
+# the runner container; look for "power/energy metrics disabled" in its output.
+# If they are not, bind-mount them explicitly:
+#   docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm runner run
+services:
+  runner:
+    volumes:
+      - /sys/class/powercap:/sys/class/powercap:ro
+      - /sys/devices/virtual/powercap:/sys/devices/virtual/powercap:ro
+  api:
+    volumes:
+      - /sys/class/powercap:/sys/class/powercap:ro
+      - /sys/devices/virtual/powercap:/sys/devices/virtual/powercap:ro

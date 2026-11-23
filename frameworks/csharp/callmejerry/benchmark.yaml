@@ -1,0 +1,5 @@
+schema_version: 1
+name: "CallMeJerry"
+version: "0.1"
+website: https://www.nuget.org/packages/CallMeJerry
+description: "CallMeJerry JerryServer (Get/Post routes with ctx.Write); System.Text.Json for bodies."

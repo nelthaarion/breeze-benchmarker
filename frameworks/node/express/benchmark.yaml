@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Express"
+version: "5.x"
+website: https://expressjs.com
+description: "Express with express.json() body parsing (framework defaults otherwise)."

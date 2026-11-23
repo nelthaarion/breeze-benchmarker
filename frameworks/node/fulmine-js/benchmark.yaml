@@ -1,0 +1,5 @@
+schema_version: 1
+name: "fulmine.js"
+version: "5.34"
+website: https://www.npmjs.com/package/fulmine.js
+description: "fulmine.js (an Express-compatible API on uWebSockets.js) with express.json() body parsing; one worker per CPU from the platform."

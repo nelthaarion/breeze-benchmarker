@@ -1,0 +1,5 @@
+schema_version: 1
+name: "net/http"
+version: stdlib
+website: https://pkg.go.dev/net/http
+description: "Go standard library HTTP server with the Go 1.22 method+wildcard ServeMux patterns."

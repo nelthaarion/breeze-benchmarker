@@ -1,0 +1,2679 @@
+diff --git a/README.md b/README.md
+index 24e4d62..809d359 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Framework & ORM Benchmark Platform
+ 
+-Benchmarks web **frameworks** with **wrk2** and **ORMs** with the **same SQL**, while making cheating hard.
++Benchmarks web **frameworks** with **Zrk v3.0.1** and **ORMs** with the **same SQL**, while making cheating hard.
+ Results are published as one `results.json` and shown by a standalone dashboard written with the Go **Breeze**
+ framework and its SPA templates.
+ 
+@@ -9,7 +9,7 @@ frameworks/<language>/<framework>/   only the 8 contract routes (+ benchmark.yam
+ orms/<language>/<orm>/               only a data-access class (+ benchmark.yaml)
+ ```
+ 
+-* **Frameworks** are driven by wrk2 (constant throughput, coordinated-omission-corrected latency).
++* **Frameworks** are driven by Zrk (closed-loop capacity discovery plus fixed-rate, coordinated-omission-corrected latency).
+ * **ORMs** must execute exactly the canonical queries in [`orms/queries.yaml`](orms/queries.yaml); PostgreSQL itself
+   verifies it (see "Same queries").
+ * **Contributors write only handlers.** Dockerfile, ports, env, start command, lint rules and (for ORMs) the HTTP layer
+@@ -25,9 +25,10 @@ make bench         # PARTIAL: benchmark only what is new or changed, publish res
+ make bench-full    # FULL: measure everything from scratch
+ ```
+ 
+-Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). On **arm64**, upstream
+-wrk2's bundled LuaJIT does not build: run the runner as `linux/amd64` or build with
+-`--build-arg WRK2_REPO=<arm64-capable fork>`. Copy `.env.example` to `.env` (`make setup` does) for optional settings.
++Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). The runner image builds the
++pinned Zrk v3.0.1 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
++Linux runner through Docker Desktop/WSL2; Zrk no longer provides current native Windows binaries. Copy `.env.example` to
++`.env` (`make setup` does) for optional settings.
+ 
+ ### On a native Linux host (needed for energy)
+ 
+@@ -81,7 +82,7 @@ make export-file               # results/results.json, to serve on a dashboard o
+ An implementation counts as **unchanged** only if everything that can move its numbers is identical: contributor source
+ (SHA-256), the language's platform kit (Dockerfile, harness, lint rules), runtime and dependency versions reported by the
+ freshly built image, for ORMs the canonical SQL and the database scripts, the measurement settings (duration, rounds,
+-load levels, threads, ...), and the benchmark machine (CPU model/count, memory, wrk2 commit, limits, PostgreSQL). That
++load levels, threads, ...), and the benchmark machine (CPU model/count, memory, Zrk version/commit, limits, PostgreSQL). That
+ fingerprint is stored with every result. Details that keep the comparison honest:
+ 
+ * Implementations are still **built** in a partial run (cached builds take seconds) so a moved base-image tag or a floating
+@@ -93,17 +94,16 @@ fingerprint is stored with every result. Details that keep the comparison honest
+   (audits included) and only missing or unfinished endpoints are measured, so one failed endpoint no longer costs a full
+   re-measurement of the implementation.
+ * Only deterministic findings are carried over (conformance, route and SQL audits fail the same way for the same code).
+-  An endpoint excluded because of something that happened *during* a measurement (error rate, probe failures, a wrk2 crash)
++  An endpoint excluded because of something that happened *during* a measurement (error rate, probe failures, a Zrk failure)
+   is measured again, so a transient failure never becomes permanent. Failed implementations are always retried.
+-* A wrk2 round that crashes (its bundled HdrHistogram can abort on an out-of-range latency; the runner image compiles that
+-  assertion out, which drops such a sample instead of killing the run) is repeated up to three times before it counts.
++* A failed Zrk invocation is recorded as a failed measurement; it is not silently retried or converted into a zero/partial result.
+ * Nothing changed at all? The run finishes after the builds, with no load generated, and republishes the same numbers.
+ * Results of a different machine are never mixed in; removed implementations disappear from the dashboard.
+ * Runs restricted with filters (`-frameworks`, `-endpoints`, ...) are stored with the run but **never published**, because
+   publishing needs every implementation and endpoint of a suite at one offered load.
+ 
+ Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
+-endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds, rate_cap,
++endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
+ payload_values, large_items, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+ `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+ 
+@@ -116,8 +116,8 @@ can use everything the machine has. To keep that comparison fair across runtimes
+   single-threaded runtime is not compared with multi-core Go. Contributors may not use `cluster`/threads themselves.
+ * **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections *in total*; the Node launcher splits
+   them across its workers.
+-* **wrk2 threads** scale with the machine (half the logical CPUs, 2-16, chosen so every connection level divides evenly:
+-  wrk2 would otherwise silently drop the remainder). The old fixed 2 threads would have become the bottleneck.
++* **Zrk threads** scale with the machine (half the logical CPUs, 2-16). Zrk `-t` controls OS-thread parallelism independently
++  of `-c`, the total connection count; it does not divide connections or drop a remainder.
+ * Memory stays capped (default 2 GB) for every implementation. To deliberately emulate a smaller machine set
+   `BENCH_SUT_CPUS`, `BENCH_SUT_CPUSET` or `BENCH_LOADGEN_CPUSET`; they are part of the result fingerprint.
+ 
+@@ -132,14 +132,15 @@ orms/
+   go/    _platform/{language.yaml,Dockerfile,main.go,harness/}             gorm/  pgx/ (raw baseline)
+   node/  _platform/{language.yaml,Dockerfile,server.js,harness.js,launcher.js}   sequelize/  pg/ (raw baseline)
+ db/        schema, deterministic seed, unprivileged bench_app role, reset.sql
+-engine/    Go: discovery, lint, staging, wrk2 runner, probes, SQL audit, storage, publishing, CLI/API;
++engine/    Go: discovery, lint, staging, Zrk runner, probes, SQL audit, storage, publishing, CLI/API;
+            cmd/mockresults (synthetic results.json for dashboard work: every number invented)
+ dashboard/ Go + Breeze: views/ components/ (SPA templates), reads results.json; tests/ui_test.py (browser tests)
+ .github/   verify-contribution.yml (anti-cheat gate), ci.yml, scripts/ci.py, CODEOWNERS
+ ```
+ 
+ All language images build on **alpine** (`golang:1.27.4-alpine`, `node:alpine`; Go binaries run on `chainguard/static`). The runner
+-image stays on Debian because wrk2's bundled LuaJIT/OpenSSL is only known to build with bookworm's gcc 12 and glibc.
++image uses a separate Zig 0.17 build stage for Zrk; the final Debian runtime contains the Zrk binary, Docker CLI,
++PostgreSQL client and `taskset` support.
+ Override with `--build-arg GO_IMAGE=` / `NODE_IMAGE=` to pin versions.
+ 
+ A new language = a new `<language>/_platform/` (maintainers only, see `.github/CODEOWNERS`). A new framework or ORM =
+@@ -168,20 +169,20 @@ Per suite, in two phases, so **every implementation is compared at the same offe
+ 1. **Prepare**: static lint, stage a build context (platform kit + the contributor's allow-listed files), build the image
+    (up to `BENCH_BUILD_PARALLEL` builds at once; nothing is measured yet), read runtime and dependency versions *from the
+    image*, and compute the fingerprint. In partial mode unchanged implementations skip the next phases.
+-2. **Phase A** (fresh sandboxed container per implementation): integrity audits, then **capacity** = achieved rate when
+-   wrk2 is told to send an unreachable rate.
++2. **Phase A** (fresh sandboxed container per implementation): integrity audits, then **capacity** = achieved throughput in
++   Zrk `--closed` mode at the configured connection count. There is no guessed offered rate in this phase.
+ 3. **Reference**: per endpoint, the capacity of the slowest *valid* implementation.
+ 4. **Phase B** (fresh container again; skipped for implementations whose stored levels match the reference): constant-rate runs at fractions of the reference (default 50 % and 90 %), several
+    rounds each. Latency, CPU time per request, memory, allocations, energy and DB statements are compared **at these loads**.
+ 
+-wrk2 calibrates ~10 s before it records, so the engine samples the container's cgroup (250 ms), host energy counters,
+-runtime allocation counters and `pg_stat_statements` (1 s) **outside** the load generator for the whole process and
+-cuts each series to wrk2's recorded window by interpolation.
++Every Zrk invocation is preceded by a separate 10 s unsampled warm-up. The engine starts probes and samples the container's
++cgroup (250 ms), host energy counters, runtime allocation counters and `pg_stat_statements` (1 s) only for the measured
++invocation, then cuts every series to that Zrk process window by interpolation.
+ 
+ | Metric | Source | Unavailable when |
+ |---|---|---|
+-| `throughput_rps` (capacity), `error_rate` | wrk2 | - |
+-| `latency_avg/p50/p95/p99_ms` | wrk2 HdrHistogram, measured from the intended send time | nothing recorded |
++| `throughput_rps` (capacity), `error_rate` | Zrk native JSON summary | - |
++| `latency_avg/p50/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
+ | `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
+ | `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
+ | `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
+@@ -198,32 +199,25 @@ relative to the best, within one suite, for implementations valid on every endpo
+ 
+ ### Capacity ceiling, `≥`, `saturated`, method version
+ 
+-* **Adaptive ceiling.** wrk2 needs a target rate. Phase A offers one that is meant to be unreachable and records what was
+-  achieved, but a fixed ceiling would silently clip fast implementations, so it adapts: it starts at 1,000,000 req/s
+-  (frameworks) or 50,000 req/s (ORMs); when a round reaches 90 % of the offered rate, the ceiling and not the implementation
+-  was the limit, and that endpoint's capacity is measured again at 4x the rate, up to three times and never above
+-  20,000,000 req/s (`runner.go`: `capReached`, `maxCapacityRate`). The ceiling that finally applied is stored as the
+-  level's `target_rps`.
+-* **`≥` before a capacity** means the load generator was the bottleneck: wrk2 kept at least 90 % of all its threads busy
+-  (CPU time / wall time >= 0.9 x threads) in at least one round, so the real capacity is at least that high
+-  (`loadgen_bound` in `results.json`; `measure.go`: `loadgenBound`). Shown on the capacity column only.
+-* **wrk2 threads.** `-threads N` (default: half the logical CPUs, at least 2, at most 16, then lowered to the largest number
+-  that divides every connection count, because wrk2 hands each thread `connections / threads` connections and drops the
+-  remainder). With the default 64 connections that gives (`model.go`: `AutoThreads`, `Normalize`):
+-
+-  | logical CPUs | 2-4 | 6 | 8-10 | 12-14 | 16-18 | 20-30 | 32+ |
+-  |---|---|---|---|---|---|---|---|
+-  | wrk2 threads | 2 | 2 | 4 | 4 | 8 | 8 | 16 |
+-
+-  When `≥` shows up, wrk2 is the limit: raise `-threads` to the next divisor of the connection counts (64: 4 -> 8 -> 16), or
+-  pick connections that fit the machine (`-connections 96 -threads 6`). The thread count is part of every result's
+-  fingerprint (`reuse.go`), so changing it re-measures everything; a new connection count is measured next to the stored ones. The threads share the machine with the implementation unless
+-  `BENCH_LOADGEN_CPUSET` / `BENCH_SUT_CPUSET` separate them (give wrk2 whole physical cores): more threads help only while the
+-  host has CPUs left for the implementation.
+-* **`saturated`** (row tag) means a fixed-load run delivered less than 97 % of the requested rate: the implementation could
+-  not keep up at that load.
+-* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 4, ORMs 5) is part of every result's fingerprint. Any change
+-  that can alter a result (audit rules, how windows are cut, energy attribution, how the ceiling is chosen) must bump it:
++* **Closed-loop capacity.** Phase A uses Zrk `--closed`: every connection sends its next request when the previous response
++  completes. `achieved_rate` is the measured throughput ceiling, not the result of an offered rate or an adaptive target.
++  `--closed` latency is uncorrected and is intentionally excluded from latency comparisons; the Phase A target is stored as 0.
++* **`≥` before a throughput value** means the load generator limited that result: Zrk used at least 90 % of its OS-thread
++  CPU budget, the Lua workload consumed at least 90 % of client-thread time, or a fixed-rate run delivered less than
++  97 % of its offered schedule. The SUT can serve at least the displayed throughput (`loadgen_bound` in `results.json`).
++* **Zrk threads.** `-threads N` maps to Zrk `-t` (default: half the logical CPUs, at least 2, at most 16). Zrk `-t` sets
++  OS-thread parallelism; `-c` sets the total number of connections independently. No divisibility rule is needed.
++
++  When `≥` shows up, Zrk is the limit: increase `-threads` or `-connections`, then re-run. The thread count is part of every
++  result's fingerprint (`reuse.go`), so changing it re-measures everything; a new connection count is measured next to the
++  stored ones. The threads share the machine with the implementation unless `BENCH_LOADGEN_CPUSET` / `BENCH_SUT_CPUSET`
++  separate them (give Zrk dedicated physical cores when possible). More threads help only while the host has CPUs left for the SUT.
++* **`saturated`** (row tag) means a fixed-load run delivered less than 97 % of the requested rate while Zrk itself
++  was not the limiting factor. If `rate_ratio` is below 0.97, Zrk did not sustain the offered schedule (often because
++  `-c` is too small); that round is marked `loadgen_bound`, its achieved throughput is only a lower bound, and its
++  latency metrics are unavailable rather than being ranked from client-backpressured samples.
++* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 5, ORMs 6) is part of every result's fingerprint. Any change
++  that can alter a result (audit rules, how windows are cut, energy attribution, how closed-loop capacity is measured) must bump it:
+   partial mode then measures everything again instead of carrying over numbers from older logic.
+ 
+ ## Energy
+@@ -237,7 +231,7 @@ attributed energy = (window energy - idle power x window length) x CPU share
+ CPU share         = CPU time of the SUT container / CPU time all host CPUs spent working   (capped at 1)
+ ```
+ 
+-* The **window** is wrk2's recorded window (after its ~10 s calibration), the same one every other metric is cut to.
++* The **window** is the measured Zrk process window. Its separate 10 s warm-up is not sampled and is not included.
+ * **Idle power** is the package power over 6 s with the implementation's container up and idle, measured during its audit and
+   stored with it.
+ * **Host working time** is user + nice + system + irq + softirq + steal from `/proc/stat` (idle and iowait are not work).
+@@ -326,12 +320,12 @@ as a badge; `pgx` and `pg` are raw baselines that expose each ORM's overhead). T
+ | Tuned Dockerfile, flags, extra processes, proxies | Dockerfile, port, env and command are platform-owned; contributors supply flat source files only; dependency install scripts never run |
+ | Runtime tuning (GC off, thread tricks) | forbidden imports/APIs by lint; identical CPU/memory limits set by the platform |
+ | Canned or cached answers | every request is random with exactly one correct answer; conformance and probes verify it |
+-| Special path for the benchmark tool | probes use raw HTTP with wrk2's exact header set, run beside the load; one wrong answer invalidates the result |
++| Special path for the benchmark tool | probes use raw HTTP with Zrk's HTTP/1.1 header set, run beside the load; one wrong answer invalidates the result |
+ | Hidden or catch-all routes | random paths, the other suite's routes, `/health`, `/metrics` and wrong methods must be 404/405 |
+ | Reading the environment to detect a benchmark | frameworks may read only `PORT`; ORMs get configuration through the harness; dynamic env access is rejected |
+ | Phoning home, offloading work | SUTs run on an internal Docker network (no internet), read-only FS, no capabilities |
+ | ORM caching, N+1, different SQL, DB tricks | DB-side verification, unprivileged role, per-request statement/row accounting |
+-| Tampered results | results come only from the engine; source SHA-256, image id, runtime, wrk2 commit and environment are stored |
++| Tampered results | results come only from the engine; source SHA-256, image id, runtime, Zrk version/commit and environment are stored |
+ 
+ Lint is a tripwire; the runtime audits are the proof. `_platform/` and `queries.yaml` changes need maintainer review.
+ 
+@@ -386,7 +380,7 @@ Unknown run fields are rejected. One run at a time.
+ ## Tests
+ 
+ `make test` runs `go vet` and the engine's unit tests in the Go image: statistics, the contract and its checkers (random
+-inputs, canned answers rejected), wrk2 output parsing and Lua generation, the probe client, lint, staging, discovery, plan
++inputs, canned answers rejected), Zrk JSON/HdrHistogram/NDJSON parsing and wrk Lua API-compatible workload generation, the probe client, lint, staging, discovery, plan
+ fingerprints and SQL cheating detection, sampler interpolation, window metric maths, ranking, export and the API.
+ `make lint` validates every implementation against its kit (no Docker socket or database needed).
+ `make verify KIND=... LANGUAGE=... DIR=...` is the full contribution check (see "Contribution gate").
+@@ -418,12 +412,15 @@ RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py
+ 
+ * One host: load generator, SUT and PostgreSQL share a machine and, by default, all of its cores; keep the host quiet
+   (or pin cores with `BENCH_SUT_CPUSET` / `BENCH_LOADGEN_CPUSET` to separate them).
+-* wrk2 is HTTP/1.1 without TLS, and its Lua request generation costs CPU on the load-generator side.
++* This benchmark intentionally uses Zrk HTTP/1.1. Zrk supports HTTP/2 and HTTP/3, but HTTP/3 is experimental; protocol changes
++  would change the benchmark contract. Lua request generation costs CPU on the load-generator side and is recorded in
++  `workload.thread_share`.
+ * Energy is modelled, needs native Linux with readable RAPL and is only comparable within one run on one machine (see
+   [Energy](#energy)); on Docker Desktop it is simply not available.
+-* `≥` on a capacity means wrk2 was the bottleneck: the number is a floor. If it shows up often, raise the load generator's
+-  share of the machine (`BENCH_LOADGEN_CPUSET`) or its thread count (a divisor of every connection count).
+-* Latency covers successful responses; errors and timeouts are counted separately.
++* `≥` on a capacity means Zrk was the bottleneck: the number is a floor. If it shows up often, give the load generator more
++  CPU (`BENCH_LOADGEN_CPUSET`) or increase its thread count / connection count.
++* Zrk records wire timeouts in the latency histogram by default as well as counting them as errors; failed HTTP status
++  responses and socket errors are reported separately. Do not hide timeout tails when comparing latency.
+ * Lint cannot prove intent: a hand-written serializer inside an allowed API still passes, so code review of
+   contributions remains part of the process.
+ * `docker.sock` is mounted into the runner (root-equivalent). That is why the runner is local, one-shot and unreachable, and why
+diff --git a/dashboard/data.go b/dashboard/data.go
+index 1ac661d..a44298a 100644
+--- a/dashboard/data.go
++++ b/dashboard/data.go
+@@ -14,7 +14,7 @@ import (
+ )
+ 
+ // supportedSchema is the results.json layout this dashboard understands.
+-const supportedSchema = 1
++const supportedSchema = 2
+ 
+ type Cell struct {
+ 	Value  *float64 `json:"value"`
+@@ -26,16 +26,16 @@ type Cell struct {
+ }
+ 
+ type Row struct {
+-	ID        string          `json:"id"`
+-	Name      string          `json:"name"`
+-	Language  string          `json:"language"`
+-	Version   string          `json:"version"`
+-	Raw       bool            `json:"raw_sql"`
+-	Valid     bool            `json:"valid"`
+-	Reason    string          `json:"reason"`
+-	Saturated bool            `json:"saturated"`
+-	LoadgenBound bool         `json:"loadgen_bound"`
+-	Cells     map[string]Cell `json:"cells"`
++	ID           string          `json:"id"`
++	Name         string          `json:"name"`
++	Language     string          `json:"language"`
++	Version      string          `json:"version"`
++	Raw          bool            `json:"raw_sql"`
++	Valid        bool            `json:"valid"`
++	Reason       string          `json:"reason"`
++	Saturated    bool            `json:"saturated"`
++	LoadgenBound bool            `json:"loadgen_bound"`
++	Cells        map[string]Cell `json:"cells"`
+ }
+ 
+ type EndpointReport struct {
+@@ -67,7 +67,8 @@ type Env struct {
+ 	Kernel          string `json:"kernel"`
+ 	DockerVersion   string `json:"docker_version"`
+ 	PostgresVersion string `json:"postgres_version"`
+-	Wrk2Commit      string `json:"wrk2_commit"`
++	ZrkVersion      string `json:"zrk_version"`
++	ZrkCommit       string `json:"zrk_commit"`
+ 	SUTCPUs         string `json:"sut_cpus"`
+ 	SUTMemory       string `json:"sut_memory"`
+ 	SUTCPUSet       string `json:"sut_cpuset"`
+diff --git a/dashboard/viewmodels.go b/dashboard/viewmodels.go
+index 56a3c0a..f957c2f 100644
+--- a/dashboard/viewmodels.go
++++ b/dashboard/viewmodels.go
+@@ -551,7 +551,7 @@ func envKV(e *Env) []KV {
+ 		{"Host", strings.TrimSpace(e.HostOS + " · kernel " + e.Kernel)},
+ 		{"Docker", e.DockerVersion},
+ 		{"PostgreSQL", e.PostgresVersion},
+-		{"Load generator", "wrk2 @ " + e.Wrk2Commit + " (" + load + ")"},
++		{"Load generator", "Zrk v" + e.ZrkVersion + " @ " + e.ZrkCommit + " (" + load + ")"},
+ 		{"System under test", fmt.Sprintf("%s, %s RAM, %s, DB pool %d", cpus, e.SUTMemory, pin, e.DBPoolSize)},
+ 		{"Power / energy", power},
+ 	}
+diff --git a/dashboard/views/about.html b/dashboard/views/about.html
+index 6952eb1..06d329d 100644
+--- a/dashboard/views/about.html
++++ b/dashboard/views/about.html
+@@ -10,7 +10,7 @@
+   <p><code>frameworks/&lt;language&gt;/&lt;framework&gt;/</code> and <code>orms/&lt;language&gt;/&lt;orm&gt;/</code>. A language's <code>_platform/</code> directory is owned by the maintainers: it holds the Dockerfile, the lint rules and (for ORMs) the shared HTTP harness. A framework contains only the same 8 routes with the same parameters; an ORM contains only a data-access class.</p>
+ 
+   <h2>Load generation</h2>
+-  <p><b>wrk2</b> drives constant throughput and records coordinated-omission-corrected latency (HdrHistogram). Phase&nbsp;A finds each implementation's <b>capacity</b> by overloading it. Phase&nbsp;B drives every implementation at fixed fractions of the <i>slowest</i> implementation's capacity, so latency, CPU time per request, memory and energy are compared at identical offered load. wrk2 spends about 10&nbsp;s calibrating before it records; CPU, memory, energy and database readings are cut to the recorded window.</p>
++  <p><b>Zrk v3.0.1</b> drives HTTP/1.1 traffic. Phase&nbsp;A uses <code>--closed</code> to measure each implementation's achieved throughput ceiling at a fixed connection count. That mode is deliberately <i>not</i> coordinated-omission corrected, so its latency is not shown or compared. Phase&nbsp;B uses a fixed offered rate (<code>-R</code>) at fractions of the <i>slowest</i> valid implementation's capacity; Zrk measures latency from the scheduled send time and corrects coordinated omission. CPU, memory, energy and database readings are cut to the actual measured window.</p>
+ 
+   <h2>The whole machine, for everyone</h2>
+   <p>No implementation is limited to a number of CPU cores or pinned to particular ones. Go servers use every core they are given; Node.js servers are started by the platform with one worker per core, so a single-threaded runtime is not compared against a multi-core one. The load generator's thread count scales with the machine. Memory is capped at the same value for every implementation, and every ORM gets the same total number of database connections whatever its language.</p>
+@@ -24,7 +24,7 @@
+     <li><b>Static lint</b> from the language kit: allowed file types, flat layout, no process/syscall/unsafe/GC-tuning APIs, no reading other environment variables, no references to the load generator.</li>
+     <li><b>Only the contract's routes:</b> random paths, the other suite's routes, <code>/health</code>, <code>/metrics</code> and wrong methods must all answer 404/405.</li>
+     <li><b>Randomised inputs:</b> every request uses unpredictable parameters and bodies with exactly one correct answer, so canned or cached responses fail.</li>
+-    <li><b>Probes under load:</b> checked requests, indistinguishable from wrk2 traffic (same header set), run next to the load; one wrong answer invalidates the result.</li>
++    <li><b>Probes under load:</b> checked requests, indistinguishable from Zrk HTTP/1.1 traffic (Host plus the endpoint's custom headers), run next to the load; one wrong answer invalidates the result.</li>
+     <li><b>Sandbox:</b> no internet, read-only filesystem, no capabilities, a fixed memory limit, and an unprivileged database role (no DDL, no temp tables, no session tuning that the audit does not see).</li>
+     <li><b>Review gate:</b> every new or changed implementation passes the same checks automatically in CI before it can be merged, and platform-owned files cannot change in the same pull request.</li>
+     <li><b>Provenance:</b> each result records the source SHA-256, image id, runtime and dependency versions reported by the image itself, and when it was measured. An implementation whose source, platform files, dependencies, settings and machine have not changed keeps its numbers instead of being measured again.</li>
+@@ -36,8 +36,10 @@
+   <p>It needs <b>native Linux</b> with readable RAPL counters (Intel or AMD; root-only since Linux 5.10). Docker Desktop, WSL2, macOS and most virtual machines do not expose them: there the energy figures are <b>n/a</b> with the reason, the energy columns disappear from the tables and the comparison, and everything else is measured as usual. A window that used no more energy than the idle baseline is not attributed either, because the load was too light to tell.</p>
+ 
+   <h2>Capacity ceiling, &ge; and saturated</h2>
+-  <p>Capacity is what an implementation achieves when wrk2 is asked for more than it can serve. The offered rate adapts so that a ceiling never clips a fast implementation: it starts at 1,000,000 requests/s (50,000 for ORMs); whenever a round reaches 90&nbsp;% of the offered rate, the ceiling and not the implementation was the limit, and the endpoint is measured again at four times the rate (up to three times, never above 20,000,000).</p>
+-  <p><b>&ge;</b> in front of a capacity means the load generator itself was the bottleneck (wrk2 kept at least 90&nbsp;% of all its threads busy in at least one round), so the real capacity is at least that high. <b>saturated</b> marks a fixed-load run that delivered less than 97&nbsp;% of the requested rate: the implementation could not keep up at that load.</p>
++  <p>Capacity is the achieved throughput in Zrk <code>--closed</code> mode: each connection sends its next request as soon as the previous response completes, so no guessed offered rate can clip a fast implementation. Capacity is specific to the configured connection count. Closed-loop latency is uncorrected and is intentionally excluded from comparative latency metrics.</p>
++  <p><b>&ge;</b> in front of a throughput value means the load generator limited the result: Zrk used at least 90&nbsp;% of its thread CPU budget, its Lua workload consumed at least 90&nbsp;% of client-thread time, or a fixed-rate run delivered less than 97&nbsp;% of the offered schedule. The achieved throughput is then only a lower bound. <b>saturated</b> marks a fixed-load run whose successful throughput was below 97&nbsp;% of the requested rate while the load generator was not the limiting factor.</p>
++
++  <p>Each Zrk invocation has a separate 10&nbsp;s unsampled warm-up. Probes and independent CPU, memory, energy and database samplers start only for the measured invocation. Fixed-rate output records <code>rate_ratio</code> and <code>max_schedule_lag_us</code>. When <code>rate_ratio</code> is below 0.97, latency is marked unavailable: Zrk warns that client backpressure has made those samples incomparable, so increase the connection count before trusting a latency result.</p>
+ 
+   <h2>Method version</h2>
+   <p>Every stored result carries the version of the measurement logic that produced it (<code>methodVersion</code> in the engine). Changes that can alter a result (audit rules, how windows are cut, energy attribution, how the ceiling is chosen) bump it, and the next partial run measures everything again instead of carrying over numbers from older logic.</p>
+diff --git a/db/reset.sql b/db/reset.sql
+index 6b8abc2..5450da2 100644
+--- a/db/reset.sql
++++ b/db/reset.sql
+@@ -1,4 +1,4 @@
+--- Restores the dataset to its seeded state. Run by the engine before every wrk2 invocation that
++-- Restores the dataset to its seeded state. Run by the engine before every Zrk invocation that
+ -- follows a mutating endpoint. psql var :scratch_rows = rows to refill (0 = leave `scratch` alone).
+ --
+ -- Insert endpoints can leave millions of rows behind when the machine is fast. Deleting them one by one
+diff --git a/engine/Dockerfile b/engine/Dockerfile
+index 83ef8c3..0cdfabe 100644
+--- a/engine/Dockerfile
++++ b/engine/Dockerfile
+@@ -1,20 +1,14 @@
+-# Engine image: Go engine + wrk2 (built from source) + docker CLI + psql. This is the benchmark RUNNER:
+-# it is only ever started locally and on demand (see docker-compose.yml, profile "bench").
+-# Go is pinned to 1.27.4 (--build-arg GO_IMAGE=... to change it).
+-# The language kits (Go, Node.js) all build on alpine. This image stays on Debian on purpose: wrk2's
+-# bundled LuaJIT and OpenSSL code is only known to build with bookworm's gcc 12 and glibc.
++# Engine image: Go engine + pinned Zrk HTTP load generator + docker CLI + psql.
++# The engine is a Linux runner even when the developer host is Windows (Docker Desktop/WSL2).
+ ARG GO_IMAGE=golang:1.27.4-alpine
+ ARG DEBIAN_IMAGE=debian:bookworm-slim
+ 
+ FROM ${GO_IMAGE} AS build
+ WORKDIR /src
+ COPY . .
+-# BuildKit cache mounts: module downloads and compiled packages survive between builds.
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     go mod tidy
+ 
+-# `make test` (docker build --target test ./engine) runs vet + unit tests.
+-# (orms/queries.yaml is outside this build context, so its structural test is skipped here.)
+ FROM build AS test
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     go vet ./... && go test -count=1 ./...
+@@ -23,22 +17,31 @@ FROM build AS compile
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     CGO_ENABLED=0 go build -trimpath -o /out/benchd ./cmd/benchd
+ 
+-# wrk2 = constant-throughput, coordinated-omission-correcting HTTP load generator.
+-# Built on bookworm (gcc 12, OpenSSL 3). On arm64 hosts upstream's bundled LuaJIT does not build:
+-# run the engine as linux/amd64 or point WRK2_REPO at an arm64-capable fork.
+-FROM ${DEBIAN_IMAGE} AS wrk2
+-RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates libssl-dev zlib1g-dev perl unzip \
++# Zrk v3.0.1. Build using the Zig version required by the upstream release.
++FROM ${DEBIAN_IMAGE} AS zrk
++ARG TARGETARCH
++ARG ZRK_REF=v3.0.1
++ARG ZIG_VERSION=0.17.1
++RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git xz-utils \
+  && rm -rf /var/lib/apt/lists/*
+-ARG WRK2_REPO=https://github.com/giltene/wrk2.git
+-ARG WRK2_REF=master
+-# wrk2's bundled HdrHistogram asserts (and aborts the whole run) when it is handed a latency outside its range,
+-# for example the multi-second corrected latencies of an overloaded capacity run. Its own bounds check right
+-# after the assertion already drops such samples, so the assertions are compiled out of that one file.
+-RUN git clone "${WRK2_REPO}" /src/wrk2 && cd /src/wrk2 && git checkout "${WRK2_REF}" \
+- && sed -i '1i #define NDEBUG 1' src/hdr_histogram.c \
+- && make -j"$(nproc)" \
+- && cp wrk /usr/local/bin/wrk2 \
+- && git rev-parse HEAD > /usr/local/share/wrk2.commit
++RUN set -eux; \
++    case "${TARGETARCH}" in \
++      amd64) zig_arch=x86_64 ;; \
++      arm64) zig_arch=aarch64 ;; \
++      *) echo "unsupported target architecture: ${TARGETARCH}" >&2; exit 1 ;; \
++    esac; \
++    curl -fsSLo /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${zig_arch}-linux-${ZIG_VERSION}.tar.xz"; \
++    mkdir -p /opt/zig; tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
++    ln -s /opt/zig/zig /usr/local/bin/zig; rm /tmp/zig.tar.xz
++RUN git clone --depth=1 --branch "${ZRK_REF}" https://github.com/zoxy-io/zrk.git /src/zrk \
++ && cd /src/zrk \
++ && zig build test \
++ && zig build -Doptimize=ReleaseFast \
++ && install -D -m 0755 zig-out/bin/zrk /usr/local/bin/zrk \
++ && mkdir -p /usr/local/share \
++ && git rev-parse HEAD > /usr/local/share/zrk.commit \
++ && printf '%s\n' "${ZRK_REF#v}" > /usr/local/share/zrk.version \
++ && /usr/local/bin/zrk --version
+ 
+ FROM docker:cli AS dockercli
+ 
+@@ -47,9 +50,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
+  && rm -rf /var/lib/apt/lists/*
+ COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+-COPY --from=wrk2 /usr/local/bin/wrk2 /usr/local/bin/wrk2
+-COPY --from=wrk2 /usr/local/share/wrk2.commit /usr/local/share/wrk2.commit
++COPY --from=zrk /usr/local/bin/zrk /usr/local/bin/zrk
++COPY --from=zrk /usr/local/share/zrk.commit /usr/local/share/zrk.commit
++COPY --from=zrk /usr/local/share/zrk.version /usr/local/share/zrk.version
+ COPY --from=compile /out/benchd /usr/local/bin/benchd
+-# `benchd run` (one-shot, no listener) is the normal way in; `benchd serve` is the optional local API.
+ ENTRYPOINT ["benchd"]
+ CMD ["serve"]
+diff --git a/engine/cmd/benchd/main.go b/engine/cmd/benchd/main.go
+index 28eeff0..50f8cd0 100644
+--- a/engine/cmd/benchd/main.go
++++ b/engine/cmd/benchd/main.go
+@@ -1,4 +1,4 @@
+-// benchd is the benchmark engine: implementation discovery, benchmark execution (wrk2), integrity
++// benchd is the benchmark engine: implementation discovery, benchmark execution (Zrk), integrity
+ // audits, result storage and publishing, in one binary with a few commands:
+ //
+ //	benchd run [flags]    one-shot benchmark run, then exit (no network listener at all)
+@@ -93,8 +93,21 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
+ 		return e, nil
+ 	}
+ 
+-	if _, err := exec.LookPath(cfg.Wrk2Bin); err != nil {
+-		log.Error("wrk2 binary not found: benchmarks cannot run", "path", cfg.Wrk2Bin)
++	zrkPath, err := exec.LookPath(cfg.ZrkBin)
++	if err != nil {
++		return nil, fmt.Errorf("Zrk binary not found: %s: %w", cfg.ZrkBin, err)
++	}
++	versionOutput, err := exec.CommandContext(ctx, zrkPath, "--version").CombinedOutput()
++	if err != nil {
++		return nil, fmt.Errorf("cannot execute Zrk --version: %w: %s", err, strings.TrimSpace(string(versionOutput)))
++	}
++	versionFile, err := os.ReadFile(cfg.ZrkVersionFile)
++	if err != nil {
++		return nil, fmt.Errorf("cannot read Zrk version file %s: %w", cfg.ZrkVersionFile, err)
++	}
++	version := strings.TrimSpace(string(versionFile))
++	if version != platform.RequiredZrkVersion || !strings.Contains(string(versionOutput), version) {
++		return nil, fmt.Errorf("Zrk version mismatch: required %s, version file %q, binary reports %q", platform.RequiredZrkVersion, version, strings.TrimSpace(string(versionOutput)))
+ 	}
+ 	d := sysmetrics.NewDocker(cfg.DockerSock)
+ 	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
+@@ -444,7 +457,9 @@ func printSummary(run *model.Run) {
+ 		for r := range count {
+ 			reasons = append(reasons, r)
+ 		}
+-		sort.Slice(reasons, func(i, j int) bool { return count[reasons[i]] > count[reasons[j]] || (count[reasons[i]] == count[reasons[j]] && reasons[i] < reasons[j]) })
++		sort.Slice(reasons, func(i, j int) bool {
++			return count[reasons[i]] > count[reasons[j]] || (count[reasons[i]] == count[reasons[j]] && reasons[i] < reasons[j])
++		})
+ 		for i, r := range reasons {
+ 			if i == 3 {
+ 				fmt.Printf("      ... and %d more kind(s) of reason\n", len(reasons)-3)
+diff --git a/engine/cmd/mockresults/main.go b/engine/cmd/mockresults/main.go
+index 59ccd6d..1ee08f0 100644
+--- a/engine/cmd/mockresults/main.go
++++ b/engine/cmd/mockresults/main.go
+@@ -88,7 +88,7 @@ func main() {
+ 	now := time.Now().UTC().Truncate(time.Second)
+ 	env := &model.Environment{Timestamp: now, CPUModel: "MOCK DATA - not a benchmark machine", LogicalCPUs: 16, MemTotalMB: 32768,
+ 		HostOS: "mock linux", Kernel: "0.0-mock", Arch: "amd64", DockerVersion: "mock", CgroupVersion: "v2", DockerNCPU: 16, DockerMemMB: 32768,
+-		PostgresVersion: "17.x (mock)", Wrk2Commit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
++		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.1", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
+ 	if !*power {
+ 		env.PowerReason = "RAPL counters are not readable here (virtual machine, Docker Desktop, macOS or Windows)"
+ 	}
+diff --git a/engine/internal/api/api.go b/engine/internal/api/api.go
+index 923debb..9ab635f 100644
+--- a/engine/internal/api/api.go
++++ b/engine/internal/api/api.go
+@@ -362,7 +362,7 @@ func (s *Server) rawList(w http.ResponseWriter, r *http.Request) {
+ 		writeErr(w, 400, err)
+ 		return
+ 	}
+-	writeJSON(w, 200, map[string]any{"format": "gzip: wrk2 reports (HdrHistogram percentile spectrum) and sampler summaries", "files": files})
++	writeJSON(w, 200, map[string]any{"format": "gzip: Zrk JSON/NDJSON/HdrHistogram reports and sampler summaries", "files": files})
+ }
+ 
+ func (s *Server) rawFile(w http.ResponseWriter, r *http.Request) {
+diff --git a/engine/internal/lint/lint_test.go b/engine/internal/lint/lint_test.go
+index edccad8..75da70a 100644
+--- a/engine/internal/lint/lint_test.go
++++ b/engine/internal/lint/lint_test.go
+@@ -16,7 +16,7 @@ var kit = &config.Kit{
+ 	RequiredFiles:   []string{"benchmark.yaml"},
+ 	RequiredSymbols: []string{`func main\(`},
+ 	MaxFiles:        5, MaxFileBytes: 2000, MaxTotalBytes: 5000,
+-	Forbidden:   []config.Rule{{Pattern: `"os/exec"`, Message: "no processes"}, {Pattern: `(?i)\bwrk2?\b`, Message: "references the load generator"}},
++	Forbidden:   []config.Rule{{Pattern: `"os/exec"`, Message: "no processes"}, {Pattern: `(?i)\b(?:zrk|wrk2?)\b`, Message: "references the load generator"}},
+ 	FileRules:   []config.FileRule{{File: "go.mod", Pattern: `(?m)^module bench\s*$`, Message: "module must be bench"}},
+ 	EnvPatterns: []string{`os\.Getenv\("([A-Za-z0-9_]+)"\)`},
+ 	DynamicEnv:  []string{`os\.Getenv\([^")]`},
+@@ -54,19 +54,19 @@ func TestRulesCatchCheats(t *testing.T) {
+ 		files map[string]string
+ 		want  string
+ 	}{
+-		"subdir":        {map[string]string{"main.go": good, "benchmark.yaml": "n"}, ""},
+-		"reserved":      {map[string]string{"main.go": good, "benchmark.yaml": "n", "zz_benchstats.go": "package main"}, "reserved"},
+-		"dockerfile":    {map[string]string{"main.go": good, "benchmark.yaml": "n", "Dockerfile": "FROM x"}, "file type not allowed"},
+-		"forbidden":     {map[string]string{"main.go": good + "import \"os/exec\"\n", "benchmark.yaml": "n"}, "no processes"},
+-		"load gen":      {map[string]string{"main.go": good + "// if ua == \"wrk\" {}\n", "benchmark.yaml": "n"}, "load generator"},
+-		"env":           {map[string]string{"main.go": good + "var _ = os.Getenv(\"BENCH_MODE\")\n", "benchmark.yaml": "n"}, "BENCH_MODE"},
+-		"dynamic env":   {map[string]string{"main.go": good + "var _ = os.Getenv(name)\n", "benchmark.yaml": "n"}, "dynamic environment"},
+-		"binary":        {map[string]string{"main.go": good + "\x00", "benchmark.yaml": "n"}, "binary"},
+-		"too big":       {map[string]string{"main.go": good + strings.Repeat("//x\n", 1000), "benchmark.yaml": "n"}, "byte limit"},
+-		"missing main":  {map[string]string{"main.go": "package main\n", "benchmark.yaml": "n"}, "required pattern"},
+-		"missing yaml":  {map[string]string{"main.go": good}, "benchmark.yaml: required file"},
+-		"wrong module":  {map[string]string{"main.go": good, "benchmark.yaml": "n", "go.mod": "module evil\n"}, "module must be bench"},
+-		"too many":      {map[string]string{"main.go": good, "benchmark.yaml": "n", "a.go": "p", "b.go": "p", "c.go": "p", "d.go": "p"}, "exceed the limit"},
++		"subdir":       {map[string]string{"main.go": good, "benchmark.yaml": "n"}, ""},
++		"reserved":     {map[string]string{"main.go": good, "benchmark.yaml": "n", "zz_benchstats.go": "package main"}, "reserved"},
++		"dockerfile":   {map[string]string{"main.go": good, "benchmark.yaml": "n", "Dockerfile": "FROM x"}, "file type not allowed"},
++		"forbidden":    {map[string]string{"main.go": good + "import \"os/exec\"\n", "benchmark.yaml": "n"}, "no processes"},
++		"load gen":     {map[string]string{"main.go": good + "// if ua == \"zrk\" {}\n", "benchmark.yaml": "n"}, "load generator"},
++		"env":          {map[string]string{"main.go": good + "var _ = os.Getenv(\"BENCH_MODE\")\n", "benchmark.yaml": "n"}, "BENCH_MODE"},
++		"dynamic env":  {map[string]string{"main.go": good + "var _ = os.Getenv(name)\n", "benchmark.yaml": "n"}, "dynamic environment"},
++		"binary":       {map[string]string{"main.go": good + "\x00", "benchmark.yaml": "n"}, "binary"},
++		"too big":      {map[string]string{"main.go": good + strings.Repeat("//x\n", 1000), "benchmark.yaml": "n"}, "byte limit"},
++		"missing main": {map[string]string{"main.go": "package main\n", "benchmark.yaml": "n"}, "required pattern"},
++		"missing yaml": {map[string]string{"main.go": good}, "benchmark.yaml: required file"},
++		"wrong module": {map[string]string{"main.go": good, "benchmark.yaml": "n", "go.mod": "module evil\n"}, "module must be bench"},
++		"too many":     {map[string]string{"main.go": good, "benchmark.yaml": "n", "a.go": "p", "b.go": "p", "c.go": "p", "d.go": "p"}, "exceed the limit"},
+ 	}
+ 	for name, c := range cases {
+ 		if name == "subdir" {
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index 351fcf0..3a05b1f 100644
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -21,24 +21,24 @@ const (
+ 	MAttrPower        = "attributed_power_w"
+ 	MAttrEnergyPerReq = "attributed_energy_per_request_j"
+ 	MAttrEnergyPerOp  = "attributed_energy_per_operation_j"
+-	MThroughput   = "throughput_rps"
+-	MLatAvg       = "latency_avg_ms"
+-	MLatP50       = "latency_p50_ms"
+-	MLatP95       = "latency_p95_ms"
+-	MLatP99       = "latency_p99_ms"
+-	MCPUPercent   = "cpu_percent"
+-	MCPUCores     = "cpu_cores"
+-	MCPUPerReq    = "cpu_time_per_request_us"
+-	MMemAvg       = "memory_avg_mb"
+-	MMemPeak      = "memory_peak_mb"
+-	MAllocs       = "allocs_per_request"
+-	MAllocBytes   = "alloc_bytes_per_request"
+-	MPower        = "avg_power_w"
+-	MEnergyJ      = "total_energy_j"
+-	MEnergyWh     = "total_energy_wh"
+-	MEnergyPerReq = "energy_per_request_j"
+-	MDBCalls      = "db_statements_per_request"
+-	MErrorRate    = "error_rate"
++	MThroughput       = "throughput_rps"
++	MLatAvg           = "latency_avg_ms"
++	MLatP50           = "latency_p50_ms"
++	MLatP95           = "latency_p95_ms"
++	MLatP99           = "latency_p99_ms"
++	MCPUPercent       = "cpu_percent"
++	MCPUCores         = "cpu_cores"
++	MCPUPerReq        = "cpu_time_per_request_us"
++	MMemAvg           = "memory_avg_mb"
++	MMemPeak          = "memory_peak_mb"
++	MAllocs           = "allocs_per_request"
++	MAllocBytes       = "alloc_bytes_per_request"
++	MPower            = "avg_power_w"
++	MEnergyJ          = "total_energy_j"
++	MEnergyWh         = "total_energy_wh"
++	MEnergyPerReq     = "energy_per_request_j"
++	MDBCalls          = "db_statements_per_request"
++	MErrorRate        = "error_rate"
+ )
+ 
+ var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP95, MLatP99, MCPUPercent, MCPUCores,
+@@ -92,23 +92,22 @@ type RunConfig struct {
+ 	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
+ 	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
+ 	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
+-	Connections    []int     `json:"connections,omitempty"`      // wrk2 -c (default [64])
+-	Threads        int       `json:"threads,omitempty"`          // wrk2 -t (default: scaled to the host's CPUs)
+-	DurationSec    int       `json:"duration_seconds,omitempty"` // recorded seconds per wrk2 run (default 20)
++	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [64])
++	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
++	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 10-second warm-up (default 20)
+ 	Rounds         int       `json:"rounds,omitempty"`           // independent rounds per fixed-rate level
+ 	CapacityRounds int       `json:"capacity_rounds,omitempty"`  // overload runs used to find the max throughput
+ 	LoadLevels     []float64 `json:"load_levels,omitempty"`      // fixed-rate levels, fractions of the reference capacity
+ 	CooldownSec    *int      `json:"cooldown_seconds,omitempty"`
+-	RateCap        int       `json:"rate_cap,omitempty"`         // wrk2 -R for capacity runs (0 = per-suite default)
+-	PayloadValues  int       `json:"payload_values,omitempty"`   // numbers in the POST /json body
+-	LargeItems     int       `json:"large_items,omitempty"`      // objects in GET /large-json
++	PayloadValues  int       `json:"payload_values,omitempty"` // numbers in the POST /json body
++	LargeItems     int       `json:"large_items,omitempty"`    // objects in GET /large-json
+ 	MaxErrorRate   float64   `json:"max_error_rate,omitempty"`
+-	ProbeRate      *int      `json:"probe_rate,omitempty"`       // integrity probes per second while load runs
+-	AuditCases     int       `json:"audit_cases,omitempty"`      // randomised conformance cases per endpoint
+-	SQLAudit       string    `json:"sql_audit,omitempty"`        // enforce | report | off (default: platform setting)
++	ProbeRate      *int      `json:"probe_rate,omitempty"`  // integrity probes per second while load runs
++	AuditCases     int       `json:"audit_cases,omitempty"` // randomised conformance cases per endpoint
++	SQLAudit       string    `json:"sql_audit,omitempty"`   // enforce | report | off (default: platform setting)
+ 	Seed           int64     `json:"seed,omitempty"`
+ 	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
+-	NoPublish      bool      `json:"no_publish,omitempty"`       // dry run: do not touch the snapshot or results.json (used by CI)
++	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
+ }
+ 
+ // Benchmark modes.
+@@ -124,10 +123,8 @@ const (
+ 
+ func intp(v int) *int { return &v }
+ 
+-// AutoThreads is the default number of wrk2 threads: half of the host's logical CPUs (the other half
+-// is left to the system under test and PostgreSQL), at least 2 and at most 16. A load generator
+-// with too few threads becomes the bottleneck on a many-core machine and the benchmark would then
+-// measure wrk2 instead of the implementation.
++// AutoThreads is the default number of Zrk OS threads: half of the host's logical CPUs, at least 2
++// and at most 16. Zrk's -t controls scheduler parallelism independently of its -c connections.
+ func AutoThreads() int {
+ 	return min(max(runtime.NumCPU()/2, 2), 16)
+ }
+@@ -152,39 +149,21 @@ func (c *RunConfig) Normalize() error {
+ 		c.Connections = []int{64}
+ 	}
+ 	if c.Threads == 0 {
+-		// wrk2 hands every thread connections/threads connections (integer division): pick the largest
+-		// thread count up to AutoThreads() that divides every connection level, so none is silently dropped.
+-		t := AutoThreads()
+-		for ; t > 1; t-- {
+-			even := true
+-			for _, n := range c.Connections {
+-				if n < t || n%t != 0 {
+-					even = false
+-					break
+-				}
+-			}
+-			if even {
+-				break
+-			}
+-		}
+-		c.Threads = t
++		c.Threads = AutoThreads()
+ 	}
+ 	if c.Threads < 1 || c.Threads > 64 {
+ 		return fmt.Errorf("threads must be 1..64")
+ 	}
+ 	for _, n := range c.Connections {
+-		if n < c.Threads || n > 65536 {
+-			return fmt.Errorf("connections %d must be between threads (%d) and 65536", n, c.Threads)
+-		}
+-		if n%c.Threads != 0 {
+-			return fmt.Errorf("connections %d must be a multiple of threads (%d): wrk2 divides them evenly and would silently drop the remainder", n, c.Threads)
++		if n < 1 || n > 65536 {
++			return fmt.Errorf("connections %d must be between 1 and 65536", n)
+ 		}
+ 	}
+ 	if c.DurationSec == 0 {
+ 		c.DurationSec = 20
+ 	}
+ 	if c.DurationSec < 12 || c.DurationSec > 600 {
+-		return fmt.Errorf("duration_seconds must be 12..600 (wrk2 calibrates for ~10 s before it records)")
++		return fmt.Errorf("duration_seconds must be 12..600 (each measured Zrk run has a separate 10-second warm-up)")
+ 	}
+ 	if c.Rounds == 0 {
+ 		c.Rounds = 3
+@@ -206,8 +185,8 @@ func (c *RunConfig) Normalize() error {
+ 	if c.CooldownSec == nil {
+ 		c.CooldownSec = intp(3)
+ 	}
+-	if *c.CooldownSec < 0 || c.RateCap < 0 {
+-		return fmt.Errorf("cooldown_seconds and rate_cap must not be negative")
++	if *c.CooldownSec < 0 {
++		return fmt.Errorf("cooldown_seconds must not be negative")
+ 	}
+ 	if c.PayloadValues == 0 {
+ 		c.PayloadValues = 100
+@@ -306,7 +285,8 @@ type Environment struct {
+ 	DockerNCPU      int       `json:"docker_ncpu"`
+ 	DockerMemMB     int       `json:"docker_mem_mb"`
+ 	PostgresVersion string    `json:"postgres_version"`
+-	Wrk2Commit      string    `json:"wrk2_commit"`
++	ZrkVersion      string    `json:"zrk_version"`
++	ZrkCommit       string    `json:"zrk_commit"`
+ 	SUTCPUs         string    `json:"sut_cpus"`
+ 	SUTMemory       string    `json:"sut_memory"`
+ 	SUTCPUSet       string    `json:"sut_cpuset,omitempty"`
+@@ -325,8 +305,8 @@ func (e *Environment) Signature(withDB bool) string {
+ 		return ""
+ 	}
+ 	h := sha256.New()
+-	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|wrk2=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
+-		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.Wrk2Commit, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
++	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
++		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+ 	if withDB {
+ 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
+ 	}
+@@ -426,28 +406,31 @@ type EndpointResult struct {
+ // LevelResult is one load level of one endpoint: the overload run that finds the capacity
+ // (kind=capacity) or a constant-rate run at a fraction of the reference capacity (kind=fixed).
+ type LevelResult struct {
+-	Kind      string                `json:"kind"` // capacity | fixed
+-	Fraction  float64               `json:"fraction,omitempty"`
+-	TargetRPS float64               `json:"target_rps"`
+-	Saturated bool                  `json:"saturated,omitempty"` // achieved < 97% of the target rate
+-	LoadgenBound bool               `json:"loadgen_bound,omitempty"` // wrk2 used (nearly) all of its threads in at least one round
+-	Rounds    []RoundResult         `json:"rounds"`
+-	Aggregate map[string]Aggregated `json:"aggregate"`
++	Kind         string                `json:"kind"` // capacity | fixed
++	Fraction     float64               `json:"fraction,omitempty"`
++	TargetRPS    float64               `json:"target_rps"`
++	Saturated    bool                  `json:"saturated,omitempty"`     // achieved < 97% of the target rate
++	LoadgenBound bool                  `json:"loadgen_bound,omitempty"` // Zrk used (nearly) all of its worker threads in at least one round
++	Rounds       []RoundResult         `json:"rounds"`
++	Aggregate    map[string]Aggregated `json:"aggregate"`
+ }
+ 
+ type RoundResult struct {
+ 	Round       int               `json:"round"`
+-	DurationSec float64           `json:"duration_seconds"` // recorded window reported by wrk2
++	DurationSec float64           `json:"duration_seconds"` // measured Zrk window
+ 	Requests    int64             `json:"requests"`
+ 	Errors      int64             `json:"errors"` // non-2xx + socket errors
+ 	Timeouts    int64             `json:"timeouts"`
+ 	BytesRead   int64             `json:"bytes_read"`
+ 	Probes      ProbeStats        `json:"probes"`
+ 	Metrics     map[string]Metric `json:"metrics"`
+-	RawFile     string            `json:"raw_file,omitempty"` // wrk2 stdout (HdrHistogram spectrum) + sampler series
+-
+-	// LoadgenCores is the CPU wrk2 itself used (cores). When it is close to the number of wrk2 threads the load
+-	// generator, not the system under test, was the bottleneck and the capacity number is a floor.
+-	LoadgenCores float64 `json:"loadgen_cores,omitempty"`
+-	LoadgenBound bool    `json:"loadgen_bound,omitempty"`
++	RawFile     string            `json:"raw_file,omitempty"` // Zrk JSON summary, NDJSON series and console output + sampler series
++
++	// LoadgenCores is the CPU Zrk itself used (cores). LoadgenBound also covers a fixed-rate delivery shortfall
++	// (rate_ratio < 0.97), in which case the achieved throughput is only a lower bound and latency is not comparable.
++	LoadgenCores            float64 `json:"loadgen_cores,omitempty"`
++	LoadgenBound            bool    `json:"loadgen_bound,omitempty"`
++	LoadgenRateRatio        float64 `json:"loadgen_rate_ratio,omitempty"`
++	LoadgenMaxScheduleLagUS float64 `json:"loadgen_max_schedule_lag_us,omitempty"`
++	LoadgenWorkloadShare    float64 `json:"loadgen_workload_share,omitempty"`
+ }
+diff --git a/engine/internal/model/model_test.go b/engine/internal/model/model_test.go
+index f3c6c7e..4b02ed7 100644
+--- a/engine/internal/model/model_test.go
++++ b/engine/internal/model/model_test.go
+@@ -23,17 +23,17 @@ func TestNormalizeDefaultsToPartialModeAndScalesThreads(t *testing.T) {
+ 	}
+ }
+ 
+-func TestAutoThreadsNeverExceedTheSmallestConnectionCount(t *testing.T) {
++func TestZrkThreadsAreIndependentFromConnectionCount(t *testing.T) {
+ 	c := RunConfig{Connections: []int{2}}
+ 	if err := c.Normalize(); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if c.Threads != 2 {
+-		t.Fatalf("threads = %d, want 2 (one connection per thread at least)", c.Threads)
++	if c.Threads != AutoThreads() {
++		t.Fatalf("threads = %d, want AutoThreads()=%d", c.Threads, AutoThreads())
+ 	}
+ 	explicit := RunConfig{Threads: 4, Connections: []int{2}}
+-	if explicit.Normalize() == nil {
+-		t.Fatal("explicit threads above the connection count must still be rejected")
++	if err := explicit.Normalize(); err != nil {
++		t.Fatalf("Zrk supports OS thread count independent of connection count: %v", err)
+ 	}
+ }
+ 
+@@ -67,20 +67,9 @@ func TestEnvironmentSignature(t *testing.T) {
+ 	}
+ }
+ 
+-func TestAutoThreadsDivideEveryConnectionLevel(t *testing.T) {
+-	for _, conns := range [][]int{{64}, {64, 256}, {100}, {48, 96}, {7}, {1}} {
+-		c := RunConfig{Connections: conns}
+-		if err := c.Normalize(); err != nil {
+-			t.Fatalf("%v: %v", conns, err)
+-		}
+-		for _, n := range conns {
+-			if n%c.Threads != 0 {
+-				t.Errorf("connections %v: %d threads would silently drop %d connections", conns, c.Threads, n%c.Threads)
+-			}
+-		}
+-	}
+-	uneven := RunConfig{Threads: 6, Connections: []int{64}}
+-	if uneven.Normalize() == nil {
+-		t.Fatal("64 connections over 6 threads must be rejected, wrk2 would run only 60")
++func TestConnectionCountsNeedNotDivideZrkThreads(t *testing.T) {
++	c := RunConfig{Threads: 6, Connections: []int{64, 100, 257}}
++	if err := c.Normalize(); err != nil {
++		t.Fatalf("Zrk -t and -c are independent: %v", err)
+ 	}
+ }
+diff --git a/engine/internal/platform/platform.go b/engine/internal/platform/platform.go
+index 3e73659..bb8e05c 100644
+--- a/engine/internal/platform/platform.go
++++ b/engine/internal/platform/platform.go
+@@ -8,30 +8,33 @@ import (
+ 	"strconv"
+ )
+ 
++const RequiredZrkVersion = "3.0.1"
++
+ type Config struct {
+-	Listen        string
+-	FrameworksDir string
+-	ORMsDir       string
+-	QueriesPath   string
+-	DataDir       string
+-	DockerSock    string
+-	Network       string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
+-	DBURL         string // engine's own superuser connection (resets, audits)
+-	AppDBURL      string // unprivileged role handed to ORM applications
+-	AppRole       string
+-	ResetSQL      string
+-	DBPoolSize    int
+-	SUTCPUs       string // "" = no CPU quota: every implementation may use the whole machine
+-	SUTMemory     string
+-	SUTCPUSet     string // "" = not pinned to particular cores
+-	LoadgenCPUSet string // "" = not pinned to particular cores
+-	RAPLPath      string
+-	Wrk2Bin       string
+-	Wrk2CommitFile string
+-	SQLAudit      string // default mode: enforce | report | off
+-	APIToken      string // bearer token; when set every API call except /health needs it
+-	PublishDir    string // results.json is written here for the (standalone) dashboard; "" disables publishing
+-	BuildParallel int    // docker builds that may run at the same time (builds happen before any measurement)
++	Listen         string
++	FrameworksDir  string
++	ORMsDir        string
++	QueriesPath    string
++	DataDir        string
++	DockerSock     string
++	Network        string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
++	DBURL          string // engine's own superuser connection (resets, audits)
++	AppDBURL       string // unprivileged role handed to ORM applications
++	AppRole        string
++	ResetSQL       string
++	DBPoolSize     int
++	SUTCPUs        string // "" = no CPU quota: every implementation may use the whole machine
++	SUTMemory      string
++	SUTCPUSet      string // "" = not pinned to particular cores
++	LoadgenCPUSet  string // "" = not pinned to particular cores
++	RAPLPath       string
++	ZrkBin         string
++	ZrkCommitFile  string
++	ZrkVersionFile string
++	SQLAudit       string // default mode: enforce | report | off
++	APIToken       string // bearer token; when set every API call except /health needs it
++	PublishDir     string // results.json is written here for the (standalone) dashboard; "" disables publishing
++	BuildParallel  int    // docker builds that may run at the same time (builds happen before any measurement)
+ }
+ 
+ func env(k, def string) string {
+@@ -67,8 +70,9 @@ func FromEnv() Config {
+ 		SUTCPUSet:      env("BENCH_SUT_CPUSET", ""),
+ 		LoadgenCPUSet:  env("BENCH_LOADGEN_CPUSET", ""),
+ 		RAPLPath:       env("BENCH_RAPL_PATH", "/sys/class/powercap"),
+-		Wrk2Bin:        env("BENCH_WRK2", "/usr/local/bin/wrk2"),
+-		Wrk2CommitFile: env("BENCH_WRK2_COMMIT_FILE", "/usr/local/share/wrk2.commit"),
++		ZrkBin:         env("BENCH_ZRK", "/usr/local/bin/zrk"),
++		ZrkCommitFile:  env("BENCH_ZRK_COMMIT_FILE", "/usr/local/share/zrk.commit"),
++		ZrkVersionFile: env("BENCH_ZRK_VERSION_FILE", "/usr/local/share/zrk.version"),
+ 		SQLAudit:       env("BENCH_SQL_AUDIT", "enforce"),
+ 		APIToken:       env("BENCH_API_TOKEN", ""),
+ 		PublishDir:     env("BENCH_PUBLISH_DIR", "/results"),
+diff --git a/engine/internal/probe/probe.go b/engine/internal/probe/probe.go
+index 2eefcec..09cc529 100644
+--- a/engine/internal/probe/probe.go
++++ b/engine/internal/probe/probe.go
+@@ -1,6 +1,6 @@
+ // Package probe verifies, from the outside, that a running implementation really behaves like the
+ // contract says. It sends randomised requests and checks every answer, and it does so with raw
+-// HTTP/1.1 requests whose header set is identical to wrk2's (Host + custom headers only: no
++// HTTP/1.1 requests whose header set is identical to Zrk's (Host + custom headers only: no
+ // User-Agent, no Accept), so the system under test cannot tell probes from benchmark traffic.
+ package probe
+ 
+diff --git a/engine/internal/probe/probe_test.go b/engine/internal/probe/probe_test.go
+index 8f215c7..7f9f0a4 100644
+--- a/engine/internal/probe/probe_test.go
++++ b/engine/internal/probe/probe_test.go
+@@ -52,7 +52,7 @@ func honest(headersSeen *atomic.Value) http.Handler {
+ 
+ func addr(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
+ 
+-func TestProbeTrafficLooksLikeWrk(t *testing.T) {
++func TestProbeTrafficLooksLikeZrk(t *testing.T) {
+ 	var seen atomic.Value
+ 	srv := httptest.NewServer(honest(&seen))
+ 	defer srv.Close()
+@@ -65,7 +65,7 @@ func TestProbeTrafficLooksLikeWrk(t *testing.T) {
+ 	h := seen.Load().(http.Header)
+ 	for _, forbidden := range []string{"User-Agent", "Accept", "Accept-Encoding", "Connection"} {
+ 		if h.Get(forbidden) != "" {
+-			t.Errorf("probe sent %s=%q; wrk2 sends none, so probes would be recognisable", forbidden, h.Get(forbidden))
++			t.Errorf("probe sent %s=%q; Zrk sends none, so probes would be recognisable", forbidden, h.Get(forbidden))
+ 		}
+ 	}
+ }
+diff --git a/engine/internal/publish/publish.go b/engine/internal/publish/publish.go
+index 7046ad4..03a5f6f 100644
+--- a/engine/internal/publish/publish.go
++++ b/engine/internal/publish/publish.go
+@@ -28,7 +28,7 @@ import (
+ const FileName = "results.json"
+ 
+ // Schema is bumped whenever the layout below changes incompatibly.
+-const Schema = 1
++const Schema = 2
+ 
+ // maxHistory bounds the run history shipped to the dashboard.
+ const maxHistory = 50
+diff --git a/engine/internal/runner/dbwindow_test.go b/engine/internal/runner/dbwindow_test.go
+index 6bc396a..da9f01e 100644
+--- a/engine/internal/runner/dbwindow_test.go
++++ b/engine/internal/runner/dbwindow_test.go
+@@ -27,7 +27,7 @@ func TestReadTimePrefersTheServersClockWhenPlausible(t *testing.T) {
+ 	}
+ }
+ 
+-// A steady 3000 statements/s for 30 s, wrk2's recorded window being the last 20 s. The database is read once per
++// A steady 3000 statements/s for 30 s, Zrk measurement window being the last 20 s after a separate warm-up. The database is read once per
+ // second. With every reading labelled with the moment it was read (the server's clock) and the last one with the
+ // end of the load, the window holds exactly what was executed. With the labelling the sampler used before, the
+ // ticks were stamped 0.45 s before the server read them and the last reading was stamped when its call returned.
+diff --git a/engine/internal/runner/energy_test.go b/engine/internal/runner/energy_test.go
+index af19e45..9c1f572 100644
+--- a/engine/internal/runner/energy_test.go
++++ b/engine/internal/runner/energy_test.go
+@@ -30,7 +30,7 @@ func TestAttributeEnergyIsDynamicEnergyTimesCPUShare(t *testing.T) {
+ 
+ func TestLoadgenBoundNeedsNearlyAllThreadsBusy(t *testing.T) {
+ 	if !loadgenBound(36, 10, 4) { // 3.6 cores busy of 4 threads
+-		t.Fatal("wrk2 using 90% of its threads is the bottleneck")
++		t.Fatal("Zrk using 90% of its OS threads is the bottleneck")
+ 	}
+ 	if loadgenBound(20, 10, 4) { // 2 cores of 4: waiting for the server
+ 		t.Fatal("a mostly idle load generator is not the bottleneck")
+@@ -40,18 +40,12 @@ func TestLoadgenBoundNeedsNearlyAllThreadsBusy(t *testing.T) {
+ 	}
+ }
+ 
+-func TestCapacityCeilingDetection(t *testing.T) {
+-	at := func(v float64) model.RoundResult {
+-		return model.RoundResult{Metrics: map[string]model.Metric{model.MThroughput: model.Measured(model.MThroughput, v, "t")}}
++func TestLoadgenBoundUsesZrkProcessCPU(t *testing.T) {
++	if !loadgenBound(36, 10, 4) {
++		t.Fatal("3.6 busy cores of 4 is a load-generator bound")
+ 	}
+-	if !capReached(at(49000), 50000) {
+-		t.Fatal("98% of the offered rate means the cap, not the implementation, limited the result")
+-	}
+-	if capReached(at(30000), 50000) {
+-		t.Fatal("60% of the offered rate is a real limit")
+-	}
+-	if capReached(model.RoundResult{}, 50000) {
+-		t.Fatal("no throughput, no verdict")
++	if loadgenBound(20, 10, 4) {
++		t.Fatal("2 busy cores of 4 is not a load-generator bound")
+ 	}
+ }
+ 
+@@ -64,3 +58,28 @@ func TestLevelRemembersALoadGeneratorBottleneck(t *testing.T) {
+ 		t.Fatal("no bound round, no flag")
+ 	}
+ }
++
++func TestFixedRateClientBackpressureInvalidatesLatency(t *testing.T) {
++	in := synthetic()
++	in.threads = 4
++	in.res.RateRatio = 0.91
++	rr, _, _ := buildRound(in)
++	if !rr.LoadgenBound {
++		t.Fatal("a fixed-rate client that delivered less than 97% of its schedule must be flagged")
++	}
++	for _, key := range []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99} {
++		if metric := rr.Metrics[key]; metric.Available || metric.Value != nil || metric.Reason == "" {
++			t.Errorf("%s must be unavailable when Zrk misses the offered rate: %+v", key, metric)
++		}
++	}
++	if metric := rr.Metrics[model.MThroughput]; !metric.Available || metric.Value == nil {
++		t.Fatal("achieved throughput remains a useful lower bound")
++	}
++}
++
++func TestClientLimitedFixedLevelIsNotMislabelledSUTSaturated(t *testing.T) {
++	rounds := []model.RoundResult{{Round: 1, LoadgenBound: true}}
++	if level := levelOf("fixed", 0.9, 1000, rounds); level.Saturated {
++		t.Fatal("a client-limited run must not be labelled as SUT saturation")
++	}
++}
+diff --git a/engine/internal/runner/env.go b/engine/internal/runner/env.go
+index a101508..1394ce8 100644
+--- a/engine/internal/runner/env.go
++++ b/engine/internal/runner/env.go
+@@ -33,8 +33,11 @@ func (r *Runner) collectEnvironment(ctx context.Context) *model.Environment {
+ 	if out, err := exec.CommandContext(ctx, "psql", r.P.DBURL, "-X", "-tAc", "select version()").Output(); err == nil {
+ 		e.PostgresVersion = strings.TrimSpace(string(out))
+ 	}
+-	if b, err := os.ReadFile(r.P.Wrk2CommitFile); err == nil {
+-		e.Wrk2Commit = strings.TrimSpace(string(b))
++	if b, err := os.ReadFile(r.P.ZrkCommitFile); err == nil {
++		e.ZrkCommit = strings.TrimSpace(string(b))
++	}
++	if b, err := os.ReadFile(r.P.ZrkVersionFile); err == nil {
++		e.ZrkVersion = strings.TrimSpace(string(b))
+ 	}
+ 	return e
+ }
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index 3b80994..00c900c 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -6,24 +6,24 @@ import (
+ 	"fmt"
+ 	"math"
+ 	"strconv"
+-	"strings"
+ 	"time"
+ 
+ 	"benchplatform/internal/model"
+ 	"benchplatform/internal/probe"
+ 	"benchplatform/internal/spec"
+ 	"benchplatform/internal/stats"
+-	"benchplatform/internal/wrk"
++	"benchplatform/internal/zrk"
+ )
+ 
+ const (
+-	srcWrk     = "wrk2 (constant-throughput, coordinated-omission-corrected HdrHistogram)"
++	srcZrk     = "Zrk v3.0.1 (nanosecond pacing, native HdrHistogram JSON summary)"
+ 	srcCgroup  = "SUT container cgroup counters via the Docker API, sampled outside the load generator"
+ 	srcAdapter = "runtime counters read from the platform-injected stats port (:9100)"
+ 	srcRAPL    = "RAPL package energy counters: whole host, includes load generator, database, kernel and idle draw; NOT attributable to the SUT alone"
+ 	srcAttr    = "MODEL, not a per-process meter: RAPL package energy minus the idle baseline, times the CPU-time share of the implementation (plus PostgreSQL for ORMs) in the host's busy CPU time"
+ 
+ 	probeReserve = 20000 // scratch ids reserved for integrity probes (DELETE)
++	warmupSec    = 10
+ )
+ 
+ type allocStats struct {
+@@ -46,14 +46,14 @@ func markUnavailable(m map[string]model.Metric, keys []string, reason string) {
+ }
+ 
+ type roundInput struct {
+-	res        wrk.Result
+-	t0, t1     time.Time // wall-clock span of the wrk2 process
++	res        zrk.Result
++	t0, t1     time.Time // measured Zrk process wall-clock span
+ 	smp        *sampler
+ 	probes     model.ProbeStats
+ 	probeTimes []time.Time
+ 	rapl       bool
+ 	raplReason string
+-	threads    int     // wrk2 threads, to recognise a load-generator bottleneck
++	threads    int     // Zrk OS threads, to recognise a load-generator bottleneck
+ 	withDB     bool    // the implementation is database-backed: PostgreSQL's CPU time counts as its own
+ 	idleW      float64 // idle power baseline of this implementation (W), if known
+ 	haveIdle   bool
+@@ -87,15 +87,14 @@ func attributeEnergy(windowJ, idleW, dur, cpuSeconds, hostBusySeconds float64) (
+ 	return attributedJ / dur, attributedJ, true
+ }
+ 
+-// loadgenBound reports whether wrk2 used (nearly) all of the CPU its threads could: then the load generator,
++// loadgenBound reports whether Zrk used (nearly) all of the CPU its threads could: then the load generator,
+ // not the implementation, limited the throughput and the capacity number is a floor.
+ func loadgenBound(cpuSeconds, wallSeconds float64, threads int) bool {
+ 	return threads > 0 && wallSeconds > 0 && cpuSeconds/wallSeconds >= 0.9*float64(threads)
+ }
+ 
+-// buildRound turns one wrk2 run plus the independent sampler readings into metrics. It returns
+-// wrk2's recorded window [w0, w1]: wrk2 spends ~10 s calibrating before it records, so every
+-// external reading (CPU, memory, energy, allocations, DB statements) is cut to that window.
++// buildRound turns one measured Zrk run plus independent sampler readings into metrics. Zrk is
++// preceded by a separate, unsampled warm-up, so the process span is the measurement window.
+ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ 	res := in.res
+ 	dur := float64(res.DurationUS) / 1e6
+@@ -109,32 +108,46 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ 		success = 0
+ 	}
+ 	rr := model.RoundResult{DurationSec: dur, Requests: res.Requests, Errors: res.Errors(), Timeouts: res.Timeout,
+-		BytesRead: res.Bytes, Probes: in.probes, Metrics: map[string]model.Metric{}}
++		BytesRead: res.Bytes, Probes: in.probes, Metrics: map[string]model.Metric{},
++		LoadgenRateRatio: res.RateRatio, LoadgenMaxScheduleLagUS: res.MaxScheduleLagUS,
++		LoadgenWorkloadShare: res.WorkloadShare}
+ 	m := rr.Metrics
++	clientRateLimited := res.Corrected && res.RateRatio < 0.97
+ 	if span := in.t1.Sub(in.t0).Seconds(); span > 0 && in.res.CPUSeconds > 0 {
+ 		rr.LoadgenCores = in.res.CPUSeconds / span
+-		rr.LoadgenBound = loadgenBound(in.res.CPUSeconds, span, in.threads)
++		rr.LoadgenBound = loadgenBound(in.res.CPUSeconds, span, in.threads) || in.res.WorkloadShare >= 0.9 || clientRateLimited
++	} else if clientRateLimited {
++		rr.LoadgenBound = true
+ 	}
+ 
+ 	tput := 0.0
+ 	if dur > 0 {
+ 		tput = float64(success) / dur
+ 	}
+-	m[model.MThroughput] = model.Measured(model.MThroughput, tput, srcWrk)
+-	if total := res.Requests + res.SocketErrors(); total > 0 {
+-		m[model.MErrorRate] = model.Measured(model.MErrorRate, float64(res.Errors())/float64(total), srcWrk)
++	m[model.MThroughput] = model.Measured(model.MThroughput, tput, srcZrk)
++	if res.HasErrorRate {
++		m[model.MErrorRate] = model.Measured(model.MErrorRate, res.ErrorRate, srcZrk)
++	} else if total := res.Requests + res.SocketErrors(); total > 0 {
++		m[model.MErrorRate] = model.Measured(model.MErrorRate, float64(res.Errors())/float64(total), srcZrk)
+ 	} else {
+-		m[model.MErrorRate] = model.Unavailable(model.MErrorRate, "no requests completed")
+-	}
+-	for key, us := range map[string]float64{model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP95: res.P95, model.MLatP99: res.P99} {
+-		if us > 0 {
+-			m[key] = model.Measured(key, us/1000, srcWrk)
+-		} else {
+-			m[key] = model.Unavailable(key, "not reported by wrk2")
++		m[model.MErrorRate] = model.Unavailable(model.MErrorRate, "Zrk did not report an error rate")
++	}
++	if res.Corrected && clientRateLimited {
++		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99},
++			fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100))
++	} else if res.Corrected {
++		for key, us := range map[string]float64{model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP95: res.P95, model.MLatP99: res.P99} {
++			if us > 0 {
++				m[key] = model.Measured(key, us/1000, srcZrk)
++			} else {
++				m[key] = model.Unavailable(key, "not present in Zrk's machine-readable histogram output")
++			}
+ 		}
++	} else {
++		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99}, "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency")
+ 	}
+ 
+-	// requests the SUT served inside the window = wrk2's + integrity probes sent in it
++	// requests the SUT served inside the window = Zrk's completed requests + integrity probes
+ 	served := float64(res.Requests)
+ 	for _, t := range in.probeTimes {
+ 		if !t.Before(w0) && !t.After(w1) {
+@@ -169,7 +182,7 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ 		m[model.MMemAvg] = model.Measured(model.MMemAvg, sum/float64(len(mem)), srcCgroup+", every 250 ms")
+ 		m[model.MMemPeak] = model.Measured(model.MMemPeak, peak, srcCgroup+", every 250 ms")
+ 	} else {
+-		markUnavailable(m, []string{model.MMemAvg, model.MMemPeak}, "no memory samples inside the recorded window")
++		markUnavailable(m, []string{model.MMemAvg, model.MMemPeak}, "no memory samples inside the measured window")
+ 	}
+ 
+ 	allocKeys := []string{model.MAllocs, model.MAllocBytes}
+@@ -250,62 +263,61 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ 	return rr, w0, w1
+ }
+ 
+-// invoke runs one round. wrk2 occasionally aborts on an internal HdrHistogram assertion (a latency outside the
+-// histogram's range); that says nothing about the implementation, so such a round is simply repeated (up to
+-// three times, each with a fresh database state and fresh probes) instead of invalidating the endpoint.
++// invoke runs one round. Zrk failures are surfaced directly; malformed or missing machine-readable
++// artifacts fail the round rather than being parsed from human-readable output.
+ func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
+-	var rr model.RoundResult
+-	var err error
+-	for attempt := 1; attempt <= 3; attempt++ {
+-		rr, err = r.invokeOnce(ctx, s, ep, conns, rate)
+-		if err == nil || ctx.Err() != nil || !wrk2Crashed(err) {
+-			return rr, err
+-		}
+-		if attempt == 2 && strings.Contains(err.Error(), "signal: killed") {
+-			return rr, err // killed twice (out of memory or a hang): a third try would only repeat it
+-		}
+-		msg := err.Error()
+-		if i := strings.IndexByte(msg, '\n'); i >= 0 {
+-			msg = msg[:i]
+-		}
+-		if len(msg) > 160 {
+-			msg = msg[:160]
+-		}
+-		r.Log.Warn("wrk2 crashed: repeating the round", "impl", s.impl.ID, "endpoint", ep.ID, "attempt", attempt, "err", msg)
+-	}
+-	return rr, err
+-}
+-
+-// wrk2Crashed reports whether the load generator itself died (not the system under test).
+-func wrk2Crashed(err error) bool {
+-	m := err.Error()
+-	return strings.Contains(m, "Assertion") || strings.Contains(m, "core dumped") || strings.Contains(m, "signal: aborted") ||
+-		strings.Contains(m, "signal: segmentation") || strings.Contains(m, "signal: killed")
++	return r.invokeOnce(ctx, s, ep, conns, rate)
+ }
+ 
+-// invokeOnce runs wrk2 once against the session's container (one "round") with integrity probes and
+-// independent sampling running next to it.
++// invokeOnce performs an unsampled 10-second warm-up, then measures one Zrk run with integrity probes and
++// independent sampling running only during the recorded measurement window.
+ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
+ 	cfg := s.run.Config
+ 	s.n++
+ 	nonce := s.run.ID + "-" + strconv.Itoa(s.n)
++	closed := rate <= 0
+ 
+-	// Database state: restore before every run that follows a mutating one.
++	// A closed-loop ORM DELETE has no requested rate. Size its scratch range against the
++	// conservative ORM capacity envelope and include warm-up, measured time and headroom.
+ 	deletePer, deleteBase := 0, 0
+-	if s.suite == model.SuiteORM && (ep.Mutating || s.dirty) {
+-		scratch := 0
+-		if ep.ID == "orm_delete" {
+-			rows := min(max(rate*(cfg.DurationSec+15), 100_000), 3_000_000)
+-			deletePer = rows / cfg.Threads
+-			deleteBase = deletePer * cfg.Threads
+-			scratch = deleteBase + probeReserve
++	resetScratch := 0
++	if s.suite == model.SuiteORM && ep.ID == "orm_delete" {
++		budgetRate := rate
++		if budgetRate <= 0 {
++			budgetRate = 50_000
+ 		}
+-		if err := r.resetDB(ctx, scratch); err != nil {
++		rows := min(max(budgetRate*(cfg.DurationSec+warmupSec+15), 100_000), 3_000_000)
++		deletePer = rows / cfg.Threads
++		deleteBase = deletePer * cfg.Threads
++		resetScratch = deleteBase + probeReserve
++	}
++
++	// Restore dirty ORM state before warm-up. Mutating endpoints are reset again after warm-up,
++	// so warm-up writes never leak into the measured interval.
++	if s.suite == model.SuiteORM && (ep.Mutating || s.dirty) {
++		if err := r.resetDB(ctx, resetScratch); err != nil {
+ 			return model.RoundResult{}, err
+ 		}
+ 		s.dirty = false
+ 	}
+ 
++	baseScript := zrk.ScriptParams{Endpoint: ep, Seed: cfg.Seed + int64(s.n)*104729,
++		PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems, DeletePer: deletePer}
++	warmupScript := baseScript
++	warmupScript.Nonce = nonce + "-warmup"
++	_, _, _, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
++		Threads: cfg.Threads, Connections: conns, DurationSec: warmupSec, Rate: rate, TimeoutSec: 5,
++		Closed: closed, Script: warmupScript})
++	if err != nil {
++		return model.RoundResult{}, fmt.Errorf("Zrk warm-up failed: %w", err)
++	}
++	if s.suite == model.SuiteORM && ep.Mutating {
++		if err := r.resetDB(ctx, resetScratch); err != nil {
++			return model.RoundResult{}, fmt.Errorf("reset ORM state after Zrk warm-up: %w", err)
++		}
++		s.dirty = false
++	}
++
+ 	gen := spec.NewGen(cfg.Seed+int64(s.n)*7919, spec.Params{PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems}, "p"+nonce)
+ 	if ep.ID == "orm_delete" {
+ 		next := 0
+@@ -321,10 +333,11 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
+ 	}()
+ 	stop := r.startSampler(ctx, s.cname, s.stats, s.suite == model.SuiteORM && s.sqlMode != "off")
+ 
+-	res, t0, t1, err := wrk.Run(ctx, wrk.Spec{Bin: r.P.Wrk2Bin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
++	measureScript := baseScript
++	measureScript.Nonce = nonce
++	res, t0, t1, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
+ 		Threads: cfg.Threads, Connections: conns, DurationSec: cfg.DurationSec, Rate: rate, TimeoutSec: 5,
+-		Lua: wrk.LuaParams{Endpoint: ep, Seed: cfg.Seed + int64(s.n)*104729, Nonce: nonce,
+-			PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems, DeletePer: deletePer}})
++		Closed: closed, Script: measureScript})
+ 	stopProbes()
+ 	<-pdone
+ 	smp := stop(t1)
+@@ -358,7 +371,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
+ 			}
+ 			r.DB.Refresh(ctx, canon)
+ 			a, per := r.DB.Check(ctx, canon, windowDeltas(smp.db, w0, w1), served, float64(2*conns+50))
+-			rr.Metrics[model.MDBCalls] = model.Measured(model.MDBCalls, per, "pg_stat_statements (bench_app role), recorded window")
++			rr.Metrics[model.MDBCalls] = model.Measured(model.MDBCalls, per, "pg_stat_statements (bench_app role), measured window")
+ 			if pr := rr.Metrics[model.MAttrEnergyPerReq]; pr.Available && pr.Value != nil && per > 0 {
+ 				rr.Metrics[model.MAttrEnergyPerOp] = model.Measured(model.MAttrEnergyPerOp, *pr.Value/per, srcAttr)
+ 			} else {
+@@ -372,13 +385,13 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
+ 	return rr, nil
+ }
+ 
+-// saveRaw keeps the unprocessed wrk2 report (with its HdrHistogram percentile spectrum).
++// saveRaw keeps the native Zrk JSON summary, NDJSON timeseries, HdrHistogram file and console output.
+ func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw string, smp *sampler) string {
+ 	rel := fmt.Sprintf("%s/%s/%s_c%d_r%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rate, s.n)
+ 	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: cpu=%d mem=%d energy=%d alloc=%d db=%d\n",
+ 		len(smp.cpu), len(smp.mem), len(smp.energy), len(smp.allocs), len(smp.db))))
+ 	if err != nil {
+-		r.Log.Error("saving raw wrk2 output", "err", err)
++		r.Log.Error("saving raw Zrk output", "err", err)
+ 		return ""
+ 	}
+ 	return name
+@@ -416,7 +429,7 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult)
+ 		}
+ 		l.Aggregate[key] = ag
+ 	}
+-	if ag := l.Aggregate[model.MThroughput]; ag.Summary != nil && target > 0 {
++	if ag := l.Aggregate[model.MThroughput]; ag.Summary != nil && target > 0 && !l.LoadgenBound {
+ 		l.Saturated = ag.Summary.Median < 0.97*target
+ 	}
+ 	return l
+diff --git a/engine/internal/runner/reuse.go b/engine/internal/runner/reuse.go
+index b7b3db5..4a0baee 100644
+--- a/engine/internal/runner/reuse.go
++++ b/engine/internal/runner/reuse.go
+@@ -9,7 +9,7 @@ package runner
+ //   - Reuse works per ENDPOINT. When the fingerprint matches, every endpoint that was measured completely is
+ //     kept and only the missing or unfinished ones are measured; the audits are not repeated.
+ //   - Only deterministic findings are carried over. An endpoint that was excluded by a measurement
+-//     problem (wrk2 failure, error rate, probe failures under load) is measured again, so a transient
++//     problem (Zrk failure, error rate, probe failures under load) is measured again, so a transient
+ //     failure never becomes permanent.
+ //   - Fixed-rate levels are only valid at the offered load they were measured at. Every
+ //     implementation of a suite is compared at the same req/s, derived from the slowest valid
+@@ -36,13 +36,12 @@ import (
+ // carried over with a verdict that a fixed bug had produced. It is kept per suite: a change that cannot alter
+ // the results of a suite must not make them obsolete (hours of benchmarking for nothing).
+ //
+-//	ORMs 5  the SQL audit compares statements in the form pg_stat_statements stores them (constants as $n, IN
+-//	        lists squashed, PostgreSQL 18), so the canonical text itself no longer fails it; database readings
+-//	        carry the server's clock and the last one is labelled with the end of the load, which removed a
+-//	        steady ~2 % shortfall of statements in the measured window. Frameworks have no database: unchanged.
++//	Frameworks 5  replaced rate-capped capacity probing with Zrk --closed capacity runs, fixed-rate -R latency
++//	             measurements, explicit unsampled warm-up, native JSON/Hdr parsing and Zrk loadgen diagnostics.
++//	ORMs 6        same measurement replacement plus the SQL audit window semantics from method version 5.
+ const (
+-	frameworkMethodVersion = 4
+-	ormMethodVersion       = 5
++	frameworkMethodVersion = 5
++	ormMethodVersion       = 6
+ )
+ 
+ // methodVersionOf is the method version of a suite's results.
+@@ -66,8 +65,8 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
+ 	if cfg.ProbeRate != nil {
+ 		probe = *cfg.ProbeRate
+ 	}
+-	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|rate_cap=%d|payload=%d|large=%d|max_err=%g|probe=%d|audit=%d",
+-		cfg.Threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, cfg.RateCap,
++	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|large=%d|max_err=%g|probe=%d|audit=%d",
++		cfg.Threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
+ 		cfg.PayloadValues, cfg.LargeItems, cfg.MaxErrorRate, probe, cfg.AuditCases)
+ 	if kind == config.KindORM {
+ 		fmt.Fprintf(h, "|sql=%s", sqlMode)
+@@ -181,7 +180,7 @@ func containsInt(xs []int, x int) bool {
+ // reuseOf returns the copy of prev that goes into this run: the same numbers and provenance (source
+ // hash, image, when and in which run they were measured), restricted to the endpoints and connection
+ // counts this run asks for, and flagged as carried over. Endpoints that were not measured completely
+-// (for example because wrk2 crashed) are dropped here so they are measured again.
++// (for example because Zrk failed) are dropped here so they are measured again.
+ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
+ 	ru := clone(prev)
+ 	if ru == nil {
+@@ -236,7 +235,9 @@ func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, refs map[stri
+ 	return false
+ }
+ 
+-func refKey(er *model.EndpointResult) string { return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections) }
++func refKey(er *model.EndpointResult) string {
++	return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections)
++}
+ 
+ // capacityOnly drops the fixed-rate levels (measured at a stale offered load) and keeps the capacity run.
+ func capacityOnly(levels []*model.LevelResult) []*model.LevelResult {
+diff --git a/engine/internal/runner/reuse_test.go b/engine/internal/runner/reuse_test.go
+index 57b4519..13ccaa4 100644
+--- a/engine/internal/runner/reuse_test.go
++++ b/engine/internal/runner/reuse_test.go
+@@ -76,7 +76,7 @@ func TestOnlyMissingEndpointsAreMeasured(t *testing.T) {
+ func TestTransientFailuresAreRetriedButAuditFindingsAreKept(t *testing.T) {
+ 	cfg := partialCfg()
+ 	flaky := stored("same")
+-	flaky.Endpoints[0].Valid, flaky.Endpoints[0].InvalidReason = false, "wrk2 failed: signal: aborted (core dumped)"
++	flaky.Endpoints[0].Valid, flaky.Endpoints[0].InvalidReason = false, "Zrk failed: exit status 1"
+ 	if got := reuseOf(flaky, cfg); len(got.Endpoints) != 0 {
+ 		t.Fatal("a crashed or failed measurement is not a property of the code: measure that endpoint again")
+ 	}
+@@ -238,10 +238,10 @@ func TestPartialRunNewFrameworkAndOneBrokenEndpoint(t *testing.T) {
+ 		}
+ 	}
+ 
+-	// 3. The measurement of one endpoint of an unchanged framework failed (wrk2 crashed, a timeout): that endpoint,
++	// 3. The measurement of one endpoint of an unchanged framework failed (Zrk failed, a timeout): that endpoint,
+ 	//    and only that one, is measured again.
+ 	flaky := build("go-b", "fp-go-b", caps["go-b"], ref0)
+-	flaky.Endpoints[2].Valid, flaky.Endpoints[2].InvalidReason, flaky.Endpoints[2].Levels = false, "wrk2 failed: signal: aborted (core dumped)", nil
++	flaky.Endpoints[2].Valid, flaky.Endpoints[2].InvalidReason, flaky.Endpoints[2].Levels = false, "Zrk failed: exit status 1", nil
+ 	stored["go-b"] = flaky
+ 	ru := carried("go-b")
+ 	if len(ru.Endpoints) != 2 || missingCount(ru, cfg, implOf("go-b")) != 1 || findEndpoint(ru, "route", 64) != nil {
+diff --git a/engine/internal/runner/runner.go b/engine/internal/runner/runner.go
+index bf7a402..18c6129 100644
+--- a/engine/internal/runner/runner.go
++++ b/engine/internal/runner/runner.go
+@@ -6,7 +6,7 @@
+ //
+ //	phase A  per implementation: lint -> build from the platform kit -> start sandboxed container
+ //	         -> integrity audits (unknown routes, randomised conformance, SQL audit for ORMs)
+-//	         -> capacity: wrk2 at an unreachable rate, the achieved rate is the maximum throughput
++//	         -> capacity: Zrk --closed, measured throughput is the maximum achieved rate
+ //	phase B  reference capacity = slowest valid implementation per endpoint; every implementation is
+ //	         then driven at constant fractions of it (e.g. 50 % and 90 %) for several rounds, while
+ //	         integrity probes run next to the load and CPU/memory/energy/DB are sampled from outside.
+@@ -67,7 +67,7 @@ type session struct {
+ 	canon       map[string][]sqlaudit.Canon
+ 	sqlProblems map[string][]string
+ 	dirty       bool // database changed since the last reset
+-	n           int  // wrk2 invocations so far (unique nonces)
++	n           int  // Zrk invocations so far (unique nonces)
+ }
+ 
+ func (s *session) enforce() bool { return s.sqlMode == "enforce" }
+@@ -155,7 +155,7 @@ func (r *Runner) resolve(cfg model.RunConfig) ([]*config.Implementation, error)
+ 
+ func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int {
+ 	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.Connections)
+-	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + wrk2 runs
++	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + Zrk runs
+ }
+ 
+ func (r *Runner) newResult(impl *config.Implementation) *model.IntegrationResult {
+@@ -608,16 +608,6 @@ func verdict(s *session, epID string) string {
+ 	return ""
+ }
+ 
+-func (r *Runner) rateCap(cfg model.RunConfig, suite string) int {
+-	switch {
+-	case cfg.RateCap > 0:
+-		return cfg.RateCap
+-	case suite == model.SuiteORM:
+-		return 50_000
+-	}
+-	return 1_000_000
+-}
+-
+ func (r *Runner) phaseA(ctx context.Context, s *session) {
+ 	cfg := s.run.Config
+ 	eps := spec.BySuite(s.suite, cfg.Endpoints)
+@@ -642,22 +632,12 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
+ 			if ctx.Err() != nil {
+ 				return
+ 			}
+-			rate := r.rateCap(cfg, s.suite)
+ 			var rounds []model.RoundResult
+ 			for i := 1; i <= cfg.CapacityRounds && ctx.Err() == nil; i++ {
+-				s.run.Progress.Current = fmt.Sprintf("%s: %s capacity @ c=%d (%d/%d)", s.impl.ID, ep.ID, conns, i, cfg.CapacityRounds)
++				s.run.Progress.Current = fmt.Sprintf("%s: %s closed-loop capacity @ c=%d (%d/%d)", s.impl.ID, ep.ID, conns, i, cfg.CapacityRounds)
+ 				r.save(s.run)
+-				rr, err := r.invoke(ctx, s, ep, conns, rate)
++				rr, err := r.invoke(ctx, s, ep, conns, 0) // rate=0 selects Zrk --closed; no offered rate is invented
+ 				s.run.Progress.Done++
+-				// The offered rate is only a ceiling. If the implementation (nearly) reached it, the ceiling, not the
+-				// implementation, set the result: every fast endpoint would report "about the cap" and look identical.
+-				// Raise it fourfold and repeat the round (at most three times) so the capacity is a real limit.
+-				for raised := 0; err == nil && raised < 3 && rate < maxCapacityRate && capReached(rr, rate); raised++ {
+-					rate = min(rate*4, maxCapacityRate)
+-					s.run.Progress.Current = fmt.Sprintf("%s: %s capacity ceiling reached, raising it to %d req/s", s.impl.ID, ep.ID, rate)
+-					r.save(s.run)
+-					rr, err = r.invoke(ctx, s, ep, conns, rate)
+-				}
+ 				if err != nil {
+ 					er.Valid, er.InvalidReason = false, err.Error()
+ 					break
+@@ -670,7 +650,7 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
+ 				sleepCtx(ctx, cooldown)
+ 			}
+ 			if len(rounds) > 0 {
+-				er.Levels = append(er.Levels, levelOf("capacity", 0, float64(rate), rounds))
++				er.Levels = append(er.Levels, levelOf("capacity", 0, 0, rounds))
+ 			}
+ 			judge(er, cfg, s.sqlProblems[ep.ID], s.enforce())
+ 			r.save(s.run)
+@@ -678,15 +658,6 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
+ 	}
+ }
+ 
+-// maxCapacityRate bounds how far the capacity ceiling is raised.
+-const maxCapacityRate = 20_000_000
+-
+-// capReached reports whether a capacity round delivered (nearly) the whole offered rate.
+-func capReached(rr model.RoundResult, rate int) bool {
+-	m := rr.Metrics[model.MThroughput]
+-	return m.Available && m.Value != nil && *m.Value >= 0.9*float64(rate)
+-}
+-
+ // references returns, per endpoint|connections, the capacity of the slowest valid implementation.
+ func references(irs []*model.IntegrationResult) map[string]float64 {
+ 	ref := map[string]float64{}
+diff --git a/engine/internal/runner/runner_test.go b/engine/internal/runner/runner_test.go
+index d79a66e..71f4dc0 100644
+--- a/engine/internal/runner/runner_test.go
++++ b/engine/internal/runner/runner_test.go
+@@ -6,12 +6,12 @@ import (
+ 	"time"
+ 
+ 	"benchplatform/internal/model"
+-	"benchplatform/internal/wrk"
++	"benchplatform/internal/zrk"
+ )
+ 
+ func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+ 
+-// A synthetic 30 s wrk2 process: the first 10 s are calibration, the last 20 s are recorded.
++// A synthetic 20 s Zrk measurement. The 10 s warm-up is a separate, unsampled invocation.
+ func synthetic() roundInput {
+ 	t0 := time.Unix(5000, 0)
+ 	smp := &sampler{}
+@@ -25,12 +25,12 @@ func synthetic() roundInput {
+ 		smp.allocBytes.add(at, secs*2_000_000)
+ 	}
+ 	return roundInput{
+-		res: wrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, MeanUS: 1200, P50: 1000, P95: 2500, P99: 4000},
+-		t0:  t0, t1: t0.Add(30 * time.Second), smp: smp, rapl: true,
++		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P95: 2500, P99: 4000, Corrected: true},
++		t0:  t0.Add(10 * time.Second), t1: t0.Add(30 * time.Second), smp: smp, rapl: true,
+ 	}
+ }
+ 
+-func TestBuildRoundCutsExternalReadingsToWrk2Window(t *testing.T) {
++func TestBuildRoundCutsExternalReadingsToZrkMeasurementWindow(t *testing.T) {
+ 	rr, w0, w1 := buildRound(synthetic())
+ 	if w1.Sub(w0) != 20*time.Second {
+ 		t.Fatalf("window %v", w1.Sub(w0))
+@@ -81,12 +81,12 @@ func TestMissingSourcesAreUnavailableNeverZero(t *testing.T) {
+ 
+ func TestProbesInsideWindowCountAsServedRequests(t *testing.T) {
+ 	in := synthetic()
+-	// 100 probes: 60 during calibration (before the window), 40 inside
++	// 60 probes before the measured window (warm-up), 40 inside it.
+ 	for i := 0; i < 60; i++ {
+-		in.probeTimes = append(in.probeTimes, in.t0.Add(time.Duration(i)*100*time.Millisecond))
++		in.probeTimes = append(in.probeTimes, in.t0.Add(-10*time.Second+time.Duration(i)*100*time.Millisecond))
+ 	}
+ 	for i := 0; i < 40; i++ {
+-		in.probeTimes = append(in.probeTimes, in.t0.Add(15*time.Second+time.Duration(i)*100*time.Millisecond))
++		in.probeTimes = append(in.probeTimes, in.t0.Add(5*time.Second+time.Duration(i)*100*time.Millisecond))
+ 	}
+ 	rr, _, _ := buildRound(in)
+ 	// served = 40000 + 40 → cpu per request = 30 CPU-s... window CPU = 1.5*20 = 30 s / 40040
+diff --git a/engine/internal/runner/sampler.go b/engine/internal/runner/sampler.go
+index f50efd7..8875250 100644
+--- a/engine/internal/runner/sampler.go
++++ b/engine/internal/runner/sampler.go
+@@ -57,8 +57,8 @@ type dbSnap struct {
+ }
+ 
+ // sampler is the independent witness: it reads the SUT's cgroup, the host's energy counters, the
+-// runtime's allocation counters and PostgreSQL's statement statistics while wrk2 runs, entirely
+-// outside the load generator. Readings are interpolated to wrk2's recorded window afterwards.
++// runtime's allocation counters and PostgreSQL's statement statistics while Zrk runs, entirely
++// outside the load generator. Readings are interpolated to Zrk's measured window afterwards.
+ type sampler struct {
+ 	cpu, mem, energy, allocs, allocBytes series
+ 	busy                                 series // cumulative CPU seconds the whole host spent working (/proc/stat)
+@@ -75,7 +75,7 @@ func (r *Runner) dbContainer(ctx context.Context) string {
+ }
+ 
+ // startSampler returns a stop function that ends sampling and hands back the readings. It takes the moment the
+-// load ended (wrk2's exit), which is what the last database reading is labelled with.
++// load ended (Zrk's exit), which is what the last database reading is labelled with.
+ func (r *Runner) startSampler(ctx context.Context, cname, statsAddr string, withDB bool) func(end time.Time) *sampler {
+ 	sctx, cancel := context.WithCancel(ctx)
+ 	s := &sampler{}
+diff --git a/engine/internal/runner/sampler_test.go b/engine/internal/runner/sampler_test.go
+index 8f43a3b..13b1b45 100644
+--- a/engine/internal/runner/sampler_test.go
++++ b/engine/internal/runner/sampler_test.go
+@@ -36,7 +36,7 @@ func TestWindowDeltasIgnoreCalibrationTraffic(t *testing.T) {
+ 	snap := func(sec int, calls int64) dbSnap {
+ 		return dbSnap{t0.Add(time.Duration(sec) * time.Second), []sqlaudit.Stmt{{QueryID: "q", Query: "SELECT 1", Calls: calls, Rows: calls}}}
+ 	}
+-	// 1000 calls/s, wrk2 records only seconds 10..20
++	// 1000 calls/s, the measured load window spans seconds 10..20 after the separate warm-up
+ 	var snaps []dbSnap
+ 	for s := 0; s <= 20; s++ {
+ 		snaps = append(snaps, snap(s, int64(1000*s)))
+diff --git a/engine/internal/store/store.go b/engine/internal/store/store.go
+index 4c13bb1..86eff89 100644
+--- a/engine/internal/store/store.go
++++ b/engine/internal/store/store.go
+@@ -197,7 +197,7 @@ func (s *Store) WriteRaw(runID, rel string, lat []uint32) (string, error) {
+ 	return rel, nil
+ }
+ 
+-// WriteText stores a text artefact (e.g. the unprocessed wrk2 report) gzip-compressed under
++// WriteText stores a text artefact (e.g. the unprocessed Zrk report) gzip-compressed under
+ // raw/<rel>.txt.gz and returns the path relative to the run's raw directory.
+ func (s *Store) WriteText(runID, rel string, data []byte) (string, error) {
+ 	dir, err := s.runDir(runID)
+diff --git a/engine/internal/store/store_test.go b/engine/internal/store/store_test.go
+index 5c0349b..2874be9 100644
+--- a/engine/internal/store/store_test.go
++++ b/engine/internal/store/store_test.go
+@@ -66,7 +66,7 @@ func TestRawRoundTripAndPathSafety(t *testing.T) {
+ 
+ func TestWriteTextRoundTrip(t *testing.T) {
+ 	s, _ := New(t.TempDir())
+-	rel, err := s.WriteText("r1", "framework/go-gin/json_c64_r1000_1", []byte("hello wrk2"))
++	rel, err := s.WriteText("r1", "framework/go-gin/json_c64_r1000_1", []byte("hello Zrk"))
+ 	if err != nil || rel != "framework/go-gin/json_c64_r1000_1.txt.gz" {
+ 		t.Fatalf("%v %q", err, rel)
+ 	}
+diff --git a/engine/internal/wrk/parse.go b/engine/internal/wrk/parse.go
+deleted file mode 100644
+index 4ba1554..0000000
+--- a/engine/internal/wrk/parse.go
++++ /dev/null
+@@ -1,236 +0,0 @@
+-package wrk
+-
+-import (
+-	"encoding/json"
+-	"fmt"
+-	"math"
+-	"regexp"
+-	"strconv"
+-	"strings"
+-)
+-
+-// Result is everything extracted from one wrk2 run. Latencies are in microseconds and are the
+-// coordinated-omission-corrected HdrHistogram values (latency from the *intended* send time).
+-type Result struct {
+-	Raw        string
+-	Source     string // "json", "text" or "json+text"
+-	Requests   int64  // completed responses inside the recorded window
+-	NonOK      int64  // non-2xx/3xx responses
+-	Bytes      int64
+-	Connect    int64
+-	Read       int64
+-	Write      int64
+-	Timeout    int64
+-	DurationUS int64
+-	RPS        float64
+-	MinUS      float64
+-	MaxUS      float64
+-	MeanUS     float64
+-	StdevUS    float64
+-	P50, P75, P90, P95, P99, P999, P9999 float64
+-
+-	CPUSeconds float64 // CPU time (user + system) the wrk2 process itself used
+-}
+-
+-// SocketErrors is the number of requests that never produced a response.
+-func (r Result) SocketErrors() int64 { return r.Connect + r.Read + r.Write + r.Timeout }
+-
+-// Errors counts every failed request: bad statuses plus socket errors.
+-func (r Result) Errors() int64 { return r.NonOK + r.SocketErrors() }
+-
+-var (
+-	reBench    = regexp.MustCompile(`(?m)^BENCHJSON (\{.*\})\s*$`)
+-	reLatLine  = regexp.MustCompile(`^\s*(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)\s*(us|ms|s|m|h)?\s*$`)
+-	reSpectrum = regexp.MustCompile(`^\s*(\d+(?:\.\d+)?)\s+(\d+\.\d+)\s+(\d+)\s+(\S+)\s*$`)
+-	reMean     = regexp.MustCompile(`#\[Mean\s*=\s*([0-9.]+),\s*StdDeviation\s*=\s*([0-9.]+)\]`)
+-	reMax      = regexp.MustCompile(`#\[Max\s*=\s*([0-9.]+),\s*Total count\s*=\s*(\d+)\]`)
+-	reReq      = regexp.MustCompile(`(?m)^\s*(\d+) requests in ([0-9.]+)(us|ms|s|m|h)?,\s*([0-9.]+)\s*([KMGT]?B) read`)
+-	reRPS      = regexp.MustCompile(`(?m)^Requests/sec:\s+([0-9.]+)`)
+-	reSock     = regexp.MustCompile(`Socket errors: connect (\d+), read (\d+), write (\d+), timeout (\d+)`)
+-	reNon2xx   = regexp.MustCompile(`Non-2xx or 3xx responses: (\d+)`)
+-)
+-
+-func unitUS(u string) float64 {
+-	switch u {
+-	case "us":
+-		return 1
+-	case "s":
+-		return 1e6
+-	case "m":
+-		return 6e7
+-	case "h":
+-		return 3.6e9
+-	}
+-	return 1000 // "ms" and the unit-less default
+-}
+-
+-func atoi(s string) int64 { v, _ := strconv.ParseInt(s, 10, 64); return v }
+-func atof(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
+-
+-type benchJSON struct {
+-	Requests   int64   `json:"requests"`
+-	DurationUS int64   `json:"duration_us"`
+-	Bytes      int64   `json:"bytes"`
+-	Connect    int64   `json:"connect"`
+-	Read       int64   `json:"read"`
+-	Write      int64   `json:"write"`
+-	Status     int64   `json:"status"`
+-	Timeout    int64   `json:"timeout"`
+-	Min        float64 `json:"min"`
+-	Max        float64 `json:"max"`
+-	Mean       float64 `json:"mean"`
+-	Stdev      float64 `json:"stdev"`
+-	P50        float64 `json:"p50"`
+-	P75        float64 `json:"p75"`
+-	P90        float64 `json:"p90"`
+-	P95        float64 `json:"p95"`
+-	P99        float64 `json:"p99"`
+-	P999       float64 `json:"p999"`
+-	P9999      float64 `json:"p9999"`
+-}
+-
+-// ParseOutput understands both the machine-readable BENCHJSON line printed by our Lua done()
+-// hook and wrk2's standard text report. When both exist they are cross-checked; if their
+-// latency units disagree the JSON latencies are discarded rather than trusted.
+-func ParseOutput(out string) (Result, error) {
+-	res := Result{Raw: out}
+-	text := parseText(out)
+-	var js *benchJSON
+-	if m := reBench.FindStringSubmatch(out); m != nil {
+-		var b benchJSON
+-		if json.Unmarshal([]byte(m[1]), &b) == nil {
+-			js = &b
+-		}
+-	}
+-
+-	switch {
+-	case js != nil && text.ok:
+-		res.Source = "json+text"
+-	case js != nil:
+-		res.Source = "json"
+-	case text.ok:
+-		res.Source = "text"
+-	default:
+-		return res, fmt.Errorf("could not parse wrk2 output: %s", tail(out, 400))
+-	}
+-
+-	// counts: prefer the Lua summary
+-	if js != nil && js.Requests > 0 {
+-		res.Requests, res.NonOK, res.Bytes, res.DurationUS = js.Requests, js.Status, js.Bytes, js.DurationUS
+-		res.Connect, res.Read, res.Write, res.Timeout = js.Connect, js.Read, js.Write, js.Timeout
+-	} else {
+-		res.Requests, res.NonOK, res.Bytes, res.DurationUS = text.requests, text.nonOK, text.bytes, text.durationUS
+-		res.Connect, res.Read, res.Write, res.Timeout = text.connect, text.read, text.write, text.timeout
+-	}
+-	if res.DurationUS > 0 {
+-		res.RPS = float64(res.Requests) / (float64(res.DurationUS) / 1e6)
+-	} else {
+-		res.RPS = text.rps
+-	}
+-
+-	// latencies (µs): text is authoritative; JSON fills gaps (p95) only if its unit matches
+-	useJSON := js != nil && js.P99 > 0
+-	if useJSON && text.p[99] > 0 {
+-		if ratio := js.P99 / text.p[99]; ratio < 0.75 || ratio > 1.33 {
+-			useJSON = false
+-		}
+-	}
+-	pick := func(textVal, jsonVal float64) float64 {
+-		if textVal > 0 {
+-			return textVal
+-		}
+-		if useJSON && jsonVal > 0 {
+-			return jsonVal
+-		}
+-		return 0
+-	}
+-	var j benchJSON
+-	if js != nil {
+-		j = *js
+-	}
+-	res.P50, res.P75, res.P90 = pick(text.p[50], j.P50), pick(text.p[75], j.P75), pick(text.p[90], j.P90)
+-	res.P95 = pick(text.p95, j.P95)
+-	res.P99, res.P999, res.P9999 = pick(text.p[99], j.P99), pick(text.p[99.9], j.P999), pick(text.p[99.99], j.P9999)
+-	res.MaxUS = pick(text.p[100], j.Max)
+-	res.MeanUS, res.StdevUS = pick(text.meanUS, j.Mean), pick(text.stdevUS, j.Stdev)
+-	res.MinUS = pick(0, j.Min)
+-
+-	if res.Requests == 0 {
+-		return res, fmt.Errorf("wrk2 recorded no requests (duration too short or server unreachable): %s", tail(out, 400))
+-	}
+-	if res.P50 == 0 {
+-		return res, fmt.Errorf("wrk2 output has no latency distribution: %s", tail(out, 400))
+-	}
+-	return res, nil
+-}
+-
+-type textResult struct {
+-	ok                              bool
+-	requests, nonOK, bytes          int64
+-	durationUS                      int64
+-	connect, read, write, timeout   int64
+-	rps, meanUS, stdevUS, p95       float64
+-	p                               map[float64]float64
+-}
+-
+-func parseText(out string) textResult {
+-	t := textResult{p: map[float64]float64{}}
+-	section := ""
+-	for _, line := range strings.Split(out, "\n") {
+-		switch {
+-		case strings.Contains(line, "Latency Distribution"):
+-			if section == "" {
+-				section = "dist"
+-			} else {
+-				section = "skip" // uncorrected distribution (-U), ignored
+-			}
+-			continue
+-		case strings.Contains(line, "Detailed Percentile spectrum"):
+-			if section != "skip" {
+-				section = "spectrum"
+-			}
+-			continue
+-		}
+-		switch section {
+-		case "dist":
+-			if m := reLatLine.FindStringSubmatch(line); m != nil {
+-				t.p[atof(m[1])] = atof(m[2]) * unitUS(m[3])
+-			}
+-		case "spectrum":
+-			if m := reSpectrum.FindStringSubmatch(line); m != nil && t.p95 == 0 && atof(m[2]) >= 0.95 {
+-				t.p95 = atof(m[1]) * 1000 // spectrum values are milliseconds
+-			}
+-		}
+-	}
+-	if m := reMean.FindStringSubmatch(out); m != nil {
+-		t.meanUS, t.stdevUS = atof(m[1])*1000, atof(m[2])*1000
+-	}
+-	if m := reMax.FindStringSubmatch(out); m != nil && t.p[100] == 0 {
+-		t.p[100] = atof(m[1]) * 1000
+-	}
+-	if m := reReq.FindStringSubmatch(out); m != nil {
+-		t.requests = atoi(m[1])
+-		t.durationUS = int64(math.Round(atof(m[2]) * unitUS2(m[3])))
+-		mult := map[string]float64{"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}[m[5]]
+-		t.bytes = int64(atof(m[4]) * mult)
+-	}
+-	if m := reRPS.FindStringSubmatch(out); m != nil {
+-		t.rps = atof(m[1])
+-	}
+-	if m := reSock.FindStringSubmatch(out); m != nil {
+-		t.connect, t.read, t.write, t.timeout = atoi(m[1]), atoi(m[2]), atoi(m[3]), atoi(m[4])
+-	}
+-	if m := reNon2xx.FindStringSubmatch(out); m != nil {
+-		t.nonOK = atoi(m[1])
+-	}
+-	t.ok = t.requests > 0 && len(t.p) > 0
+-	return t
+-}
+-
+-// unitUS2 converts a duration unit to microseconds ("30.00s" -> 1e6 per unit).
+-func unitUS2(u string) float64 {
+-	if u == "" {
+-		return 1e6
+-	}
+-	return unitUS(u)
+-}
+diff --git a/engine/internal/wrk/wrk.go b/engine/internal/wrk/wrk.go
+deleted file mode 100644
+index 59b2628..0000000
+--- a/engine/internal/wrk/wrk.go
++++ /dev/null
+@@ -1,77 +0,0 @@
+-package wrk
+-
+-import (
+-	"bytes"
+-	"context"
+-	"fmt"
+-	"os"
+-	"os/exec"
+-	"strconv"
+-	"time"
+-)
+-
+-// Spec describes one wrk2 invocation.
+-type Spec struct {
+-	Bin         string // path of the wrk2 binary
+-	Cpuset      string // pin the load generator ("" = unpinned), e.g. "2-5"
+-	URL         string // http://host:port (paths come from the Lua script)
+-	Threads     int
+-	Connections int
+-	DurationSec int // seconds wrk2 records (it also calibrates for ~10 s before recording)
+-	Rate        int // -R: constant total throughput in requests/second
+-	TimeoutSec  int
+-	Lua         LuaParams
+-}
+-
+-// Args returns the argument vector (without the binary).
+-func (s Spec) Args(luaPath string) []string {
+-	return []string{
+-		"-t", strconv.Itoa(s.Threads), "-c", strconv.Itoa(s.Connections),
+-		"-d", strconv.Itoa(s.DurationSec) + "s", "-R", strconv.Itoa(s.Rate),
+-		"--timeout", strconv.Itoa(s.TimeoutSec) + "s", "--latency", "-s", luaPath, s.URL,
+-	}
+-}
+-
+-// Run executes wrk2 and returns the parsed result plus the wall-clock span of the process.
+-func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
+-	f, err := os.CreateTemp("", "bench-*.lua")
+-	if err != nil {
+-		return Result{}, time.Time{}, time.Time{}, err
+-	}
+-	defer os.Remove(f.Name())
+-	if _, err := f.WriteString(BuildLua(s.Lua)); err != nil {
+-		f.Close()
+-		return Result{}, time.Time{}, time.Time{}, err
+-	}
+-	f.Close()
+-
+-	name, args := s.Bin, s.Args(f.Name())
+-	if s.Cpuset != "" {
+-		name, args = "taskset", append([]string{"-c", s.Cpuset, s.Bin}, args...)
+-	}
+-	cctx, cancel := context.WithTimeout(ctx, time.Duration(s.DurationSec+90)*time.Second)
+-	defer cancel()
+-	cmd := exec.CommandContext(cctx, name, args...)
+-	var out bytes.Buffer
+-	cmd.Stdout, cmd.Stderr = &out, &out
+-	start := time.Now()
+-	err = cmd.Run()
+-	end := time.Now()
+-	cpu := 0.0
+-	if ps := cmd.ProcessState; ps != nil {
+-		cpu = (ps.UserTime() + ps.SystemTime()).Seconds()
+-	}
+-	if err != nil {
+-		return Result{Raw: out.String()}, start, end, fmt.Errorf("wrk2 failed: %w: %s", err, tail(out.String(), 600))
+-	}
+-	res, perr := ParseOutput(out.String())
+-	res.CPUSeconds = cpu
+-	return res, start, end, perr
+-}
+-
+-func tail(s string, n int) string {
+-	if len(s) > n {
+-		return "…" + s[len(s)-n:]
+-	}
+-	return s
+-}
+diff --git a/engine/internal/wrk/wrk_test.go b/engine/internal/wrk/wrk_test.go
+deleted file mode 100644
+index 1b1efb1..0000000
+--- a/engine/internal/wrk/wrk_test.go
++++ /dev/null
+@@ -1,163 +0,0 @@
+-package wrk
+-
+-import (
+-	"context"
+-	"math"
+-	"os"
+-	"path/filepath"
+-	"regexp"
+-	"strings"
+-	"testing"
+-
+-	"benchplatform/internal/spec"
+-)
+-
+-const sampleText = `Running 30s test @ http://bench-go-gin:8080
+-  2 threads and 64 connections
+-  Thread calibration: mean lat.: 1.253ms, rate sampling interval: 10ms
+-  Thread calibration: mean lat.: 1.198ms, rate sampling interval: 10ms
+-  Thread Stats   Avg      Stdev     Max   +/- Stdev
+-    Latency     1.21ms  611.77us   9.28ms   77.43%
+-    Req/Sec     2.10k   144.37     2.67k    71.90%
+-  Latency Distribution (HdrHistogram - Recorded Latency)
+- 50.000%    1.12ms
+- 75.000%    1.45ms
+- 90.000%    1.99ms
+- 99.000%    3.55ms
+- 99.900%    6.88ms
+- 99.990%    8.78ms
+- 99.999%    9.20ms
+-100.000%    9.28ms
+-
+-  Detailed Percentile spectrum:
+-       Value   Percentile   TotalCount 1/(1-Percentile)
+-
+-       0.215     0.000000            1         1.00
+-       0.620     0.100000         6087         1.11
+-       1.120     0.500000        62468         2.00
+-       2.331     0.950000       118742        20.00
+-       3.550     0.990000       123687       100.00
+-#[Mean    =        1.211, StdDeviation   =        0.612]
+-#[Max     =        9.280, Total count    =       124936]
+-#[Buckets =           27, SubBuckets     =         2048]
+-----------------------------------------------------------
+-  125000 requests in 30.00s, 21.50MB read
+-  Socket errors: connect 0, read 2, write 0, timeout 3
+-  Non-2xx or 3xx responses: 4
+-Requests/sec:   4166.55
+-Transfer/sec:    733.88KB
+-`
+-
+-const sampleJSON = `BENCHJSON {"requests":125000,"duration_us":30000000,"bytes":21500000,"connect":0,"read":2,"write":0,"status":4,"timeout":3,"min":215,"max":9280,"mean":1211.000,"stdev":612.000,"p50":1120,"p75":1450,"p90":1990,"p95":2331,"p99":3550,"p999":6880,"p9999":8780}
+-`
+-
+-func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+-
+-func TestParseTextOnly(t *testing.T) {
+-	r, err := ParseOutput(sampleText)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	if r.Source != "text" || r.Requests != 125000 || r.NonOK != 4 || r.Read != 2 || r.Timeout != 3 || r.DurationUS != 30_000_000 {
+-		t.Fatalf("%+v", r)
+-	}
+-	if !near(r.P50, 1120, 1) || !near(r.P99, 3550, 1) || !near(r.P999, 6880, 1) || !near(r.MaxUS, 9280, 1) || !near(r.P95, 2331, 1) {
+-		t.Fatalf("latencies: %+v", r)
+-	}
+-	if !near(r.MeanUS, 1211, 1) || !near(r.RPS, 4166.67, 0.1) || r.Errors() != 9 {
+-		t.Fatalf("mean/rps/errors: %+v errors=%d", r, r.Errors())
+-	}
+-}
+-
+-func TestParseJSONOnlyAndMixed(t *testing.T) {
+-	r, err := ParseOutput(sampleJSON)
+-	if err != nil || r.Source != "json" || !near(r.P95, 2331, 1) || r.Requests != 125000 {
+-		t.Fatalf("%v %+v", err, r)
+-	}
+-	r, err = ParseOutput(sampleText + sampleJSON)
+-	if err != nil || r.Source != "json+text" || !near(r.P99, 3550, 1) {
+-		t.Fatalf("%v %+v", err, r)
+-	}
+-}
+-
+-func TestMismatchedJSONUnitsAreDiscarded(t *testing.T) {
+-	// Lua reported milliseconds instead of microseconds: p99 3.55 vs text 3550 µs. Trust the text.
+-	bad := strings.Replace(sampleJSON, `"p99":3550`, `"p99":3.55`, 1)
+-	r, err := ParseOutput(sampleText + bad)
+-	if err != nil || !near(r.P99, 3550, 1) || !near(r.P95, 2331, 1) {
+-		t.Fatalf("%v %+v", err, r)
+-	}
+-}
+-
+-func TestParseFailures(t *testing.T) {
+-	if _, err := ParseOutput("wrk: unable to connect"); err == nil {
+-		t.Error("garbage must fail")
+-	}
+-	zero := strings.Replace(sampleJSON, `"requests":125000`, `"requests":0`, 1)
+-	if _, err := ParseOutput(zero); err == nil {
+-		t.Error("zero requests must fail")
+-	}
+-}
+-
+-func TestLuaGeneration(t *testing.T) {
+-	byID := map[string]spec.Endpoint{}
+-	for _, e := range spec.Catalog() {
+-		byID[e.ID] = e
+-	}
+-	for id, ep := range byID {
+-		lua := BuildLua(LuaParams{Endpoint: ep, Seed: 5, Nonce: "n1", PayloadValues: 100, LargeItems: 1000, DeletePer: 500})
+-		if regexp.MustCompile("@[A-Z]+@").MatchString(lua) {
+-			t.Errorf("%s: unreplaced placeholder", id)
+-		}
+-		if !strings.Contains(lua, "function done(") || !strings.Contains(lua, "function setup(") {
+-			t.Errorf("%s: missing hooks", id)
+-		}
+-		if has := strings.Contains(lua, "function request()"); has == ep.Static {
+-			t.Errorf("%s: static=%v but request()=%v", id, ep.Static, has)
+-		}
+-		if strings.Count(lua, "function")+strings.Count(lua, " do\n")+strings.Count(lua, " then") < strings.Count(lua, "\nend")-2 {
+-			t.Errorf("%s: suspicious block structure", id)
+-		}
+-	}
+-	del := BuildLua(LuaParams{Endpoint: byID["orm_delete"], DeletePer: 777})
+-	if !strings.Contains(del, "local per = 777") {
+-		t.Error("delete range not injected")
+-	}
+-	if !strings.Contains(BuildLua(LuaParams{Endpoint: byID["json_post"], PayloadValues: 42}), "for i = 1, 42 do") {
+-		t.Error("payload size not injected")
+-	}
+-}
+-
+-func TestRunPlumbingWithFakeBinary(t *testing.T) {
+-	dir := t.TempDir()
+-	argsFile := filepath.Join(dir, "args.txt")
+-	script := "#!/bin/sh\necho \"$@\" > " + argsFile + "\ncat <<'EOF'\n" + sampleText + "EOF\n"
+-	bin := filepath.Join(dir, "wrk2")
+-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+-		t.Fatal(err)
+-	}
+-	ep := byIDEndpoint("query")
+-	res, start, end, err := Run(context.Background(), Spec{Bin: bin, URL: "http://x:8080", Threads: 2, Connections: 64,
+-		DurationSec: 20, Rate: 1000, TimeoutSec: 5, Lua: LuaParams{Endpoint: ep, Nonce: "n"}})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	if res.Requests != 125000 || !end.After(start) {
+-		t.Fatalf("%+v", res)
+-	}
+-	got, _ := os.ReadFile(argsFile)
+-	for _, want := range []string{"-t 2", "-c 64", "-d 20s", "-R 1000", "--timeout 5s", "--latency", "-s ", "http://x:8080"} {
+-		if !strings.Contains(string(got), want) {
+-			t.Errorf("args %q missing %q", got, want)
+-		}
+-	}
+-}
+-
+-func byIDEndpoint(id string) spec.Endpoint {
+-	for _, e := range spec.Catalog() {
+-		if e.ID == id {
+-			return e
+-		}
+-	}
+-	return spec.Endpoint{}
+-}
+diff --git a/engine/internal/wrk/lua.go b/engine/internal/zrk/lua.go
+similarity index 63%
+rename from engine/internal/wrk/lua.go
+rename to engine/internal/zrk/lua.go
+index ba88d85..35b3fe1 100644
+--- a/engine/internal/wrk/lua.go
++++ b/engine/internal/zrk/lua.go
+@@ -1,7 +1,7 @@
+-// Package wrk drives wrk2 (https://github.com/giltene/wrk2): constant-throughput load with
+-// coordinated-omission-corrected latency (HdrHistogram). The Lua scripts are generated here,
+-// are platform-owned and randomise every request, so implementations cannot special-case inputs.
+-package wrk
++// Package zrk drives the pinned Zrk HTTP load generator. The platform-owned Lua scripts preserve
++// the existing randomized endpoint workload; Zrk's native JSON/HdrHistogram output replaces the
++// former custom text-report BENCHJSON hook.
++package zrk
+ 
+ import (
+ 	"strconv"
+@@ -10,13 +10,13 @@ import (
+ 	"benchplatform/internal/spec"
+ )
+ 
+-type LuaParams struct {
++type ScriptParams struct {
+ 	Endpoint      spec.Endpoint
+ 	Seed          int64
+-	Nonce         string // unique per wrk2 invocation; keeps inserted e-mails unique
++	Nonce         string // unique per invocation; keeps inserted e-mails unique
+ 	PayloadValues int
+ 	LargeItems    int
+-	DeletePer     int // scratch ids available per wrk2 thread (DELETE)
++	DeletePer     int // scratch ids available per Zrk worker thread (DELETE)
+ }
+ 
+ const luaPreamble = `-- Generated by the benchmark engine (platform-owned). Endpoint: @ID@
+@@ -49,30 +49,6 @@ function init(args)
+ end
+ `
+ 
+-const luaDone = `
+-function done(summary, latency, requests)
+-  local function pct(p)
+-    local ok, v = pcall(function() return latency:percentile(p) end)
+-    if ok and v then return v end
+-    return -1
+-  end
+-  local function field(f)
+-    local ok, v = pcall(f)
+-    if ok and v then return v end
+-    return -1
+-  end
+-  local e = summary.errors or {}
+-  io.write(string.format('BENCHJSON {"requests":%d,"duration_us":%d,"bytes":%d,"connect":%d,"read":%d,"write":%d,"status":%d,"timeout":%d,"min":%d,"max":%d,"mean":%.3f,"stdev":%.3f,"p50":%d,"p75":%d,"p90":%d,"p95":%d,"p99":%d,"p999":%d,"p9999":%d}\n',
+-    summary.requests or 0, summary.duration or 0, summary.bytes or 0,
+-    e.connect or 0, e.read or 0, e.write or 0, e.status or 0, e.timeout or 0,
+-    field(function() return latency.min end), field(function() return latency.max end),
+-    field(function() return latency.mean end), field(function() return latency.stdev end),
+-    pct(50), pct(75), pct(90), pct(95), pct(99), pct(99.9), pct(99.99)))
+-end
+-`
+-
+-// luaRequest holds the body of request() for every dynamic endpoint. The distributions mirror
+-// the Go generators in package spec (same ranges), but the values are drawn independently.
+ var luaRequest = map[string]string{
+ 	"query": `return wrk.format("GET", fmt("/query?name=%s&age=%d", rnd_str(rand(8, 24)), rand(0, 1000000000)))`,
+ 	"route": `return wrk.format("GET", fmt("/route/%d", rand(1, 2147483647)))`,
+@@ -87,7 +63,7 @@ var luaRequest = map[string]string{
+ 	"large_json":   `return wrk.format("GET", fmt("/large-json?n=%d&seed=%d", @LARGE@, rand(1, 1000000000)))`,
+ 	"orm_single":   `return wrk.format("GET", fmt("/orm/single?id=%d", rand(1, 10000)))`,
+ 	"orm_multiple": `return wrk.format("GET", fmt("/orm/multiple?limit=20&offset=%d", rand(1, 9979)))`,
+-	"orm_complex": `return wrk.format("GET", fmt("/orm/complex?country=%s&min_views=%d", countries[rand(1, 5)], rand(800, 950)))`,
++	"orm_complex":  `return wrk.format("GET", fmt("/orm/complex?country=%s&min_views=%d", countries[rand(1, 5)], rand(800, 950)))`,
+ 	"orm_insert": `local body = fmt('{"name":"%s","email":"bench-%s-%d-%d@example.com","country":"%s","age":%d}',
+     rnd_str(rand(5, 12)), nonce, tid or 1, counter, countries[rand(1, 5)], rand(18, 77))
+   return wrk.format("POST", "/orm/insert", json_headers, body)`,
+@@ -104,8 +80,8 @@ var luaRequest = map[string]string{
+ 	"orm_relations": `return wrk.format("GET", fmt("/orm/relations?user_id=%d", rand(1, 10000)))`,
+ }
+ 
+-// BuildLua returns the wrk2 script for one endpoint.
+-func BuildLua(p LuaParams) string {
++// BuildScript returns a Lua workload using Zrk's documented wrk.format compatibility API.
++func BuildScript(p ScriptParams) string {
+ 	r := strings.NewReplacer(
+ 		"@ID@", p.Endpoint.ID,
+ 		"@SEED@", strconv.FormatInt(p.Seed, 10),
+@@ -117,7 +93,6 @@ func BuildLua(p LuaParams) string {
+ 	var b strings.Builder
+ 	b.WriteString(luaPreamble)
+ 	if p.Endpoint.Static {
+-		// No request(): wrk pre-builds one request, which is the cheapest thing a load generator can send.
+ 		b.WriteString("\nwrk.method = \"" + p.Endpoint.Method + "\"\nwrk.path = \"" + p.Endpoint.Path + "\"\n")
+ 	} else {
+ 		body, ok := luaRequest[p.Endpoint.ID]
+@@ -126,6 +101,5 @@ func BuildLua(p LuaParams) string {
+ 		}
+ 		b.WriteString("\nfunction request()\n  counter = counter + 1\n  " + body + "\nend\n")
+ 	}
+-	b.WriteString(luaDone)
+ 	return r.Replace(b.String())
+ }
+diff --git a/engine/internal/zrk/parse.go b/engine/internal/zrk/parse.go
+new file mode 100644
+index 0000000..a58bc0c
+--- /dev/null
++++ b/engine/internal/zrk/parse.go
+@@ -0,0 +1,151 @@
++package zrk
++
++import (
++	"encoding/json"
++	"fmt"
++	"math"
++	"strconv"
++	"strings"
++)
++
++// Result is the machine-readable summary emitted by Zrk. Latencies are in microseconds.
++// They are coordinated-omission corrected for scheduled (-R) runs; --closed is deliberately
++// marked uncorrected because that mode has no offered schedule to correct against.
++type Result struct {
++	Raw                                  string
++	Requests                             int64
++	NonOK                                int64
++	Bytes                                int64
++	Connect                              int64
++	Read                                 int64
++	Write                                int64
++	Timeout                              int64
++	Deadline                             int64
++	DurationUS                           int64
++	RPS                                  float64
++	RateRatio                            float64
++	ErrorRate                            float64
++	HasErrorRate                         bool
++	MaxScheduleLagUS                     float64
++	WorkloadShare                        float64
++	MinUS                                float64
++	MaxUS                                float64
++	MeanUS                               float64
++	StdevUS                              float64
++	P50, P75, P90, P95, P99, P999, P9999 float64
++	Corrected                            bool
++	CPUSeconds                           float64
++}
++
++func (r Result) SocketErrors() int64 { return r.Connect + r.Read + r.Write + r.Timeout + r.Deadline }
++func (r Result) Errors() int64       { return r.NonOK + r.SocketErrors() }
++
++type summary struct {
++	ZrkVersion       string           `json:"zrk_version"`
++	DurationS        float64          `json:"duration_s"`
++	Requests         int64            `json:"requests"`
++	Bytes            int64            `json:"bytes"`
++	AchievedRate     float64          `json:"achieved_rate"`
++	RateRatio        float64          `json:"rate_ratio"`
++	ErrorRate        *float64         `json:"error_rate"`
++	MaxScheduleLagUS float64          `json:"max_schedule_lag_us"`
++	LatencyUS        latencySummary   `json:"latency_us"`
++	StatusCodes      map[string]int64 `json:"status_codes"`
++	Errors           errorSummary     `json:"errors"`
++	Workload         *workloadSummary `json:"workload,omitempty"`
++}
++
++type latencySummary struct {
++	Min   float64 `json:"min"`
++	Mean  float64 `json:"mean"`
++	Stdev float64 `json:"stdev"`
++	Max   float64 `json:"max"`
++	P50   float64 `json:"p50"`
++	P75   float64 `json:"p75"`
++	P90   float64 `json:"p90"`
++	P99   float64 `json:"p99"`
++	P999  float64 `json:"p99_9"`
++	P9999 float64 `json:"p99_99"`
++}
++
++type errorSummary struct {
++	Connect   int64 `json:"connect"`
++	Read      int64 `json:"read"`
++	Write     int64 `json:"write"`
++	Timeout   int64 `json:"timeout"`
++	Deadline  int64 `json:"deadline"`
++	Non2xx3xx int64 `json:"non_2xx_3xx"`
++}
++
++type workloadSummary struct {
++	ThreadShare float64 `json:"thread_share"`
++}
++
++// ParseSummary parses Zrk's documented --format json output. It intentionally does not parse
++// human-readable output: the JSON contract is the source of truth for benchmark data.
++func ParseSummary(data []byte, corrected bool) (Result, error) {
++	var doc summary
++	if err := json.Unmarshal(data, &doc); err != nil {
++		return Result{}, fmt.Errorf("decode zrk JSON summary: %w", err)
++	}
++	res := Result{
++		Requests: doc.Requests, Bytes: doc.Bytes, DurationUS: int64(math.Round(doc.DurationS * 1e6)),
++		RPS: doc.AchievedRate, RateRatio: doc.RateRatio, MaxScheduleLagUS: doc.MaxScheduleLagUS,
++		Corrected: corrected,
++		Connect:   doc.Errors.Connect, Read: doc.Errors.Read, Write: doc.Errors.Write,
++		Timeout: doc.Errors.Timeout, Deadline: doc.Errors.Deadline, NonOK: doc.Errors.Non2xx3xx,
++		MinUS: doc.LatencyUS.Min, MaxUS: doc.LatencyUS.Max, MeanUS: doc.LatencyUS.Mean,
++		StdevUS: doc.LatencyUS.Stdev, P50: doc.LatencyUS.P50, P75: doc.LatencyUS.P75,
++		P90: doc.LatencyUS.P90, P99: doc.LatencyUS.P99, P999: doc.LatencyUS.P999, P9999: doc.LatencyUS.P9999,
++	}
++	if doc.ErrorRate != nil {
++		res.ErrorRate, res.HasErrorRate = *doc.ErrorRate, true
++	}
++	if doc.Workload != nil {
++		res.WorkloadShare = doc.Workload.ThreadShare
++	}
++	if res.NonOK == 0 && len(doc.StatusCodes) > 0 {
++		for code, count := range doc.StatusCodes {
++			if code != "2xx" && code != "3xx" {
++				res.NonOK += count
++			}
++		}
++	}
++	if res.RPS == 0 && res.DurationUS > 0 {
++		res.RPS = float64(res.Requests) / (float64(res.DurationUS) / 1e6)
++	}
++	if res.Requests <= 0 {
++		return res, fmt.Errorf("zrk completed no HTTP responses (duration=%.3fs, errors=%d)", doc.DurationS, res.Errors())
++	}
++	if res.DurationUS <= 0 {
++		return res, fmt.Errorf("zrk summary has no positive duration_s")
++	}
++	if res.RPS <= 0 {
++		return res, fmt.Errorf("zrk summary has no positive achieved_rate")
++	}
++	if corrected && res.P50 <= 0 {
++		return res, fmt.Errorf("zrk JSON summary has no corrected latency distribution")
++	}
++	if res.P50 <= 0 {
++		return res, fmt.Errorf("zrk JSON summary has no latency distribution")
++	}
++	return res, nil
++}
++
++// ParseHDRP95 extracts p95 from Zrk's --hdr file. Zrk documents this file as the classic
++// HdrHistogram percentile distribution, with values expressed in milliseconds.
++func ParseHDRP95(data []byte) float64 {
++	var p95 float64
++	for _, line := range strings.Split(string(data), "\n") {
++		f := strings.Fields(line)
++		if len(f) < 2 {
++			continue
++		}
++		valueMS, e1 := strconv.ParseFloat(strings.TrimSuffix(f[0], ","), 64)
++		pct, e2 := strconv.ParseFloat(strings.TrimSuffix(f[1], ","), 64)
++		if e1 == nil && e2 == nil && pct >= 0.95 && (p95 == 0 || pct < 0.9500001) {
++			p95 = valueMS * 1000
++		}
++	}
++	return p95
++}
+diff --git a/engine/internal/zrk/zrk.go b/engine/internal/zrk/zrk.go
+new file mode 100644
+index 0000000..ff398a7
+--- /dev/null
++++ b/engine/internal/zrk/zrk.go
+@@ -0,0 +1,124 @@
++package zrk
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"time"
++)
++
++// Spec describes one Zrk invocation. Exactly one of Closed or Rate mode is selected.
++type Spec struct {
++	Bin         string
++	Cpuset      string
++	URL         string
++	Threads     int
++	Connections int
++	DurationSec int
++	Rate        int // total fixed target rate; ignored only when Closed is true
++	TimeoutSec  int
++	Closed      bool
++	Script      ScriptParams
++}
++
++func (s Spec) Args(scriptPath, reportPath, seriesPath, hdrPath string) ([]string, error) {
++	if s.Threads < 1 || s.Connections < 1 || s.DurationSec < 1 || s.TimeoutSec < 1 {
++		return nil, fmt.Errorf("invalid zrk invocation settings: threads=%d connections=%d duration=%d timeout=%d", s.Threads, s.Connections, s.DurationSec, s.TimeoutSec)
++	}
++	if !s.Closed && s.Rate < 1 {
++		return nil, fmt.Errorf("fixed-rate zrk invocation requires a positive rate")
++	}
++	args := []string{
++		"-t", strconv.Itoa(s.Threads), "-c", strconv.Itoa(s.Connections),
++		"-d", strconv.Itoa(s.DurationSec) + "s", "--timeout", strconv.Itoa(s.TimeoutSec) + "s",
++		"--format", "json", "--output", reportPath, "--timeseries", seriesPath, "--hdr", hdrPath,
++		"--plain", "--script", scriptPath,
++	}
++	if s.Closed {
++		args = append(args, "--closed")
++	} else {
++		args = append(args, "-R", strconv.Itoa(s.Rate))
++	}
++	return append(args, s.URL), nil
++}
++
++// Run executes Zrk, parses its JSON summary, and returns the exact process wall-clock span.
++func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
++	tmp, err := os.MkdirTemp("", "bench-zrk-*")
++	if err != nil {
++		return Result{}, time.Time{}, time.Time{}, err
++	}
++	defer os.RemoveAll(tmp)
++	scriptPath := filepath.Join(tmp, "workload.lua")
++	reportPath := filepath.Join(tmp, "summary.json")
++	seriesPath := filepath.Join(tmp, "timeseries.ndjson")
++	hdrPath := filepath.Join(tmp, "latency.hgrm")
++	if err := os.WriteFile(scriptPath, []byte(BuildScript(s.Script)), 0o600); err != nil {
++		return Result{}, time.Time{}, time.Time{}, err
++	}
++	args, err := s.Args(scriptPath, reportPath, seriesPath, hdrPath)
++	if err != nil {
++		return Result{}, time.Time{}, time.Time{}, err
++	}
++	name := s.Bin
++	if name == "" {
++		return Result{}, time.Time{}, time.Time{}, fmt.Errorf("zrk binary path is empty")
++	}
++	if s.Cpuset != "" {
++		name, args = "taskset", append([]string{"-c", s.Cpuset, s.Bin}, args...)
++	}
++	cctx, cancel := context.WithTimeout(ctx, time.Duration(s.DurationSec+90)*time.Second)
++	defer cancel()
++	cmd := exec.CommandContext(cctx, name, args...)
++	var console bytes.Buffer
++	cmd.Stdout, cmd.Stderr = &console, &console
++	start := time.Now()
++	runErr := cmd.Run()
++	end := time.Now()
++	cpu := 0.0
++	if ps := cmd.ProcessState; ps != nil {
++		cpu = (ps.UserTime() + ps.SystemTime()).Seconds()
++	}
++	if runErr != nil {
++		return Result{Raw: console.String()}, start, end, fmt.Errorf("zrk failed: %w: %s", runErr, tail(console.String(), 800))
++	}
++	data, err := os.ReadFile(reportPath)
++	if err != nil {
++		return Result{Raw: console.String()}, start, end, fmt.Errorf("zrk did not produce its JSON summary at %s: %w; output: %s", reportPath, err, tail(console.String(), 400))
++	}
++	res, err := ParseSummary(data, !s.Closed)
++	if err != nil {
++		return Result{Raw: string(data) + "\n" + console.String()}, start, end, err
++	}
++	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
++		res.P95 = ParseHDRP95(hdr)
++	}
++	res.CPUSeconds = cpu
++	var raw strings.Builder
++	raw.WriteString("=== ZRK SUMMARY JSON ===\n")
++	raw.Write(data)
++	raw.WriteString("\n=== ZRK TIME SERIES NDJSON ===\n")
++	if series, readErr := os.ReadFile(seriesPath); readErr == nil {
++		raw.Write(series)
++	}
++	raw.WriteString("\n=== ZRK HDRHISTOGRAM PERCENTILE FILE ===\n")
++	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
++		raw.Write(hdr)
++	}
++	raw.WriteString("\n=== ZRK CONSOLE ===\n")
++	raw.WriteString(console.String())
++	res.Raw = raw.String()
++	return res, start, end, nil
++}
++
++func tail(s string, n int) string {
++	if len(s) > n {
++		return "…" + s[len(s)-n:]
++	}
++	return s
++}
+diff --git a/engine/internal/zrk/zrk_test.go b/engine/internal/zrk/zrk_test.go
+new file mode 100644
+index 0000000..24611f0
+--- /dev/null
++++ b/engine/internal/zrk/zrk_test.go
+@@ -0,0 +1,124 @@
++package zrk
++
++import (
++	"context"
++	"math"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++const sampleSummary = `{
++  "zrk_version":"3.0.1",
++  "config":{"closed":false,"connections":64,"duration_s":20,"target_rate":1200},
++  "duration_s":20.002,
++  "requests":23990,
++  "bytes":21500000,
++  "achieved_rate":1199.8,
++  "target_rate":1200,
++  "rate_ratio":0.9998,
++  "error_rate":0.0005,
++  "max_schedule_lag_us":84,
++  "latency_us":{"min":106,"mean":422.0,"stdev":1222.9,"max":13991,"p50":251,"p75":337,"p90":471,"p99":1913,"p99_9":13364,"p99_99":13988},
++  "status_codes":{"1xx":0,"2xx":23990,"3xx":0,"4xx":0,"5xx":0},
++  "errors":{"connect":1,"read":2,"write":0,"timeout":3,"deadline":4,"non_2xx_3xx":5},
++  "workload":{"thread_share":0.0049,"next":{"calls":100,"total_ms":1.2}}
++}`
++
++func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
++
++func TestParseSummary(t *testing.T) {
++	r, err := ParseSummary([]byte(sampleSummary), true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r.Requests != 23990 || r.Bytes != 21500000 || r.Errors() != 15 || r.NonOK != 5 {
++		t.Fatalf("counts: %+v errors=%d", r, r.Errors())
++	}
++	if math.Abs(float64(r.DurationUS)-20_002_000) >= 1e-6 || !near(r.RPS, 1199.8) || !near(r.RateRatio, 0.9998) {
++		t.Fatalf("rate/duration: %+v", r)
++	}
++	if !near(r.ErrorRate, 0.0005) || !r.HasErrorRate || !near(r.WorkloadShare, 0.0049) {
++		t.Fatalf("error/workload: %+v", r)
++	}
++	if !near(r.P50, 251) || !near(r.P99, 1913) || !near(r.MaxScheduleLagUS, 84) || !r.Corrected {
++		t.Fatalf("latency/diagnostics: %+v", r)
++	}
++}
++
++func TestClosedSummaryIsNotMarkedCorrected(t *testing.T) {
++	r, err := ParseSummary([]byte(sampleSummary), false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if r.Corrected {
++		t.Fatal("--closed latency must not be labelled CO-corrected")
++	}
++}
++
++func TestParseHDRP95(t *testing.T) {
++	hdr := []byte("Value Percentile TotalCount 1/(1-Percentile)\n1.000 0.500000 100 2.00\n3.500 0.950000 190 20.00\n")
++	if got := ParseHDRP95(hdr); !near(got, 3500) {
++		t.Fatalf("p95=%vµs, want 3500µs", got)
++	}
++}
++
++func TestArgsDistinguishClosedFromFixedRateAndUseScriptLongFlag(t *testing.T) {
++	base := Spec{Threads: 4, Connections: 64, DurationSec: 20, TimeoutSec: 5, URL: "http://sut:8080"}
++	closed := base
++	closed.Closed = true
++	args, err := closed.Args("s.lua", "summary.json", "series.ndjson", "latency.hgrm")
++	if err != nil {
++		t.Fatal(err)
++	}
++	joined := strings.Join(args, " ")
++	if !strings.Contains(joined, "--closed") || strings.Contains(joined, "-R ") || !strings.Contains(joined, "--script s.lua") {
++		t.Fatalf("wrong closed-loop args: %s", joined)
++	}
++	if strings.Contains(joined, "-s s.lua") {
++		t.Fatalf("-s must not be used as Lua script option: %s", joined)
++	}
++	fixed := base
++	fixed.Rate = 1234
++	args, err = fixed.Args("s.lua", "summary.json", "series.ndjson", "latency.hgrm")
++	if err != nil {
++		t.Fatal(err)
++	}
++	joined = strings.Join(args, " ")
++	if !strings.Contains(joined, "-R 1234") || strings.Contains(joined, "--closed") {
++		t.Fatalf("wrong fixed-rate args: %s", joined)
++	}
++}
++
++func TestRunReadsNativeJSONNDJSONAndHDRArtifacts(t *testing.T) {
++	dir := t.TempDir()
++	bin := filepath.Join(dir, "fake-zrk")
++	script := `#!/bin/sh
++report=""; series=""; hdr=""
++while [ "$#" -gt 0 ]; do
++  case "$1" in
++    --output) report="$2"; shift 2 ;;
++    --timeseries) series="$2"; shift 2 ;;
++    --hdr) hdr="$2"; shift 2 ;;
++    *) shift ;;
++  esac
++done
++cat > "$report" <<'JSON'
++` + sampleSummary + `
++JSON
++printf '%s\n' '{"t":1,"achieved_rate":1199.8,"requests":1200}' > "$series"
++printf '%s\n' 'Value Percentile TotalCount 1/(1-Percentile)' '3.500 0.950000 190 20.00' > "$hdr"
++`
++	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
++		t.Fatal(err)
++	}
++	r, _, _, err := Run(context.Background(), Spec{Bin: bin, URL: "http://127.0.0.1:8080", Threads: 2,
++		Connections: 10, DurationSec: 1, Rate: 100, TimeoutSec: 2, Script: ScriptParams{}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !near(r.P95, 3500) || r.Requests != 23990 || !strings.Contains(r.Raw, "ZRK TIME SERIES NDJSON") || !strings.Contains(r.Raw, "achieved_rate") {
++		t.Fatalf("missing parsed data/raw artifacts: %+v raw=%s", r, r.Raw)
++	}
++}
+diff --git a/frameworks/go/_platform/language.yaml b/frameworks/go/_platform/language.yaml
+index 2964322..ca83935 100644
+--- a/frameworks/go/_platform/language.yaml
++++ b/frameworks/go/_platform/language.yaml
+@@ -16,7 +16,7 @@ forbidden:
+   - {pattern: 'import\s+"C"', message: "cgo is not allowed"}
+   - {pattern: '//go:(linkname|embed)', message: "go:linkname / go:embed are not allowed"}
+   - {pattern: 'GOMAXPROCS|SetGCPercent|SetMemoryLimit|runtime\.GC\(', message: "runtime tuning is applied by the platform, not by implementations"}
+-  - {pattern: '(?i)\bwrk2?\b', message: "must not reference the load generator"}
++  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+   - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+   - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+ env_patterns: ['(?:os\.Getenv|os\.LookupEnv)\(\s*"([A-Za-z0-9_]+)"\s*\)']
+diff --git a/frameworks/node/_platform/language.yaml b/frameworks/node/_platform/language.yaml
+index 9c27833..6a7089b 100644
+--- a/frameworks/node/_platform/language.yaml
++++ b/frameworks/node/_platform/language.yaml
+@@ -15,7 +15,7 @@ forbidden:
+   - {pattern: '\.node[''"]', message: "native addons are not allowed"}
+   - {pattern: 'NODE_OPTIONS|setFlagsFromString|--max-old-space|--expose-gc', message: "runtime tuning is applied by the platform"}
+   - {pattern: '"(preinstall|install|postinstall|prepare|prepublish\w*)"\s*:', message: "lifecycle scripts are not allowed in package.json"}
+-  - {pattern: '(?i)\bwrk2?\b', message: "must not reference the load generator"}
++  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+   - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+   - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+ env_patterns: ['process\.env\.([A-Za-z0-9_]+)', 'process\.env\[\s*[''"]([A-Za-z0-9_]+)[''"]\s*\]']
+diff --git a/orms/go/_platform/language.yaml b/orms/go/_platform/language.yaml
+index f1b0279..e0b9f99 100644
+--- a/orms/go/_platform/language.yaml
++++ b/orms/go/_platform/language.yaml
+@@ -21,7 +21,7 @@ forbidden:
+   - {pattern: '(?i)\b(synchronous_commit|fsync|full_page_writes|session_replication_role|pg_sleep|set\s+local|listen\s+\w+|prepare\s+\w+\s+as)\b', message: "database session/engine tuning is not allowed: the database is shared and fixed"}
+   - {pattern: '(?i)\b(create|alter|drop)\s+(temp\w*|unlogged|table|index|view|function|trigger|extension|role|database|system)\b', message: "DDL is not allowed"}
+   - {pattern: '(?i)\b(sync\.Map|redis|memcache\w*|bigcache|ristretto|groupcache|freecache|go-cache|lru)\b', message: "result caching is not allowed: every request must query the database"}
+-  - {pattern: '(?i)\bwrk2?\b', message: "must not reference the load generator"}
++  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+   - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+   - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+ env_patterns: ['(?:os\.Getenv|os\.LookupEnv)\(\s*"([A-Za-z0-9_]+)"\s*\)']
+diff --git a/orms/node/_platform/language.yaml b/orms/node/_platform/language.yaml
+index b4a0d90..f448947 100644
+--- a/orms/node/_platform/language.yaml
++++ b/orms/node/_platform/language.yaml
+@@ -20,7 +20,7 @@ forbidden:
+   - {pattern: '(?i)\b(synchronous_commit|fsync|full_page_writes|session_replication_role|pg_sleep|set\s+local|listen\s+\w+|prepare\s+\w+\s+as)\b', message: "database session/engine tuning is not allowed: the database is shared and fixed"}
+   - {pattern: '(?i)\b(create|alter|drop)\s+(temp\w*|unlogged|table|index|view|function|trigger|extension|role|database|system)\b', message: "DDL is not allowed"}
+   - {pattern: '(?i)\b(redis|ioredis|memcached?|node-cache|lru-cache|quick-lru|keyv|cacheable)\b', message: "result caching is not allowed: every request must query the database"}
+-  - {pattern: '(?i)\bwrk2?\b', message: "must not reference the load generator"}
++  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+   - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+   - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+ env_patterns: ['process\.env\.([A-Za-z0-9_]+)', 'process\.env\[\s*[''"]([A-Za-z0-9_]+)[''"]\s*\]']

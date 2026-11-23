@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Ohkami (nio)"
+version: "0.24"
+website: https://github.com/ohkami-rs/ohkami
+description: "Ohkami on the nio runtime with its JSON / Query / Path extractors."

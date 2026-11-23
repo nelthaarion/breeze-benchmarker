@@ -1,0 +1,22 @@
+# PLATFORM-OWNED (see .github/CODEOWNERS). Defines how every Java framework is built, run and linted.
+# A framework directory contains only handlers/sources + dependency declarations and benchmark.yaml; flat layout.
+id: java
+name: Java
+allowed_files: ["*.java", "pom.xml", "benchmark.yaml", "README.md"]
+required_files: ["benchmark.yaml", "pom.xml", "Main.java"]
+required_symbols: ['static void main\(']
+source_globs: ["*.java", "pom.xml"]
+max_files: 12
+max_file_bytes: 65536
+max_total_bytes: 262144
+forbidden:
+  - {pattern: 'ProcessBuilder|Runtime\.getRuntime\(\)\.(?:exec|halt|addShutdownHook)|sun\.misc\.Unsafe|System\.(?:load|loadLibrary|setProperty|gc)\b|jdk\.internal', message: "processes, syscalls and unsafe memory are not allowed"}
+  - {pattern: '-XX:|-Xmx|-Xms|JAVA_OPTS|JAVA_TOOL_OPTIONS|exec-maven-plugin|maven-antrun|<executable>|antrun', message: "runtime tuning is applied by the platform, not by implementations"}
+  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+  - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+  - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+env_patterns: ['System\.getenv\(\s*"([A-Za-z0-9_]+)"\s*\)']
+dynamic_env: ['System\.getenv\(\s*[^"\s)]|System\.getenv\(\s*\)']
+allowed_env: [PORT]
+file_rules:
+  - {file: pom.xml, pattern: '<finalName>bench</finalName>', message: "the jar must be named bench (<finalName>bench</finalName>)"}

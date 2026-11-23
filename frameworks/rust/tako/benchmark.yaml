@@ -1,0 +1,5 @@
+schema_version: 1
+name: "Tako"
+version: "2.4"
+website: https://crates.io/crates/tako-rs
+description: "tako-rs router served with serve_per_thread; Json / Query extractors."

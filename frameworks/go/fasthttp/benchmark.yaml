@@ -1,0 +1,5 @@
+schema_version: 1
+name: "fasthttp"
+version: "1.x"
+website: https://github.com/valyala/fasthttp
+description: "fasthttp with the fasthttp/router (method + {param} routes); encoding/json for bodies."

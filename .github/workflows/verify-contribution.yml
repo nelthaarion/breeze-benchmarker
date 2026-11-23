@@ -1,0 +1,130 @@
+name: Verify contribution
+
+# Anti-cheat gate for every new or changed framework / ORM. A contribution is merged only if it passes the
+# same checks the real benchmark applies, on a clean machine, with nothing taken on trust:
+#
+#   1. scope     which implementations does the PR touch? Platform-owned files (kits, canonical SQL, engine,
+#                database scripts, workflows) must not change in the same PR: the code that has to obey the
+#                rules may not rewrite them.
+#   2. hygiene   no symlinks, executables, binaries or hidden files in the implementation directory.
+#   3. verify    the engine's own checks, via `make verify`:
+#                  - static lint: forbidden imports/APIs, caching, runtime tuning, environment access, ...
+#                  - platform-owned build (the contributor never supplies a Dockerfile) in a sandbox without
+#                    internet access
+#                  - routes outside the contract are rejected (404/405), responses checked by randomised
+#                    conformance cases (inputs are never the same twice, so canned answers fail)
+#                  - ORMs only: every SQL statement is fingerprinted in PostgreSQL and must match the
+#                    canonical query (no caching, no skipped work, no different query)
+#                  - a short measured run in which probe requests are sent through the whole load
+#                    (wrong or missing answers under load invalidate the implementation)
+#
+# `pull_request` (not pull_request_target) is deliberate: code from forks runs with a read-only token and
+# no secrets. The job's containers have no route to the internet (benchnet is an internal network).
+
+on:
+  pull_request:
+    paths:
+      - "frameworks/**"
+      - "orms/**"
+      - "db/**"
+      - "engine/**"
+      - "Makefile"
+      - "docker-compose*.yml"
+      - ".github/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      implementations: ${{ steps.scan.outputs.implementations }}
+      targets: ${{ steps.scan.outputs.targets }}
+      any: ${{ steps.scan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --name-only "${{ github.event.pull_request.base.sha }}"...HEAD > changed.txt
+          else
+            git ls-files 'frameworks/*' 'orms/*' > changed.txt
+          fi
+          echo "changed files:"; sed 's/^/  /' changed.txt
+          python3 .github/scripts/ci.py scope --max 6 < changed.txt > scope.json
+          cat scope.json
+          echo "implementations=$(jq -c '.implementations' scope.json)" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -r '[.implementations[] | "\(.kind)/\(.language)/\(.dir)"] | join(" ")' scope.json)" >> "$GITHUB_OUTPUT"
+          echo "any=$(jq '.implementations | length > 0' scope.json)" >> "$GITHUB_OUTPUT"
+
+  hygiene:
+    name: Directory hygiene
+    needs: scope
+    if: needs.scope.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/ci.py hygiene ${{ needs.scope.outputs.targets }}
+
+  verify:
+    name: Verify ${{ matrix.kind }} ${{ matrix.language }}/${{ matrix.dir }}
+    needs: [scope, hygiene]
+    if: needs.scope.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.implementations) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify (static rules, build, audits, short measured run)
+        shell: bash
+        env:
+          RUNFLAGS: -T
+        run: |
+          set -o pipefail
+          make verify KIND=${{ matrix.kind }} LANGUAGE=${{ matrix.language }} DIR=${{ matrix.dir }} 2>&1 | tee verify.log
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.kind }} ${{ matrix.language }}/${{ matrix.dir }}"
+            echo '```'
+            tail -n 60 verify.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # One stable name to require in branch protection: it passes when every needed job passed or had nothing to do.
+  verification-passed:
+    name: Verification passed
+    needs: [scope, hygiene, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        run: |
+          echo '${{ toJSON(needs) }}'
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "::error::at least one verification step failed"; exit 1
+          fi

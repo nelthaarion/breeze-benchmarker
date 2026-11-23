@@ -1,0 +1,12 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+argan = "0.1"
+hyper-util = { version = "0.1", features = ["server-auto"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }

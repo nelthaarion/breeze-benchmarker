@@ -1,0 +1,459 @@
+# Framework & ORM Benchmark Platform
+
+Benchmarks web **frameworks** with **Zrk v3.0.1** and **ORMs** with the **same SQL**, while making cheating hard.
+Results are published as one `results.json` and shown by a standalone dashboard written with the Go **Breeze**
+framework and its SPA templates.
+
+```
+frameworks/<language>/<framework>/   only the 7 contract routes (+ benchmark.yaml)
+orms/<language>/<orm>/               only a data-access class (+ benchmark.yaml)
+```
+
+* **Frameworks** are driven by Zrk (closed-loop capacity discovery plus fixed-rate, coordinated-omission-corrected latency).
+* **ORMs** must execute exactly the canonical queries in [`orms/queries.yaml`](orms/queries.yaml); PostgreSQL itself
+  verifies it (see "Same queries").
+* **Contributors write only handlers.** Dockerfile, ports, env, start command, lint rules and (for ORMs) the HTTP layer
+  belong to the platform (`<language>/_platform/`).
+* **Three roles, kept apart:** the **runner** (local, one-shot, benchmarks and writes `results.json`), the **dashboard**
+  (public, standalone, only reads that file) and an **optional API** (127.0.0.1 only, token required).
+
+## Quick start
+
+```bash
+make up            # dashboard on http://localhost:3000 (empty until results exist; needs nothing else)
+make bench         # PARTIAL: benchmark only what is new or changed, publish results.json, exit
+make bench-full    # FULL: measure everything from scratch
+```
+
+Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). The runner image builds the
+pinned Zrk v3.0.1 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
+Linux runner through Docker Desktop/WSL2; Zrk no longer provides current native Windows binaries. Copy `.env.example` to
+`.env` (`make setup` does) for optional settings.
+
+### On a native Linux host (needed for energy)
+
+Only Docker is installed on the host: Engine with Compose v2 and BuildKit, plus `make` and `git`. PostgreSQL (the
+`postgres:18-alpine` service) and every language toolchain (the kit image of each implementation) come as images, so
+installing them on the host changes nothing. Get the repository with `git clone` **on the Linux machine**: a Windows checkout
+copied over can carry CRLF line endings that break the Makefile and the shell scripts (`.gitattributes` keeps them LF).
+
+```sh
+scripts/linux-preflight.sh     # read-only: Docker, cgroup v2, RAPL on the host and as the runner container sees it, CPU governor, quiet host
+make up                        # dashboard on :3000
+make bench                     # partial run (make bench-full: everything)
+docker compose --profile bench run --rm --no-deps runner energycheck   # self-test of the energy model, host otherwise idle
+make export-file               # results/results.json, to serve on a dashboard on another machine (RESULTS_SOURCE=./results)
+```
+
+`scripts/linux-preflight.sh --require-energy` exits 1 unless the counters are readable from a container, and tells you when
+`docker-compose.power.yml` is needed (then run `make bench COMPOSE="docker compose -f docker-compose.yml -f docker-compose.power.yml"`).
+
+## Roles and security
+
+```
+ you ──make bench──▶  runner  (profile "bench": one-shot container, NO ports, NO listener)
+                        │  docker.sock (builds + starts the implementations)      writes
+                        ├──▶ benchnet (internal, no internet): PostgreSQL + every system under test
+                        └──▶ results.json ─────────────────────────────────┐ (volume "bench-results")
+ visitors ──▶ dashboard (public, read-only, no socket, no DB, not on benchnet) ◀┘ reads, reloads on change
+```
+
+* **The dashboard cannot reveal the runner.** It has no connection to it, and `results.json` contains finished results
+  only: no queued/running/failed runs, progress, stages, containers or API. Anything the runner is doing stays inside it.
+* **The runner is the only component that touches `docker.sock`** (root-equivalent), and nothing can reach it: `make bench`
+  starts it on demand, it has no published port and no network listener, and it exits when the run is done. It runs on
+  the internal `benchnet` network, so it has no route to the internet either.
+* **Optional HTTP API** (`make api`) for scripts: published on `127.0.0.1:8000` only, and `benchd serve` refuses to start
+  unless `BENCH_API_TOKEN` (>= 16 characters, `make setup` generates one) is set. With a token *every* call except
+  `/health` needs it (reads too), and `/health` reveals nothing. Run bodies are validated (unknown fields rejected, bounded
+  durations). Only one process may drive the benchmark machinery at a time (file lock): stop the API before `make bench`.
+* **Standalone dashboard:** `docker compose up -d` (or `docker run -p 3000:3000 -v "$PWD/results:/data:ro" dashboard`, or
+  `./dashboard results.json` without Docker). Put `results.json` anywhere: `make export-file` copies it to `./results/`,
+  or set `RESULTS_SOURCE=./results` to keep it on the host. The file is re-read whenever it changes.
+
+## Measurement defaults
+
+* **2 rounds** per fixed-rate load level (`rounds`, was 3) and **15 s** of measured load per run (`duration_seconds`, was 20; each run
+  still has its own 10 s warm-up). Both can still be overridden per run (`-rounds`, `-duration`); they are part of the result
+  fingerprint, so a partial run measures everything again once after this change.
+* The framework contract has **7 routes**: `/plaintext`, `/json` (GET and POST), `/query`, `/route/:id`, `/headers`, `/large-json`.
+  The former `/concurrent` route was removed from the engine, the contract and every implementation.
+* **Slim images everywhere**: Alpine / `-slim` build bases and a minimal runtime stage per language (`chainguard/static` for
+  Go, Rust and Zig, `scratch` + the Dart runtime for Dart, a jlink-trimmed JRE on Alpine for Java, `alpine`/`debian-slim` otherwise).
+
+## Languages and implementations
+
+| language | kit (`frameworks/<id>/_platform`) | frameworks |
+|---|---|---|
+| go | static binary on `chainguard/static` | gin, nethttp, breeze, goFiber, fasthttp, web |
+| node | `node:alpine` + one worker per CPU | express, fastify, fulmine-js, morojs, morojs-engine, uwebsockets, sifrr, spliffy |
+| bun | `oven/bun:alpine` + one worker per CPU (`reusePort`) | elysia-bun, nifra-bun |
+| rust | `rust:alpine` build, `chainguard/static` run | actix, hyper, warp, ohkami-tokio, ohkami-nio, may-minihttp, khttp, tako, micro-web, argan, hyperlane, ruvel |
+| nim | `alpine` + apk `nim`/`nimble` | caprese, hashi, powpow, httpbeast |
+| zig | `alpine` + pinned Zig, static musl binary | httpz, dusty, anole |
+| c / cpp | `debian:bookworm-slim` | apex, lwan / uwebsockets |
+| v | `thevlang/vlang:alpine` | viltrum, vanilla-epoll |
+| java | `maven:3-eclipse-temurin-21-alpine` build, jlink JRE on `alpine` | jooby, activej |
+| csharp | `dotnet/sdk:10.0-alpine` build, `dotnet/runtime:10.0-alpine` run | callmejerry |
+| swift | `swift:6.2` build, `swift:6.2-slim` run | garuda |
+| dart | `dart:stable` build, `scratch` run | jet-server, jet-server-vm |
+
+ORMs: `gorm`, `pgx` (raw baseline), **`breezeorm`** (BreezeORM on the native pgx driver through its own `pgxadapter`),
+`sequelize`, `pg` (raw baseline).
+
+## Benchmark modes
+
+| | `make bench` (partial, default) | `make bench-full` |
+|---|---|---|
+| New framework/ORM | benchmarked | benchmarked |
+| Unchanged implementation | **not measured again**: the stored result is carried over | measured again |
+| Changed implementation | benchmarked | benchmarked |
+
+An implementation counts as **unchanged** only if everything that can move its numbers is identical: contributor source
+(SHA-256), the language's platform kit (Dockerfile, harness, lint rules), runtime and dependency versions reported by the
+freshly built image, for ORMs the canonical SQL and the database scripts, the measurement settings (duration, rounds,
+load levels, threads, ...), and the benchmark machine (CPU model/count, memory, Zrk version/commit, limits, PostgreSQL). That
+fingerprint is stored with every result. Details that keep the comparison honest:
+
+* Implementations are still **built** in a partial run (cached builds take seconds) so a moved base-image tag or a floating
+  dependency is noticed and triggers a new measurement.
+* All implementations of a suite are compared at **the same offered load** (a fraction of the slowest valid one). If a new
+  or changed implementation moves that reference, the carried-over results keep their audits and capacity numbers but their
+  fixed-rate levels are measured again; unchanged reference: nothing is repeated.
+* **Skipping works per endpoint.** When an implementation is unchanged, every endpoint that was measured completely is kept
+  (audits included) and only missing or unfinished endpoints are measured, so one failed endpoint no longer costs a full
+  re-measurement of the implementation.
+* Only deterministic findings are carried over (conformance, route and SQL audits fail the same way for the same code).
+  An endpoint excluded because of something that happened *during* a measurement (error rate, probe failures, a Zrk failure)
+  is measured again, so a transient failure never becomes permanent. Failed implementations are always retried.
+* A failed Zrk invocation is recorded as a failed measurement; it is not silently retried or converted into a zero/partial result.
+* Nothing changed at all? The run finishes after the builds, with no load generated, and republishes the same numbers.
+* Results of a different machine are never mixed in; removed implementations disappear from the dashboard.
+* Runs restricted with filters (`-frameworks`, `-endpoints`, ...) are stored with the run but **never published**, because
+  publishing needs every implementation and endpoint of a suite at one offered load.
+
+Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
+endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
+payload_values, large_items, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+`make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+
+## Whole-machine benchmarking
+
+No implementation is limited to a number of CPU cores (`--cpus`) or pinned to particular cores by default, so each one
+can use everything the machine has. To keep that comparison fair across runtimes:
+
+* **Node.js** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
+  single-threaded runtime is not compared with multi-core Go. Contributors may not use `cluster`/threads themselves.
+* **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections *in total*; the Node launcher splits
+  them across its workers.
+* **Zrk threads** scale with the machine (half the logical CPUs, 2-16). Zrk `-t` controls OS-thread parallelism independently
+  of `-c`, the total connection count; it does not divide connections or drop a remainder.
+* Memory stays capped (default 2 GB) for every implementation. To deliberately emulate a smaller machine set
+  `BENCH_SUT_CPUS`, `BENCH_SUT_CPUSET` or `BENCH_LOADGEN_CPUSET`; they are part of the result fingerprint.
+
+## Repository layout
+
+```
+frameworks/
+  go/    _platform/{language.yaml,Dockerfile,benchstats.go}                gin/  nethttp/
+  node/  _platform/{language.yaml,Dockerfile,launcher.js}                  express/  fastify/
+orms/
+  queries.yaml                                                             canonical SQL (platform-owned)
+  go/    _platform/{language.yaml,Dockerfile,main.go,harness/}             gorm/  pgx/ (raw baseline)
+  node/  _platform/{language.yaml,Dockerfile,server.js,harness.js,launcher.js}   sequelize/  pg/ (raw baseline)
+db/        schema, deterministic seed, unprivileged bench_app role, reset.sql
+engine/    Go: discovery, lint, staging, Zrk runner, probes, SQL audit, storage, publishing, CLI/API;
+           cmd/mockresults (synthetic results.json for dashboard work: every number invented)
+dashboard/ Go + Breeze: views/ components/ (SPA templates), reads results.json; tests/ui_test.py (browser tests)
+.github/   verify-contribution.yml (anti-cheat gate), ci.yml, scripts/ci.py, CODEOWNERS
+```
+
+All language images build on **alpine** (`golang:1.27.4-alpine`, `node:alpine`; Go binaries run on `chainguard/static`). The runner
+image uses a separate Zig 0.17 build stage for Zrk; the final Debian runtime contains the Zrk binary, Docker CLI,
+PostgreSQL client and `taskset` support.
+Override with `--build-arg GO_IMAGE=` / `NODE_IMAGE=` to pin versions.
+
+A new language = a new `<language>/_platform/` (maintainers only, see `.github/CODEOWNERS`). A new framework or ORM =
+a new directory next to the others; the engine discovers it automatically. Guides: [`frameworks/`](frameworks/README.md),
+[`orms/`](orms/README.md).
+
+## Contribution gate (GitHub)
+
+`.github/workflows/verify-contribution.yml` runs on every pull request and merges nothing it cannot prove honest:
+
+1. **Scope** - finds the touched implementations; fails a PR that changes an implementation *and* platform-owned files
+   (kits, `queries.yaml`, engine, `db/`, compose, Makefile, workflows): the code that must obey the rules cannot rewrite them.
+2. **Hygiene** - no symlinks, executables, binaries, hidden files or oversized files in the implementation directory.
+3. **Verify** (per implementation, `make verify`) - static rules, platform-owned sandboxed build, route and randomised
+   conformance audits, for ORMs the PostgreSQL SQL audit, and a short measured run with probes under load. Any invalid
+   endpoint fails the job.
+4. **Verification passed** - one stable check name to require in branch protection.
+
+It uses `pull_request` (read-only token, no secrets). `ci.yml` runs the engine's tests, builds the dashboard and lints every
+implementation. Run the same check locally: `make verify KIND=framework LANGUAGE=go DIR=gin`.
+
+## How a run works
+
+Per suite, in two phases, so **every implementation is compared at the same offered load**:
+
+1. **Prepare**: static lint, stage a build context (platform kit + the contributor's allow-listed files), build the image
+   (up to `BENCH_BUILD_PARALLEL` builds at once; nothing is measured yet), read runtime and dependency versions *from the
+   image*, and compute the fingerprint. In partial mode unchanged implementations skip the next phases.
+2. **Phase A** (fresh sandboxed container per implementation): integrity audits, then **capacity** = achieved throughput in
+   Zrk `--closed` mode at the configured connection count. There is no guessed offered rate in this phase.
+3. **Reference**: per endpoint, the capacity of the slowest *valid* implementation.
+4. **Phase B** (fresh container again; skipped for implementations whose stored levels match the reference): constant-rate runs at fractions of the reference (default 50 % and 90 %), several
+   rounds each. Latency, CPU time per request, memory, allocations, energy and DB statements are compared **at these loads**.
+
+Every Zrk invocation is preceded by a separate 10 s unsampled warm-up. The engine starts probes and samples the container's
+cgroup (250 ms), host energy counters, runtime allocation counters and `pg_stat_statements` (1 s) only for the measured
+invocation, then cuts every series to that Zrk process window by interpolation.
+
+| Metric | Source | Unavailable when |
+|---|---|---|
+| `throughput_rps` (capacity), `error_rate` | Zrk native JSON summary | - |
+| `latency_avg/p50/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
+| `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
+| `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
+| `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
+| `avg_power_w`, `total_energy_j/wh`, `energy_per_request_j` | RAPL package counters, **host level** | RAPL unreadable (VMs, macOS/Windows) |
+| `attributed_power_w`, `attributed_energy_per_request_j` | RAPL minus the idle baseline, times the SUT's share of host CPU time (see [Energy](#energy)) | RAPL unreadable, no idle baseline, window too light |
+| `attributed_energy_per_operation_j` (ORM suite) | `attributed_energy_per_request_j` / `db_statements_per_request` | either input unavailable |
+| `db_statements_per_request` | `pg_stat_statements` (ORM suite) | audit off |
+
+Unavailable metrics carry a reason, are blank in CSV, and are never estimated or ranked. The raw RAPL rows (`avg_power_w`,
+`total_energy_j/wh`, `energy_per_request_j`) cover the whole CPU package (load generator, database, kernel, idle) and are not
+an implementation's own draw; the `attributed_*` rows are the platform's model of it (see [Energy](#energy)).
+Rankings use the median over rounds (CI and CV are shown). The **overall score** is the geometric mean of capacity
+relative to the best, within one suite, for implementations valid on every endpoint. Suites are never mixed.
+
+### Capacity ceiling, `≥`, `saturated`, method version
+
+* **Closed-loop capacity.** Phase A uses Zrk `--closed`: every connection sends its next request when the previous response
+  completes. `achieved_rate` is the measured throughput ceiling, not the result of an offered rate or an adaptive target.
+  `--closed` latency is uncorrected and is intentionally excluded from latency comparisons; the Phase A target is stored as 0.
+* **`≥` before a throughput value** means the load generator limited that result: Zrk used at least 90 % of its OS-thread
+  CPU budget, the Lua workload consumed at least 90 % of client-thread time, or a fixed-rate run delivered less than
+  97 % of its offered schedule. The SUT can serve at least the displayed throughput (`loadgen_bound` in `results.json`).
+* **Zrk threads.** `-threads N` maps to Zrk `-t` (default: half the logical CPUs, at least 2, at most 16). Zrk `-t` sets
+  OS-thread parallelism; `-c` sets the total number of connections independently. No divisibility rule is needed.
+
+  When `≥` shows up, Zrk is the limit: increase `-threads` or `-connections`, then re-run. The thread count is part of every
+  result's fingerprint (`reuse.go`), so changing it re-measures everything; a new connection count is measured next to the
+  stored ones. The threads share the machine with the implementation unless `BENCH_LOADGEN_CPUSET` / `BENCH_SUT_CPUSET`
+  separate them (give Zrk dedicated physical cores when possible). More threads help only while the host has CPUs left for the SUT.
+* **`saturated`** (row tag) means a fixed-load run delivered less than 97 % of the requested rate while Zrk itself
+  was not the limiting factor. If `rate_ratio` is below 0.97, Zrk did not sustain the offered schedule (often because
+  `-c` is too small); that round is marked `loadgen_bound`, its achieved throughput is only a lower bound, and its
+  latency metrics are unavailable rather than being ranked from client-backpressured samples.
+* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 5, ORMs 6) is part of every result's fingerprint. Any change
+  that can alter a result (audit rules, how windows are cut, energy attribution, how closed-loop capacity is measured) must bump it:
+  partial mode then measures everything again instead of carrying over numbers from older logic.
+
+## Energy
+
+RAPL package counters (`/sys/class/powercap/intel-rapl:N/energy_uj`, microjoules, summed over packages, wrap-around handled
+with `max_energy_range_uj`) cover the **whole CPU package**: load generator, PostgreSQL, kernel and idle draw are all in them.
+So the platform reports an *attributed* figure next to the raw one:
+
+```
+attributed energy = (window energy - idle power x window length) x CPU share
+CPU share         = CPU time of the SUT container / CPU time all host CPUs spent working   (capped at 1)
+```
+
+* The **window** is the measured Zrk process window. Its separate 10 s warm-up is not sampled and is not included.
+* **Idle power** is the package power over 6 s with the implementation's container up and idle, measured during its audit and
+  stored with it.
+* **Host working time** is user + nice + system + irq + softirq + steal from `/proc/stat` (idle and iowait are not work).
+  For **ORMs** the PostgreSQL container's CPU time is added to the SUT's, because the database works on the ORM's behalf.
+* Divided by the successful requests of the window this is `attributed_energy_per_request_j` (the dashboard shows mJ, i.e.
+  J x 1000); `attributed_power_w` is the attributed energy per second. ORMs also get `attributed_energy_per_operation_j` =
+  per request / database statements per request.
+* A window that used no more energy than the idle baseline cannot be attributed (the load was too light): the metrics are
+  *n/a* with that reason, never estimated.
+
+It is a **model, not a wattmeter**: CPU time is assumed to be a fair key for dynamic power; only the CPU package is covered
+(no DRAM, disks, NIC, PSU); kernel work outside the container's CPU accounting is left unattributed (the share is
+conservative). Compare implementations of one run on one machine; do not compare absolute joules between machines.
+
+**Requirements.** Native Linux (not Docker Desktop, WSL2, macOS or most VMs / cloud instances) with Intel or AMD RAPL through
+`powercap`, and the runner as root (since Linux 5.10 the counters are root-only). Where they are missing, the energy metrics
+are *n/a* with the reason, the energy columns and metric tabs are left out of the tables and the comparison, and everything
+else is measured normally. The runner logs `power/energy metrics disabled` with the reason at start-up, and `results.json`
+records `environment.power_available` / `power_reason`.
+On most bare-metal Linux hosts the counters are already visible inside the runner container; if the runner still logs
+`power/energy metrics disabled` although the host has RAPL, bind-mount them with the optional override
+`docker-compose.power.yml` (it mounts `/sys/class/powercap` and `/sys/devices/virtual/powercap` read-only):
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm runner run
+```
+
+**Check before a long run** (on the benchmark host):
+
+```sh
+ls /sys/class/powercap/                                # one intel-rapl:N per CPU package
+sudo cat /sys/class/powercap/intel-rapl:0/energy_uj    # a number; run it twice, it must grow
+docker run --rm alpine cat /sys/class/powercap/intel-rapl:0/energy_uj   # what a container (the runner) sees
+```
+
+**Self-test of the model** (`benchd energycheck`, about two minutes; needs the host otherwise idle and at least 2 logical CPUs
+for its last phase). It burns known CPU loads and checks, with the same function the benchmark uses (`runner.AttributeEnergy`):
+
+* **idle**: three windows of nothing give the baseline; its spread must stay under 10 % and the host must be quiet (< 0.3 busy CPUs),
+* **A, zero load**: a window with no load attributes (almost) nothing,
+* **B, load**: attributed power grows with the number of busy threads, and with nothing else running the CPU share is >= 85 %,
+* **C, a neighbour**: the same load next to child processes that burn CPU: the two shares add up to at most 100 %, at most 15 %
+  of the busy time is unaccounted for, what is billed to both never exceeds the dynamic power, and what is billed to the first
+  consumer stays within 0.75..1.25 of what it was billed alone.
+
+```sh
+docker compose --profile bench run --rm --no-deps runner energycheck          # same files as a benchmark run sees
+# if the runner cannot see the counters, add the override:  docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm --no-deps runner energycheck
+# or, on the host with a built binary:  sudo benchd energycheck -seconds 8 -max-threads 4
+```
+
+Exit code 0 = every check passed, 1 = some `WARN` lines (do not trust energy figures from this machine until they are
+understood), 2 = it cannot run (no RAPL: the reason is printed). It is a plausibility check of the model, not a calibration
+against a wattmeter: for that, compare `total_energy_j` of an idle and a loaded run with a wall-socket meter.
+
+## Same queries (ORMs)
+
+`orms/queries.yaml` lists per endpoint the canonical statements, executions per request and rows per execution. An ORM
+uses its native API where that yields exactly this SQL and its raw facility otherwise (declared under `raw_sql:`, shown
+as a badge; `pgx` and `pg` are raw baselines that expose each ORM's overhead). The database is the witness:
+
+* ORM containers connect as **`bench_app`**: DML on four tables; no DDL, temp tables or extensions.
+* `pg_stat_statements` (that role only) reports every executed statement with calls and rows.
+* Each statement is fingerprinted from `EXPLAIN (GENERIC_PLAN, FORMAT JSON)` with aliases, quoting and parameter numbers
+  normalised; the canonical SQL goes through the same pipeline. Different tables, columns, predicates, ordering, joins or
+  limits change the fingerprint; formatting does not.
+  `pg_stat_statements` only knows a statement in the form it stores it (constants replaced by `$n`; since PostgreSQL 18 a
+  list inside `IN (...)` squashed to its first element, shown `IN ($1 /*, ... */)`), so the canonical SQL is put into that
+  form first (`sqlaudit.go`: `storedForm`). The length of an `IN` list is not part of the fingerprint; the rows per
+  execution check covers it. Different shapes that PostgreSQL plans differently stay rejected: an extra column,
+  `= ANY($1)` instead of `IN (...)`, `id` listed with `DEFAULT` in a multi-row insert, `SELECT *`.
+* Transaction control and driver session chatter are allow-listed; anything else (for example
+  `SET synchronous_commit = off`) is reported as unexpected.
+* Calls and rows per request must match the canonical numbers before load **and inside the measured window**: fewer means
+  cached or skipped work, more means N+1 queries.
+  The window is cut with the **database server's clock** (`clock_timestamp()` stamped on every reading; the last reading is
+  labelled with the end of the load): stamping a reading with the time the client started the call made the window
+  miss 0.2-0.5 s of statements, a steady ~2 % shortfall that failed the audit as "cached or skipped?".
+
+`BENCH_SQL_AUDIT=enforce|report|off` (or `sql_audit` per run). `enforce` excludes offending endpoints from rankings.
+
+## Against cheating
+
+| Attack | Countermeasure |
+|---|---|
+| Tuned Dockerfile, flags, extra processes, proxies | Dockerfile, port, env and command are platform-owned; contributors supply flat source files only; dependency install scripts never run |
+| Runtime tuning (GC off, thread tricks) | forbidden imports/APIs by lint; identical CPU/memory limits set by the platform |
+| Canned or cached answers | every request is random with exactly one correct answer; conformance and probes verify it |
+| Special path for the benchmark tool | probes use raw HTTP with Zrk's HTTP/1.1 header set, run beside the load; one wrong answer invalidates the result |
+| Hidden or catch-all routes | random paths, the other suite's routes, `/health`, `/metrics` and wrong methods must be 404/405 |
+| Reading the environment to detect a benchmark | frameworks may read only `PORT`; ORMs get configuration through the harness; dynamic env access is rejected |
+| Phoning home, offloading work | SUTs run on an internal Docker network (no internet), read-only FS, no capabilities |
+| ORM caching, N+1, different SQL, DB tricks | DB-side verification, unprivileged role, per-request statement/row accounting |
+| Tampered results | results come only from the engine; source SHA-256, image id, runtime, Zrk version/commit and environment are stored |
+
+Lint is a tripwire; the runtime audits are the proof. `_platform/` and `queries.yaml` changes need maintainer review.
+
+## Dashboard (Breeze)
+
+`dashboard/` is a Breeze v2 application using its SPA template engine: `views/layout.html` wraps every view,
+`views/*.html` define `content`, `components/*.html` are reusable parts. Links swap only `#breeze-app`. It is **read-only
+and standalone**: its only input is `results.json` (`DASHBOARD_DATA`, default `/data/results.json`, or the first argument).
+
+Pages: a **landing page** (live ranking, a capacity heat map, a donut of endpoint wins per language, the fastest
+implementation per endpoint, why the numbers hold up), **frameworks / ORMs**, per-endpoint metric tables, a **comparison
+page**, a searchable **integrity** record, publication history and "how it works". A warm light theme and a charcoal dark
+theme (toggle in the header; the system setting applies until you choose).
+
+* **Sortable tables** (idea from HttpArena): rows are ordered by overall score; click any column to sort by it, click again
+  to reverse, or press the **p99** button of an endpoint to sort by latency. The sort state is in the URL (`#sort=3:-1`), so a
+  link opens already sorted. Row numbers follow the sort. Every cell shows requests/s with the p99 latency underneath.
+* **Medals** replace bars and strike-throughs, drawn with the rank badges in `dashboard/components/medals.html` (one
+  inline SVG sprite, reused by every cell): rank 1, 2 and 3 of the implementations *currently shown* on that column, so
+  filtering by language recalculates them. Hover a medal for the place and the column. A row's name shows its medal counts.
+  An optional **Heat map** button shades the cells, off by default.
+* **Metric selector** above the capacity table: requests/s, p50/p95/p99 latency, CPU, memory, ... The **load** tabs change
+  every load-dependent metric (capacity itself does not depend on the load level); the line under each value shows the
+  other headline number (p99 under requests/s, requests/s under the others). Each row shows the implementation's version.
+* Filter and tab links are normal page loads (not client-side swaps), so URLs with filters always render what they say.
+* **Filters and search:** language, load level and connection tabs (pre-computed in `results.json`), plus a search box that
+  filters live as you type and also works without scripts (it is a normal GET form).
+* **Comparison** (`/compare/frameworks`, `/compare/orms`): a searchable multi-select dropdown adds contenders (up to 8; they
+  appear as removable tokens), then choose an endpoint and a metric: a ranked bar chart with confidence whiskers, a profile
+  radar, latency percentiles, the metric across every endpoint, and a values table. Everything is a plain link, so every state
+  is in the URL and shareable. Charts are drawn in the browser (no libraries, no network), adapt to phones and the theme, and
+  a table carries the same numbers without scripts. Excluded implementations show *n/a* with the reason, never compared.
+* **Integrity:** a searchable dropdown picks one implementation; failing ones are listed for quick access, so the page stays
+  short however many implementations there are.
+* Columns that have no data on the benchmark machine (energy without power counters) are left out instead of showing n/a.
+* The nav and charts keep working across Breeze's SPA page swaps.
+
+`make export-file` writes `results/results.json`; `benchd export` re-renders it from the stored results (for example after
+upgrading the dashboard). The file layout is versioned (`"schema": 1`).
+
+## Runner CLI and API
+
+`benchd run [flags]` (one-shot; what `make bench` runs) · `benchd export` · `benchd validate -all | -kind -language -dir` ·
+`benchd serve` (the optional API).
+
+API (selection; token required for all but `/health`): `GET /api/v1/{health,endpoints,languages,frameworks,orms}` ·
+`POST /validate` · `POST /rescan` · `POST /runs` · `GET /runs[?status=&limit=]` · `GET /runs/{id}[?suite=]` · `/status` ·
+`POST /cancel` · `GET /runs/{id}/report?suite=&connections=&level=&language=` · `/overall` ·
+`/export?format=json|csv&suite=` · `/raw`, `/raw/{path}` · `GET /compare?suite=&endpoint=&metric=&connections=&level=&languages=&run=`.
+Unknown run fields are rejected. One run at a time.
+
+## Tests
+
+`make test` runs `go vet` and the engine's unit tests in the Go image: statistics, the contract and its checkers (random
+inputs, canned answers rejected), Zrk JSON/HdrHistogram/NDJSON parsing and wrk Lua API-compatible workload generation, the probe client, lint, staging, discovery, plan
+fingerprints and SQL cheating detection, sampler interpolation, window metric maths, ranking, export and the API.
+`make lint` validates every implementation against its kit (no Docker socket or database needed).
+`make verify KIND=... LANGUAGE=... DIR=...` is the full contribution check (see "Contribution gate").
+
+**SQL audit against a real PostgreSQL** (`engine/internal/sqlaudit/pg_test.go`, skipped unless two URLs are set): runs
+ORM-style statements as `bench_app` and checks which are accepted and which still rejected. The audit depends on what
+`pg_stat_statements` writes, which differs between PostgreSQL versions, so it needs the real thing and psql 16+:
+
+```sh
+BENCH_TEST_DB_URL=postgres://bench:bench@localhost:5432/bench BENCH_TEST_APP_URL=postgres://bench_app:bench_app@localhost:5432/bench \
+  go test ./internal/sqlaudit -run RealPostgres -v        # from engine/; any PostgreSQL 18 initialised with db/init/*.sql will do
+```
+
+**Dashboard behaviour tests** (`dashboard/tests/ui_test.py`, Playwright + Chromium) open the real pages in a phone-sized and a
+desktop browser, in light and dark theme, and compare what is shown with `results.json`: no horizontal overflow on any page,
+the podium (order, scores, endpoint wins, medal colours), the tabs (mouse and keyboard), the scatter plot (points, tooltips,
+size when a hidden tab is opened), the donut, the count-up numbers (they start when seen, end on the exact value, stay still
+with reduced motion), the theme toggle, language-filtered medals and the energy columns (mJ). They need a results file;
+make a synthetic one so no benchmark has to run (**every number in it is invented; never publish it**):
+
+```sh
+cd engine && go run ./cmd/mockresults -out ../results-mock            # add -power=false to mimic a host without RAPL
+cd ../dashboard && go run . ../results-mock/results.json              # serves on :3000
+pip install playwright && playwright install chromium
+RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py     # MODE=nopower for the file without energy
+```
+
+## Limitations
+
+* One host: load generator, SUT and PostgreSQL share a machine and, by default, all of its cores; keep the host quiet
+  (or pin cores with `BENCH_SUT_CPUSET` / `BENCH_LOADGEN_CPUSET` to separate them).
+* This benchmark intentionally uses Zrk HTTP/1.1. Zrk supports HTTP/2 and HTTP/3, but HTTP/3 is experimental; protocol changes
+  would change the benchmark contract. Lua request generation costs CPU on the load-generator side and is recorded in
+  `workload.thread_share`.
+* Energy is modelled, needs native Linux with readable RAPL and is only comparable within one run on one machine (see
+  [Energy](#energy)); on Docker Desktop it is simply not available.
+* `≥` on a capacity means Zrk was the bottleneck: the number is a floor. If it shows up often, give the load generator more
+  CPU (`BENCH_LOADGEN_CPUSET`) or increase its thread count / connection count.
+* Zrk records wire timeouts in the latency histogram by default as well as counting them as errors; failed HTTP status
+  responses and socket errors are reported separately. Do not hide timeout tails when comparing latency.
+* Lint cannot prove intent: a hand-written serializer inside an allowed API still passes, so code review of
+  contributions remains part of the process.
+* `docker.sock` is mounted into the runner (root-equivalent). That is why the runner is local, one-shot and unreachable, and why
+  the dashboard and the API are separate things: keep it that way, and keep the API on 127.0.0.1.
+* Go is pinned to 1.27.4; Node floats (`node:alpine`); a partial run notices a moved tag because it compares the runtime and
+  dependency versions of the rebuilt image, but pin images and commit lockfiles for archival runs.

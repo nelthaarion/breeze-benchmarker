@@ -1,0 +1,5 @@
+schema_version: 1
+name: "ActiveJ"
+version: "5.5"
+website: https://activej.io
+description: "ActiveJ multithreaded HTTP launcher with a RoutingServlet; Jackson for bodies."
