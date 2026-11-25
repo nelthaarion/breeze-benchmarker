@@ -76,7 +76,7 @@ func TestContractAndDiscoveryWithoutRestart(t *testing.T) {
 	var eps struct {
 		Endpoints []map[string]any `json:"endpoints"`
 	}
-	if err := json.Unmarshal([]byte(body), &eps); err != nil || len(eps.Endpoints) != 16 {
+	if err := json.Unmarshal([]byte(body), &eps); err != nil || len(eps.Endpoints) != 14 {
 		t.Fatalf("%v %s", err, body)
 	}
 	count := func() int {
@@ -144,7 +144,7 @@ func TestRunRequestValidation(t *testing.T) {
 	srv, _, _ := newServer(t, "")
 	for name, body := range map[string]string{
 		"unknown framework": `{"frameworks":["nope"]}`, "unknown field": `{"bogus":1}`, "bad suite": `{"suites":["all"]}`,
-		"too short": `{"duration_seconds":5}`, "connections < threads": `{"threads":4,"connections":[2]}`,
+		"too short": `{"duration_seconds":5}`,
 	} {
 		if code, _, _ := do(t, "POST", srv.URL+"/api/v1/runs", body, ""); code != 400 {
 			t.Errorf("%s: got %d, want 400", name, code)

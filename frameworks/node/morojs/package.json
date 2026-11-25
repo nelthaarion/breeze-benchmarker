@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@morojs/moro": "^1.8.13"
+    "@morojs/moro": "1.9.1"
   }
 }

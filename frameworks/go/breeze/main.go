@@ -10,19 +10,10 @@ import (
 	"github.com/nelthaarion/breeze/v2"
 )
 
-type item struct {
-	ID    int      `json:"id"`
-	Name  string   `json:"name"`
-	Value int      `json:"value"`
-	Tags  []string `json:"tags"`
-}
-
 type createJSONInput struct {
 	Name   string `json:"name"`
 	Values []int  `json:"values"`
 }
-
-var tags = []string{"a", "b", "c"}
 
 func main() {
 	router := breeze.NewRouter()
@@ -82,24 +73,6 @@ func main() {
 		return nil
 	})
 
-	router.Handle(breeze.GET, "/large-json", func(ctx *breeze.Context) error {
-		n, _ := strconv.Atoi(ctx.Query("n"))
-		seed, _ := strconv.Atoi(ctx.Query("seed"))
-		if n < 0 || n > 1_000_000 {
-			n = 0
-		}
-
-		items := make([]item, n)
-		for i := range items {
-			items[i] = item{
-				ID:    i,
-				Name:  "item-" + strconv.Itoa(i),
-				Value: seed + 2*i,
-				Tags:  tags,
-			}
-		}
-		return ctx.JSON(items)
-	})
 
 	pool := breeze.NewEventLoopWorkerPool(runtime.NumCPU())
 	app := breeze.New(router, pool)

@@ -44,23 +44,23 @@ type FileRule struct {
 // Kit is <root>/<language>/_platform/language.yaml. It is owned by the platform maintainers:
 // it fixes how every implementation of that language is built, run and linted.
 type Kit struct {
-	ID              string      `yaml:"id" json:"id"`
-	Name            string      `yaml:"name" json:"name"`
-	Dockerfile      string      `yaml:"dockerfile" json:"dockerfile"`
-	AllowedFiles    []string    `yaml:"allowed_files" json:"allowed_files"`       // globs on base names; flat layout only
-	RequiredFiles   []string    `yaml:"required_files" json:"required_files"`
-	RequiredSymbols []string    `yaml:"required_symbols" json:"required_symbols"` // regexes that must match somewhere in the sources
-	ReservedFiles   []string    `yaml:"reserved_files" json:"reserved_files"`     // names the platform injects itself
-	SourceGlobs     []string    `yaml:"source_globs" json:"source_globs"`         // files scanned for forbidden code
-	MaxFiles        int         `yaml:"max_files" json:"max_files"`
-	MaxFileBytes    int64       `yaml:"max_file_bytes" json:"max_file_bytes"`
-	MaxTotalBytes   int64       `yaml:"max_total_bytes" json:"max_total_bytes"`
-	Forbidden       []Rule      `yaml:"forbidden" json:"forbidden"`
-	FileRules       []FileRule  `yaml:"file_rules" json:"file_rules"` // pattern that MUST match in the given file
-	EnvPatterns     []string    `yaml:"env_patterns" json:"env_patterns"`
-	DynamicEnv      []string    `yaml:"dynamic_env" json:"dynamic_env"`
-	AllowedEnv      []string    `yaml:"allowed_env" json:"allowed_env"`
-	Dir             string      `yaml:"-" json:"-"` // the _platform directory
+	ID              string     `yaml:"id" json:"id"`
+	Name            string     `yaml:"name" json:"name"`
+	Dockerfile      string     `yaml:"dockerfile" json:"dockerfile"`
+	AllowedFiles    []string   `yaml:"allowed_files" json:"allowed_files"` // globs on base names; flat layout only
+	RequiredFiles   []string   `yaml:"required_files" json:"required_files"`
+	RequiredSymbols []string   `yaml:"required_symbols" json:"required_symbols"` // regexes that must match somewhere in the sources
+	ReservedFiles   []string   `yaml:"reserved_files" json:"reserved_files"`     // names the platform injects itself
+	SourceGlobs     []string   `yaml:"source_globs" json:"source_globs"`         // files scanned for forbidden code
+	MaxFiles        int        `yaml:"max_files" json:"max_files"`
+	MaxFileBytes    int64      `yaml:"max_file_bytes" json:"max_file_bytes"`
+	MaxTotalBytes   int64      `yaml:"max_total_bytes" json:"max_total_bytes"`
+	Forbidden       []Rule     `yaml:"forbidden" json:"forbidden"`
+	FileRules       []FileRule `yaml:"file_rules" json:"file_rules"` // pattern that MUST match in the given file
+	EnvPatterns     []string   `yaml:"env_patterns" json:"env_patterns"`
+	DynamicEnv      []string   `yaml:"dynamic_env" json:"dynamic_env"`
+	AllowedEnv      []string   `yaml:"allowed_env" json:"allowed_env"`
+	Dir             string     `yaml:"-" json:"-"` // the _platform directory
 }
 
 // Manifest is <implementation>/benchmark.yaml. Deliberately tiny: an implementation only
@@ -246,6 +246,11 @@ func (r *Registry) Scan() error {
 			subs, _ := os.ReadDir(langDir)
 			for _, s := range subs {
 				if !s.IsDir() || reserved(s.Name()) {
+					continue
+				}
+				// An explicit disabled sibling takes precedence over an active copy
+				// left behind when a release ZIP is extracted over an older checkout.
+				if marker, err := os.Stat(filepath.Join(langDir, "_disabled-"+s.Name(), "DISABLED.md")); err == nil && marker.Mode().IsRegular() {
 					continue
 				}
 				if _, err := os.Stat(filepath.Join(langDir, s.Name(), "benchmark.yaml")); err != nil {

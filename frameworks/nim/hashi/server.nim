@@ -22,7 +22,6 @@ proc headers(req: Request): Response {.nimcall, raises.} =
   let id = req.header("x-bench-id")
   result = jsonResp(headersJson(id, req.header("x-bench-name")))
   result.setHeader("X-Echo-Id", id)
-proc large(req: Request): Response {.nimcall, raises.} = jsonResp(largeJson(req.queryString()))
 
 get("/plaintext", plaintext)
 get("/json", message)
@@ -30,6 +29,5 @@ get("/query", query)
 get("/route/:id", route)
 post("/json", postJsonH)
 get("/headers", headers)
-get("/large-json", large)
 
 serve(portNumber().uint16, bindAddr = "0.0.0.0")

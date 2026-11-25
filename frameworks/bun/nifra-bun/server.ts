@@ -1,6 +1,5 @@
 import { server } from '@nifrajs/core/server';
 
-const TAGS = ['a', 'b', 'c'];
 const num = (v: unknown) => Number.parseInt(String(v), 10) || 0;
 const JSON_INIT = { headers: { 'content-type': 'application/json' } };
 
@@ -24,15 +23,6 @@ app.get('/headers', (c: any) => {
   return c.text(JSON.stringify({ id, name: c.req.headers.get('x-bench-name') ?? '' }), {
     headers: { 'content-type': 'application/json', 'x-echo-id': id },
   });
-});
-app.get('/large-json', (c: any) => {
-  const q = new URL(c.req.url).searchParams;
-  let n = Number.parseInt(q.get('n') ?? '', 10);
-  const seed = num(q.get('seed'));
-  if (!(n >= 0 && n <= 1000000)) n = 0;
-  const items = new Array(n);
-  for (let i = 0; i < n; i++) items[i] = { id: i, name: `item-${i}`, value: seed + 2 * i, tags: TAGS };
-  return c.text(JSON.stringify(items), JSON_INIT);
 });
 
 app.listen();

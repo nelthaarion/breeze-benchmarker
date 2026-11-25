@@ -20,11 +20,10 @@ proc onRequest(req: Request): Future[void] =
         id = req.headers.get().getOrDefault("x-bench-id")
         name = req.headers.get().getOrDefault("x-bench-name")
       req.send(Http200, headersJson(id, name), J & "X-Echo-Id: " & id & "\c\L")
-    of "/large-json": req.send(Http200, largeJson(q), J)
     else:
       if path.startsWith("/route/") and path.len > 7 and '/' notin path[7 .. ^1]:
         req.send(Http200, routeJson(path[7 .. ^1]), J)
-      elif path in ["/json", "/query", "/headers", "/large-json", "/plaintext"]: req.send(Http405)
+      elif path in ["/json", "/query", "/headers", "/plaintext"]: req.send(Http405)
       else: req.send(Http404)
   elif m == HttpPost and path == "/json":
     var ok = false

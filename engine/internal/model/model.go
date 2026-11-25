@@ -100,7 +100,6 @@ type RunConfig struct {
 	LoadLevels     []float64 `json:"load_levels,omitempty"`      // fixed-rate levels, fractions of the reference capacity
 	CooldownSec    *int      `json:"cooldown_seconds,omitempty"`
 	PayloadValues  int       `json:"payload_values,omitempty"` // numbers in the POST /json body
-	LargeItems     int       `json:"large_items,omitempty"`    // objects in GET /large-json
 	MaxErrorRate   float64   `json:"max_error_rate,omitempty"`
 	ProbeRate      *int      `json:"probe_rate,omitempty"`  // integrity probes per second while load runs
 	AuditCases     int       `json:"audit_cases,omitempty"` // randomised conformance cases per endpoint
@@ -191,11 +190,8 @@ func (c *RunConfig) Normalize() error {
 	if c.PayloadValues == 0 {
 		c.PayloadValues = 100
 	}
-	if c.LargeItems == 0 {
-		c.LargeItems = 1000
-	}
-	if c.PayloadValues < 1 || c.PayloadValues > 10000 || c.LargeItems < 1 || c.LargeItems > 100000 {
-		return fmt.Errorf("payload_values must be 1..10000 and large_items 1..100000")
+	if c.PayloadValues < 1 || c.PayloadValues > 10000 {
+		return fmt.Errorf("payload_values must be 1..10000")
 	}
 	if c.MaxErrorRate == 0 {
 		c.MaxErrorRate = 0.01

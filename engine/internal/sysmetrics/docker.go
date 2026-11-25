@@ -21,7 +21,7 @@ import (
 const label = "benchplatform.sut=1"
 
 type Docker struct {
-	hc                             *http.Client
+	hc                            *http.Client
 	Network, CPUs, Memory, CPUSet string
 }
 
@@ -69,7 +69,7 @@ func (d *Docker) Stat(ctx context.Context, name string) (ContainerStat, error) {
 		return ContainerStat{}, err
 	}
 	mem := raw.Mem.Usage
-	inactive := raw.Mem.Stats["inactive_file"] // cgroup v2
+	inactive := raw.Mem.Stats["inactive_file"]             // cgroup v2
 	if v, ok := raw.Mem.Stats["total_inactive_file"]; ok { // cgroup v1
 		inactive = v
 	}
@@ -109,7 +109,14 @@ func (d *Docker) cli(ctx context.Context, args ...string) (string, error) {
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
 		s := out.String()
-		if len(s) > 3000 {
+		if args[0] == "build" {
+			// Keep the beginning as well as the end: BuildKit repeats the Dockerfile
+			// step at the end, often after the compiler's actual error.
+			const limit = 128 << 10
+			if len(s) > limit {
+				s = s[:limit/2] + "\n… middle of Docker build output omitted …\n" + s[len(s)-limit/2:]
+			}
+		} else if len(s) > 3000 {
 			s = "…" + s[len(s)-3000:]
 		}
 		return out.String(), fmt.Errorf("docker %s: %w\n%s", args[0], err, s)
@@ -118,7 +125,7 @@ func (d *Docker) cli(ctx context.Context, args ...string) (string, error) {
 }
 
 func (d *Docker) Build(ctx context.Context, tag, contextDir, dockerfile string) error {
-	_, err := d.cli(ctx, "build", "-t", tag, "-f", dockerfile, contextDir)
+	_, err := d.cli(ctx, "build", "--progress=plain", "-t", tag, "-f", dockerfile, contextDir)
 	return err
 }
 
@@ -200,15 +207,47 @@ func (d *Docker) Logs(ctx context.Context, name string, tail int) string {
 	return strings.TrimSpace(out)
 }
 
-// CleanupStale removes SUT containers left behind by a crashed engine.
-func (d *Docker) CleanupStale(ctx context.Context) {
-	out, err := d.cli(ctx, "ps", "-aq", "--filter", "label="+label)
+// SUTs lists benchmark containers on this runner's network, including stopped ones.
+func (d *Docker) SUTs(ctx context.Context) ([]string, error) {
+	out, err := d.cli(ctx, "ps", "-aq", "--filter", "label="+label, "--filter", "network="+d.Network)
+	return strings.Fields(out), err
+}
+
+// RemoveSUT blocks until Docker has removed the container and its network endpoint.
+// Docker may not have created it at all if startup failed.
+func (d *Docker) RemoveSUT(ctx context.Context, name string) error {
+	out, err := d.cli(ctx, "container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "benchplatform.sut"}}`, name)
 	if err != nil {
-		return
+		msg := strings.TrimSpace(out)
+		if ctx.Err() == nil && (msg == "Error: No such container: "+name || msg == "Error response from daemon: No such container: "+name) {
+			return nil
+		}
+		return err
 	}
-	if ids := strings.Fields(out); len(ids) > 0 {
-		_, _ = d.cli(ctx, append([]string{"rm", "-f"}, ids...)...)
+	fields := strings.Fields(out)
+	if len(fields) != 2 || fields[1] != "1" {
+		return fmt.Errorf("refusing to remove %s: not a labeled benchmark container", name)
 	}
+	// Use the immutable ID so a name reused after inspection cannot be removed.
+	out, err = d.cli(ctx, "rm", "-f", fields[0])
+	if err != nil && ctx.Err() == nil && strings.TrimSpace(out) == "Error response from daemon: No such container: "+fields[0] {
+		return nil
+	}
+	return err
+}
+
+// CleanupStale is called only after the runner lock has been acquired.
+func (d *Docker) CleanupStale(ctx context.Context) error {
+	ids, err := d.SUTs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := d.RemoveSUT(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type Info struct {

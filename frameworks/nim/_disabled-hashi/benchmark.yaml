@@ -1,0 +1,6 @@
+schema_version: 1
+name: "hashi"
+version: "0.1.10"
+website: https://github.com/kaitakeradiology/hashi
+description: "HTTP/1.1 and WebSocket server for Nimony (Nim 3); not a Nim 2 framework."
+notes: "Disabled until the benchmark adds a separate Nimony platform kit."

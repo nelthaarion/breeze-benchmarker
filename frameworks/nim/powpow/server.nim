@@ -17,9 +17,8 @@ proc handler(req: HttpRequest, res: HttpResponse) =
       of "/json": res.header("Content-Type", "application/json").status(Http200).send(messageJson())
       of "/query": res.header("Content-Type", "application/json").status(Http200).send(queryJson(q))
       of "/headers":
-        let id = req.getHeader("x-bench-id")
-        res.header("Content-Type", "application/json").header("X-Echo-Id", id).status(Http200).send(headersJson(id, req.getHeader("x-bench-name")))
-      of "/large-json": res.header("Content-Type", "application/json").status(Http200).send(largeJson(q))
+        let id = req.getHeaderValue("x-bench-id")
+        res.header("Content-Type", "application/json").header("X-Echo-Id", id).status(Http200).send(headersJson(id, req.getHeaderValue("x-bench-name")))
       else:
         if path.startsWith("/route/") and path.len > 7 and '/' notin path[7 .. ^1]:
           res.header("Content-Type", "application/json").status(Http200).send(routeJson(path[7 .. ^1]))
@@ -27,7 +26,7 @@ proc handler(req: HttpRequest, res: HttpResponse) =
           res.sendError(Http404, "Not Found")
     elif m == HttpPost and path == "/json":
       var ok = false
-      let r = postJson(req.getBody(), ok)
+      let r = postJson(req.getBodyString(), ok)
       if ok: res.header("Content-Type", "application/json").status(Http200).send(r)
       else: res.sendError(Http400, "Bad Request")
     else:

@@ -1,77 +1,75 @@
 const std = @import("std");
 const http = @import("dusty");
 
-const Item = struct { id: i64, name: []const u8, value: i64, tags: [3][]const u8 };
 const PostIn = struct { name: []const u8, values: []const i64 };
 
 fn intParam(q: anytype, key: []const u8) i64 {
-    const v = q.get(key) orelse return 0;
-    return std.fmt.parseInt(i64, v, 10) catch 0;
+    const value = q.get(key) orelse return 0;
+    return std.fmt.parseInt(i64, value, 10) catch 0;
+}
+
+fn writeJson(allocator: std.mem.Allocator, res: *http.Response, value: anytype) !void {
+    // std.json handles escaping of strings; Dusty's print() sets application/json.
+    const body = try std.json.Stringify.valueAlloc(allocator, value, .{});
+    try res.print(.json, "{s}", .{body});
 }
 
 fn plaintext(_: *http.Request, res: *http.Response) !void {
-    res.content_type = .TEXT;
-    res.body = "Hello, World!";
+    try res.print(.text, "Hello, World!", .{});
 }
 
-fn message(_: *http.Request, res: *http.Response) !void {
-    try res.json(.{ .message = "Hello, World!" }, .{});
+fn message(req: *http.Request, res: *http.Response) !void {
+    try writeJson(req.arena, res, .{ .message = "Hello, World!" });
 }
 
 fn query(req: *http.Request, res: *http.Response) !void {
-    const q = try req.query();
-    try res.json(.{ .name = q.get("name") orelse "", .age = intParam(q, "age") }, .{});
+    const q = req.query;
+    try writeJson(req.arena, res, .{
+        .name = q.get("name") orelse "",
+        .age = intParam(q, "age"),
+    });
 }
 
 fn route(req: *http.Request, res: *http.Response) !void {
-    const id = std.fmt.parseInt(i64, req.param("id") orelse "0", 10) catch 0;
-    try res.json(.{ .id = id }, .{});
+    const id = std.fmt.parseInt(i64, req.params.get("id") orelse "0", 10) catch 0;
+    try writeJson(req.arena, res, .{ .id = id });
 }
 
 fn postJson(req: *http.Request, res: *http.Response) !void {
-    const body = req.body() orelse {
-        res.status = 400;
-        return;
-    };
+    const body = try req.body() orelse "";
     const parsed = std.json.parseFromSliceLeaky(PostIn, req.arena, body, .{ .ignore_unknown_fields = true }) catch {
-        res.status = 400;
+        res.status = .bad_request;
         return;
     };
     var sum: i64 = 0;
-    for (parsed.values) |v| sum += v;
-    try res.json(.{ .name = parsed.name, .count = parsed.values.len, .sum = sum }, .{});
+    for (parsed.values) |value| sum += value;
+    try writeJson(req.arena, res, .{
+        .name = parsed.name,
+        .count = parsed.values.len,
+        .sum = sum,
+    });
 }
 
 fn headers(req: *http.Request, res: *http.Response) !void {
-    const id = req.header("x-bench-id") orelse "";
-    res.header("X-Echo-Id", id);
-    try res.json(.{ .id = id, .name = req.header("x-bench-name") orelse "" }, .{});
+    const id = req.headers.get("X-Bench-Id") orelse "";
+    try res.header("X-Echo-Id", id);
+    try writeJson(req.arena, res, .{
+        .id = id,
+        .name = req.headers.get("X-Bench-Name") orelse "",
+    });
 }
-
-fn large(req: *http.Request, res: *http.Response) !void {
-    const q = try req.query();
-    var n = intParam(q, "n");
-    const seed = intParam(q, "seed");
-    if (n < 0 or n > 1_000_000) n = 0;
-    const items = try req.arena.alloc(Item, @intCast(n));
-    for (items, 0..) |*it, i| {
-        const k: i64 = @intCast(i);
-        it.* = .{ .id = k, .name = try std.fmt.allocPrint(req.arena, "item-{d}", .{k}), .value = seed + 2 * k, .tags = .{ "a", "b", "c" } };
-    }
-    try res.json(items, .{});
-}
-
 
 pub fn main(init: std.process.Init) !void {
     const zio = @import("zio");
     var rt = try zio.Runtime.init(init.gpa, .{ .executors = .auto });
     defer rt.deinit();
-    const port: u16 = if (init.environ_map.get("PORT")) |p| std.fmt.parseInt(u16, p, 10) catch 8080 else 8080;
 
+    const raw_port = init.environ_map.get("PORT") orelse "8080";
+    const port = std.fmt.parseInt(u16, raw_port, 10) catch 8080;
     var server = http.Server(void).init(init.gpa, rt.io(), .{
-        .listeners = &.{
-            .{ .address = .{ .ip = try std.Io.net.IpAddress.parse("0.0.0.0", port) } },
-        },
+        .listeners = &.{.{
+            .address = .{ .ip = try std.Io.net.IpAddress.parse("0.0.0.0", port) },
+        }},
     }, {});
     defer server.deinit();
 
@@ -81,7 +79,6 @@ pub fn main(init: std.process.Init) !void {
     server.router.get("/route/:id", route);
     server.router.post("/json", postJson);
     server.router.get("/headers", headers);
-    server.router.get("/large-json", large);
 
     try server.run();
 }

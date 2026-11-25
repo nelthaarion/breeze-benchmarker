@@ -58,7 +58,7 @@ var orms = []impl{
 
 // epFactor: how much slower than the fastest endpoint each endpoint is (invented).
 var epFactor = map[string]float64{
-	"plaintext": 1.0, "json": 0.82, "query": 0.55, "route": 0.74, "json_post": 0.38, "headers": 0.6, "large_json": 0.07,
+	"plaintext": 1.0, "json": 0.82, "query": 0.55, "route": 0.74, "json_post": 0.38, "headers": 0.6,
 	"orm_single": 1.0, "orm_multiple": 0.46, "orm_complex": 0.12, "orm_insert": 0.62, "orm_bulk_insert": 0.18, "orm_update": 0.58, "orm_delete": 0.7, "orm_relations": 0.35,
 }
 
@@ -165,7 +165,7 @@ func main() {
 				cp := capOf(im, ep.ID)
 				capLv := &model.LevelResult{Kind: "capacity", TargetRPS: 1_000_000, Rounds: []model.RoundResult{}, Aggregate: map[string]model.Aggregated{
 					model.MThroughput: agg(model.MThroughput, "mock", three(r, cp, 0.03)...)}}
-				capLv.LoadgenBound = im.loadgenBound && ep.ID != "large_json"
+				capLv.LoadgenBound = im.loadgenBound
 				er.Levels = append(er.Levels, capLv)
 				for _, frac := range []float64{0.5, 0.9} {
 					target := ref[ep.ID] * frac

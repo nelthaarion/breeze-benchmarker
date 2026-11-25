@@ -5,6 +5,10 @@
 -- (each delete also fires foreign-key checks) took minutes, so when the table has grown a lot the three
 -- data tables are TRUNCATEd (instant, leaves no dead tuples) and reloaded from a private copy of the seed.
 -- The copy lives in schema bench_seed, which the unprivileged bench_app role cannot see.
+-- Databases created before comments_user_idx existed (see 01-schema.sql) get it here. It makes the foreign-key check
+-- behind DELETE FROM users an index lookup instead of a sequential scan of every comment per deleted user.
+CREATE INDEX IF NOT EXISTS comments_user_idx ON comments(user_id);
+
 SET synchronous_commit = off;       -- this session only: a reset needs no durability
 SET maintenance_work_mem = '256MB';
 
@@ -35,8 +39,17 @@ SELECT (:scratch_rows > 0) AS refill \gset
   TRUNCATE scratch;
   INSERT INTO scratch (id, payload) SELECT g, 'x' FROM generate_series(1, :scratch_rows) g;
 \endif
+-- VACUUM (not just ANALYZE) also after a reload: it sets the hint bits and the visibility map, otherwise the first readers
+-- of the measured window pay for that (and dirty every page) while the ORM is being timed.
 \if :heavy
-  ANALYZE users, posts, comments, scratch;           -- freshly loaded tables have nothing to vacuum
+  VACUUM (ANALYZE) users, posts, comments, scratch;
 \else
   VACUUM (ANALYZE) users, posts, scratch;
+\endif
+-- Flush the dirty pages and WAL this reset produced, so the checkpointer is idle when the next load starts (needs
+-- superuser or pg_checkpoint; skipped silently otherwise).
+SELECT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = current_user AND (r.rolsuper OR EXISTS (
+  SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid AND g.rolname = 'pg_checkpoint'))) AS can_checkpoint \gset
+\if :can_checkpoint
+  CHECKPOINT;
 \endif

@@ -1,6 +1,7 @@
 module main
 
 import json
+import net.urllib
 import os
 
 struct PostIn {
@@ -8,12 +9,6 @@ struct PostIn {
 	values []i64
 }
 
-struct Item {
-	id    i64
-	name  string
-	value i64
-	tags  []string
-}
 
 pub fn port() int {
 	p := os.getenv('PORT')
@@ -23,8 +18,8 @@ pub fn port() int {
 pub fn query_param(q string, key string) string {
 	for pair in q.split('&') {
 		kv := pair.split_nth('=', 2)
-		if kv.len == 2 && kv[0] == key {
-			return kv[1]
+		if kv.len == 2 && (urllib.query_unescape(kv[0]) or { '' }) == key {
+			return urllib.query_unescape(kv[1]) or { '' }
 		}
 	}
 	return ''
@@ -55,15 +50,3 @@ pub fn headers_json(id string, name string) string {
 	return '{"id":${json.encode(id)},"name":${json.encode(name)}}'
 }
 
-pub fn large_json(q string) string {
-	mut n := query_param(q, 'n').int()
-	seed := query_param(q, 'seed').i64()
-	if n < 0 || n > 1000000 {
-		n = 0
-	}
-	mut sb := []string{cap: n}
-	for i in 0 .. n {
-		sb << '{"id":${i},"name":"item-${i}","value":${seed + 2 * i},"tags":["a","b","c"]}'
-	}
-	return '[' + sb.join(',') + ']'
-}

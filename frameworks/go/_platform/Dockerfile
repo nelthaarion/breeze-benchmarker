@@ -8,6 +8,7 @@ COPY platform/benchstats.go ./zz_benchstats.go
 RUN test -f go.mod || go mod init bench
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go mod tidy
+RUN mkdir -p /out
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app . \
  && mkdir -p /out/etc \

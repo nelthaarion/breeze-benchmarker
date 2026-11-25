@@ -31,20 +31,6 @@ struct Headers {
     name: String,
 }
 
-#[derive(Deserialize)]
-struct L {
-    n: Option<i64>,
-    seed: Option<i64>,
-}
-
-#[derive(Serialize)]
-struct Item {
-    id: i64,
-    name: String,
-    value: i64,
-    tags: [&'static str; 3],
-}
-
 async fn plaintext() -> HttpResponse {
     HttpResponse::Ok().content_type("text/plain; charset=utf-8").body("Hello, World!")
 }
@@ -73,14 +59,6 @@ async fn headers(req: HttpRequest) -> HttpResponse {
     HttpResponse::Ok().insert_header(("X-Echo-Id", id.clone())).json(Headers { id, name: get("x-bench-name") })
 }
 
-async fn large(q: web::Query<L>) -> web::Json<Vec<Item>> {
-    let mut n = q.n.unwrap_or(0);
-    let seed = q.seed.unwrap_or(0);
-    if !(0..=1_000_000).contains(&n) {
-        n = 0;
-    }
-    web::Json((0..n).map(|i| Item { id: i, name: format!("item-{}", i), value: seed + 2 * i, tags: ["a", "b", "c"] }).collect())
-}
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
@@ -93,7 +71,6 @@ async fn main() -> std::io::Result<()> {
             .route("/route/{id}", web::get().to(route))
             .route("/json", web::post().to(post_json))
             .route("/headers", web::get().to(headers))
-            .route("/large-json", web::get().to(large))
     })
     .bind(("0.0.0.0", port))?
     .run()

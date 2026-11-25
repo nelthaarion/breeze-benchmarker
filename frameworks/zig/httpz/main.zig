@@ -1,7 +1,6 @@
 const std = @import("std");
 const httpz = @import("httpz");
 
-const Item = struct { id: i64, name: []const u8, value: i64, tags: [3][]const u8 };
 const PostIn = struct { name: []const u8, values: []const i64 };
 
 fn intParam(q: anytype, key: []const u8) i64 {
@@ -48,18 +47,6 @@ fn headers(req: *httpz.Request, res: *httpz.Response) !void {
     try res.json(.{ .id = id, .name = req.header("x-bench-name") orelse "" }, .{});
 }
 
-fn large(req: *httpz.Request, res: *httpz.Response) !void {
-    const q = try req.query();
-    var n = intParam(q, "n");
-    const seed = intParam(q, "seed");
-    if (n < 0 or n > 1_000_000) n = 0;
-    const items = try req.arena.alloc(Item, @intCast(n));
-    for (items, 0..) |*it, i| {
-        const k: i64 = @intCast(i);
-        it.* = .{ .id = k, .name = try std.fmt.allocPrint(req.arena, "item-{d}", .{k}), .value = seed + 2 * k, .tags = .{ "a", "b", "c" } };
-    }
-    try res.json(items, .{});
-}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.smp_allocator;
@@ -79,7 +66,6 @@ pub fn main(init: std.process.Init) !void {
     router.get("/route/:id", route, .{});
     router.post("/json", postJson, .{});
     router.get("/headers", headers, .{});
-    router.get("/large-json", large, .{});
 
     try server.listen();
 }

@@ -8,15 +8,6 @@ import (
 	"strconv"
 )
 
-type item struct {
-	ID    int      `json:"id"`
-	Name  string   `json:"name"`
-	Value int      `json:"value"`
-	Tags  []string `json:"tags"`
-}
-
-var tags = []string{"a", "b", "c"}
-
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
@@ -67,18 +58,6 @@ func main() {
 		writeJSON(w, map[string]string{"id": id, "name": r.Header.Get("X-Bench-Name")})
 	})
 
-	mux.HandleFunc("GET /large-json", func(w http.ResponseWriter, r *http.Request) {
-		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-		seed, _ := strconv.Atoi(r.URL.Query().Get("seed"))
-		if n < 0 || n > 1_000_000 {
-			n = 0
-		}
-		items := make([]item, n)
-		for i := range items {
-			items[i] = item{ID: i, Name: "item-" + strconv.Itoa(i), Value: seed + 2*i, Tags: tags}
-		}
-		writeJSON(w, items)
-	})
 
 	port := os.Getenv("PORT")
 	if port == "" {

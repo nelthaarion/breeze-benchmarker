@@ -8,15 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type item struct {
-	ID    int      `json:"id"`
-	Name  string   `json:"name"`
-	Value int      `json:"value"`
-	Tags  []string `json:"tags"`
-}
-
-var tags = []string{"a", "b", "c"}
-
 func main() {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -61,18 +52,6 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"id": id, "name": c.GetHeader("X-Bench-Name")})
 	})
 
-	r.GET("/large-json", func(c *gin.Context) {
-		n, _ := strconv.Atoi(c.Query("n"))
-		seed, _ := strconv.Atoi(c.Query("seed"))
-		if n < 0 || n > 1_000_000 {
-			n = 0
-		}
-		items := make([]item, n)
-		for i := range items {
-			items[i] = item{ID: i, Name: "item-" + strconv.Itoa(i), Value: seed + 2*i, Tags: tags}
-		}
-		c.JSON(http.StatusOK, items)
-	})
 
 	port := os.Getenv("PORT")
 	if port == "" {

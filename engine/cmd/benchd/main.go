@@ -47,6 +47,7 @@ usage:
   benchd run [flags]       run a benchmark once and exit
   benchd serve             start the HTTP API (BENCH_API_TOKEN is required, at least 16 characters)
   benchd export            rewrite results.json from the stored results
+  benchd plan              inspect saved endpoint coverage before a partial/single run
   benchd validate -kind framework|orm -language go -dir name
   benchd validate -all     check one / every implementation against the static anti-cheat rules
   benchd energycheck       self-test of the energy attribution: -seconds 8 -max-threads N (native Linux with RAPL,
@@ -115,8 +116,6 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
 	if rapl == nil {
 		log.Info("power/energy metrics disabled", "reason", reason)
 	}
-	_ = st.MarkInterrupted()
-	d.CleanupStale(ctx)
 
 	rn := &runner.Runner{P: cfg, D: d, Reg: reg, St: st, RAPL: rapl, RAPLReason: reason, Log: log,
 		DB: sqlaudit.New(cfg.DBURL, cfg.AppRole)}
@@ -172,6 +171,8 @@ func main() {
 		code = runOnce(ctx, log, args)
 	case "export":
 		code = exportResults(ctx, log)
+	case "plan":
+		code = planResults(ctx, log, args)
 	case "validate":
 		code = validate(ctx, log, args)
 	case "energycheck":
@@ -236,6 +237,14 @@ func serve(ctx context.Context, log *slog.Logger) int {
 		return 1
 	}
 	defer unlock()
+	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 60*time.Second)
+	err = e.rn.D.CleanupStale(cleanupCtx)
+	cancelCleanup()
+	if err != nil {
+		log.Error("cannot clean up stale benchmark containers", "err", err)
+		return 1
+	}
+	_ = e.st.MarkInterrupted()
 
 	srv := &http.Server{Addr: e.cfg.Listen,
 		Handler:           (&api.Server{Reg: e.reg, Mgr: e.mgr, St: e.st, Log: log, Token: e.cfg.APIToken}).Handler(),
@@ -501,6 +510,14 @@ func runOnce(ctx context.Context, log *slog.Logger, args []string) int {
 		return 1
 	}
 	defer unlock()
+	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 60*time.Second)
+	err = e.rn.D.CleanupStale(cleanupCtx)
+	cancelCleanup()
+	if err != nil {
+		log.Error("cannot clean up stale benchmark containers", "err", err)
+		return 1
+	}
+	_ = e.st.MarkInterrupted()
 
 	run, err := e.mgr.Start(cfg)
 	if err != nil {
@@ -579,6 +596,94 @@ func exportResults(ctx context.Context, log *slog.Logger) int {
 		return 0
 	}
 	fmt.Println(path)
+	return 0
+}
+
+func planResults(ctx context.Context, log *slog.Logger, args []string) int {
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	kind := fs.String("kind", "", "framework or orm; empty means both")
+	id := fs.String("id", "", "implementation id, e.g. go-breeze")
+	conns := fs.String("connections", "64", "comma-separated connection counts to inspect")
+	levels := fs.String("load-levels", "0.5,0.9", "fixed-rate levels that must be present")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *kind != "" && *kind != config.KindFramework && *kind != config.KindORM {
+		fmt.Fprintln(os.Stderr, "-kind must be framework or orm")
+		return 2
+	}
+	connections, err := splitInts(*conns)
+	if err != nil || len(connections) == 0 {
+		fmt.Fprintf(os.Stderr, "invalid -connections: %v\n", err)
+		return 2
+	}
+	loadLevels, err := splitFloats(*levels)
+	if err != nil || len(loadLevels) == 0 {
+		fmt.Fprintf(os.Stderr, "invalid -load-levels: %v\n", err)
+		return 2
+	}
+	e, err := newEngine(ctx, log, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	snapshot, snapErr := e.st.LoadSnapshot()
+	if snapErr != nil {
+		fmt.Fprintf(os.Stderr, "snapshot: unreadable (%v); all measurements will be treated as missing\n", snapErr)
+	} else if snapshot == nil {
+		fmt.Println("snapshot: not found; all measurements are missing")
+		if e.cfg.PublishDir != "" {
+			path := filepath.Join(e.cfg.PublishDir, "results.json")
+			if _, statErr := os.Stat(path); statErr == nil {
+				fmt.Printf("dashboard JSON: %s exists but its canonical snapshot is missing; safe append is impossible because the projection omits full measurements and fingerprints\n", path)
+				fmt.Println("refusing to run a partial/single-target update that could overwrite those results; restore /data/snapshot.json or move the JSON aside before a full benchmark")
+				return 1
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "cannot inspect dashboard JSON %s: %v\n", path, statErr)
+				return 1
+			}
+		}
+	} else {
+		fmt.Printf("snapshot: %s (%d implementations)\n", snapshot.ID, len(snapshot.Integrations))
+	}
+	fmt.Printf("coverage matrix: connections=%v, fixed-load-levels=%v\n", connections, loadLevels)
+	for _, item := range coverage {
+		fmt.Printf("%-9s %-24s %-7s %d/%d complete", item.Kind, item.ID, item.State, item.Present, item.Total)
+		if item.Invalid > 0 {
+			fmt.Printf(" (%d deterministic invalid)", item.Invalid)
+		}
+		fmt.Println()
+		if len(item.Missing) > 0 {
+			limit := min(len(item.Missing), 12)
+			fmt.Printf("  missing: %s", strings.Join(item.Missing[:limit], ", "))
+			if len(item.Missing) > limit {
+				fmt.Printf(" ... (+%d)", len(item.Missing)-limit)
+			}
+			fmt.Println()
+		}
+	}
+	// results.json is only a rendered view; report whether it tracks the authoritative snapshot.
+	if e.cfg.PublishDir != "" && snapshot != nil {
+		path := filepath.Join(e.cfg.PublishDir, "results.json")
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			fmt.Printf("dashboard JSON: not available (%s)\n", path)
+		} else {
+			var view struct {
+				RunID string `json:"run_id"`
+			}
+			if json.Unmarshal(data, &view) == nil && view.RunID == snapshot.ID {
+				fmt.Printf("dashboard JSON: current (%s)\n", path)
+			} else {
+				fmt.Printf("dashboard JSON: stale or invalid (run_id does not match snapshot; run benchd export to rebuild)\n")
+			}
+		}
+	}
 	return 0
 }
 

@@ -25,5 +25,8 @@ fi
 cleanup() { docker compose --profile bench stop postgres >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
+echo "Inspecting saved benchmark coverage (snapshot is authoritative; results.json is a dashboard projection)."
+docker compose --profile bench run --no-deps --build --rm runner plan
+
 echo "Starting PARTIAL benchmark (Zrk load generator; 4 runner threads on an 8-CPU Docker VM)."
 docker compose --profile bench run --build --rm runner run -mode partial -threads 4 "$@"

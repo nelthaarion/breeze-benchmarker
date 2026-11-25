@@ -2,8 +2,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.activej.config.Config;
 import io.activej.http.AsyncServlet;
-import io.activej.http.ContentTypes;
-import io.activej.http.HttpHeaderValue;
 import io.activej.http.HttpHeaders;
 import io.activej.http.HttpResponse;
 import io.activej.http.RoutingServlet;
@@ -11,12 +9,14 @@ import io.activej.inject.annotation.Provides;
 import io.activej.inject.module.AbstractModule;
 import io.activej.inject.module.Module;
 import io.activej.launchers.http.MultithreadedHttpServerLauncher;
+import io.activej.reactor.Reactor;
 import io.activej.worker.annotation.Worker;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
 
 import static io.activej.config.Config.ofSystemProperties;
 import static io.activej.config.converter.ConfigConverters.ofInetSocketAddress;
@@ -36,19 +36,27 @@ public final class Main extends MultithreadedHttpServerLauncher {
         try { return Long.parseLong(s); } catch (Exception e) { return 0; }
     }
 
-    static byte[] message() throws Exception {
-        return MAPPER.writeValueAsBytes(Map.of("message", "Hello, World!"));
+    static byte[] encode(Object value) {
+        try {
+            return MAPPER.writeValueAsBytes(value);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not encode benchmark JSON", e);
+        }
     }
 
-    static byte[] query(String name, String age) throws Exception {
+    static byte[] message() {
+        return encode(Map.of("message", "Hello, World!"));
+    }
+
+    static byte[] query(String name, String age) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("name", name == null ? "" : name);
         m.put("age", num(age));
-        return MAPPER.writeValueAsBytes(m);
+        return encode(m);
     }
 
-    static byte[] route(String id) throws Exception {
-        return MAPPER.writeValueAsBytes(Map.of("id", num(id)));
+    static byte[] route(String id) {
+        return encode(Map.of("id", num(id)));
     }
 
     static byte[] post(byte[] body) throws Exception {
@@ -60,60 +68,50 @@ public final class Main extends MultithreadedHttpServerLauncher {
         m.put("name", n.get("name").asText());
         m.put("count", count);
         m.put("sum", sum);
-        return MAPPER.writeValueAsBytes(m);
+        return encode(m);
     }
 
-    static byte[] headers(String id, String name) throws Exception {
+    static byte[] headers(String id, String name) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", id == null ? "" : id);
         m.put("name", name == null ? "" : name);
-        return MAPPER.writeValueAsBytes(m);
+        return encode(m);
     }
 
-    static byte[] large(String nStr, String seedStr) throws Exception {
-        long n = num(nStr);
-        long seed = num(seedStr);
-        if (n < 0 || n > 1_000_000) n = 0;
-        List<Map<String, Object>> items = new ArrayList<>((int) n);
-        List<String> tags = List.of("a", "b", "c");
-        for (int i = 0; i < n; i++) {
-            Map<String, Object> m = new LinkedHashMap<>(8);
-            m.put("id", i);
-            m.put("name", "item-" + i);
-            m.put("value", seed + 2L * i);
-            m.put("tags", tags);
-            items.add(m);
-        }
-        return MAPPER.writeValueAsBytes(items);
-    }
 
-    static HttpResponse json(byte[] body) {
-        return HttpResponse.ok200().withHeader(HttpHeaders.CONTENT_TYPE, HttpHeaderValue.ofContentType(ContentTypes.JSON_UTF_8)).withBody(body);
+    static HttpResponse jsonResponse(byte[] body) {
+        return HttpResponse.ok200()
+            .withJson(new String(body, StandardCharsets.UTF_8))
+            .build();
     }
 
     @Provides
     @Worker
-    AsyncServlet mainServlet() {
-        return RoutingServlet.builder()
+    AsyncServlet mainServlet(Reactor reactor) {
+        return RoutingServlet.builder(reactor)
             .with(GET, "/plaintext", request -> HttpResponse.ok200()
-                .withHeader(HttpHeaders.CONTENT_TYPE, HttpHeaderValue.ofContentType(ContentTypes.PLAIN_TEXT_UTF_8))
-                .withBody("Hello, World!".getBytes()))
-            .with(GET, "/json", request -> json(message()))
-            .with(GET, "/query", request -> json(query(request.getQueryParameter("name"), request.getQueryParameter("age"))))
-            .with(GET, "/route/:id", request -> json(route(request.getPathParameter("id"))))
+                .withPlainText("Hello, World!")
+                .toPromise())
+            .with(GET, "/json", request -> jsonResponse(message()).toPromise())
+            .with(GET, "/query", request -> jsonResponse(query(
+                request.getQueryParameter("name"), request.getQueryParameter("age"))).toPromise())
+            .with(GET, "/route/:id", request -> jsonResponse(
+                route(request.getPathParameter("id"))).toPromise())
             .with(POST, "/json", request -> request.loadBody().map(body -> {
                 try {
-                    return json(post(body.getArray()));
+                    return jsonResponse(post(body.getArray()));
                 } catch (Exception e) {
-                    return HttpResponse.ofCode(400);
+                    return HttpResponse.ofCode(400).build();
                 }
             }))
             .with(GET, "/headers", request -> {
                 String id = request.getHeader(HttpHeaders.of("X-Bench-Id"));
                 String name = request.getHeader(HttpHeaders.of("X-Bench-Name"));
-                return json(headers(id, name)).withHeader(HttpHeaders.of("X-Echo-Id"), id == null ? "" : id);
+                return HttpResponse.ok200()
+                    .withJson(new String(headers(id, name), StandardCharsets.UTF_8))
+                    .withHeader(HttpHeaders.of("X-Echo-Id"), id == null ? "" : id)
+                    .toPromise();
             })
-            .with(GET, "/large-json", request -> json(large(request.getQueryParameter("n"), request.getQueryParameter("seed"))))
             .build();
     }
 

@@ -15,7 +15,6 @@ type ScriptParams struct {
 	Seed          int64
 	Nonce         string // unique per invocation; keeps inserted e-mails unique
 	PayloadValues int
-	LargeItems    int
 	DeletePer     int // scratch ids available per Zrk worker thread (DELETE)
 }
 
@@ -60,7 +59,6 @@ var luaRequest = map[string]string{
   h["X-Bench-Id"] = tostring(rand(1, 2147483647))
   h["X-Bench-Name"] = rnd_str(rand(4, 12))
   return wrk.format("GET", "/headers", h)`,
-	"large_json":   `return wrk.format("GET", fmt("/large-json?n=%d&seed=%d", @LARGE@, rand(1, 1000000000)))`,
 	"orm_single":   `return wrk.format("GET", fmt("/orm/single?id=%d", rand(1, 10000)))`,
 	"orm_multiple": `return wrk.format("GET", fmt("/orm/multiple?limit=20&offset=%d", rand(1, 9979)))`,
 	"orm_complex":  `return wrk.format("GET", fmt("/orm/complex?country=%s&min_views=%d", countries[rand(1, 5)], rand(800, 950)))`,
@@ -87,7 +85,6 @@ func BuildScript(p ScriptParams) string {
 		"@SEED@", strconv.FormatInt(p.Seed, 10),
 		"@NONCE@", p.Nonce,
 		"@N@", strconv.Itoa(p.PayloadValues),
-		"@LARGE@", strconv.Itoa(p.LargeItems),
 		"@PER@", strconv.Itoa(max(p.DeletePer, 1)),
 	)
 	var b strings.Builder

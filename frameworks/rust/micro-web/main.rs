@@ -1,11 +1,11 @@
 mod payload;
 
-use http::{HeaderMap, Response, StatusCode, Uri};
+use http::{HeaderMap, Response, StatusCode};
 use micro_web::date::DateServiceDecorator;
 use micro_web::extract::Json;
 use micro_web::responder::Responder;
 use micro_web::router::{get, post, Router};
-use micro_web::{responder, PathParams, Server};
+use micro_web::{responder, PathParams, RequestContext, Server};
 
 fn reply(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<String> {
     Response::builder()
@@ -27,8 +27,8 @@ async fn message() -> Response<String> {
     json(payload::message())
 }
 
-async fn query(uri: &Uri) -> Response<String> {
-    json(payload::query(uri.query().unwrap_or("")))
+async fn query(ctx: &RequestContext<'_, '_>) -> Response<String> {
+    json(payload::query(ctx.uri().query().unwrap_or("")))
 }
 
 async fn route<'s, 'r>(params: &PathParams<'s, 'r>) -> Response<String> {
@@ -52,9 +52,6 @@ async fn headers(h: &HeaderMap) -> Response<String> {
     r
 }
 
-async fn large(uri: &Uri) -> Response<String> {
-    json(payload::large(uri.query().unwrap_or("")))
-}
 
 async fn default_handler() -> impl Responder {
     responder::NotFound
@@ -69,7 +66,6 @@ async fn main() {
         .route("/route/{id}", get(route))
         .route("/json", post(post_json))
         .route("/headers", get(headers))
-        .route("/large-json", get(large))
         .with_global_decorator(DateServiceDecorator)
         .build();
 

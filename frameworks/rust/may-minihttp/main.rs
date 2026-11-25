@@ -64,8 +64,7 @@ impl HttpService for Svc {
                 rsp.header(interned(format!("X-Echo-Id: {}", id)));
                 json(rsp, payload::headers(&id, &name));
             }
-            ("GET", "/large-json") => json(rsp, payload::large(q)),
-            (_, "/plaintext" | "/json" | "/query" | "/headers" | "/large-json") => {
+            (_, "/plaintext" | "/json" | "/query" | "/headers") => {
                 rsp.status_code(405, "Method Not Allowed");
             }
             _ => {

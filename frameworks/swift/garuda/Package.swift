@@ -5,7 +5,7 @@ let package = Package(
     name: "bench",
     platforms: [.macOS(.v15)],
     dependencies: [
-        .package(url: "https://github.com/grepjava/garuda.git", from: "2.1.1"),
+        .package(url: "https://github.com/grepjava/garuda.git", exact: "2.2.0"),
     ],
     targets: [
         .executableTarget(

@@ -25,7 +25,7 @@ fn main() {
         h.add(Headers::CONTENT_TYPE, b"application/json");
         res.ok(&h, payload::route(ctx.params.get("id").unwrap_or("0")))
     });
-    app.route(Post, "/json", |ctx, res| {
+    app.route(Post, "/json", |mut ctx, res| {
         let mut h = Headers::new();
         h.add(Headers::CONTENT_TYPE, b"application/json");
         let body = ctx.body().vec()?;
@@ -41,11 +41,6 @@ fn main() {
         h.add(Headers::CONTENT_TYPE, b"application/json");
         h.add("X-Echo-Id", id.as_slice());
         res.ok(&h, payload::headers(&String::from_utf8_lossy(&id), &String::from_utf8_lossy(&name)))
-    });
-    app.route(Get, "/large-json", |ctx, res| {
-        let mut h = Headers::new();
-        h.add(Headers::CONTENT_TYPE, b"application/json");
-        res.ok(&h, payload::large(ctx.uri.query().unwrap_or("")))
     });
 
     app.build().serve_epoll().unwrap();

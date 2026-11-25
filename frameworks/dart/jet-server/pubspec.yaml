@@ -5,4 +5,5 @@ environment:
   sdk: "^3.14.0"
 
 dependencies:
-  jet_server: ^0.3.0
+  jet_server:
+    path: /opt/bench-deps/jet_server

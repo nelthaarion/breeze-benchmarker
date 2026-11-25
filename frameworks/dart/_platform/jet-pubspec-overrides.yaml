@@ -1,0 +1,5 @@
+dependency_overrides:
+  crypto:
+    path: /opt/bench-deps/crypto
+  ffi:
+    path: /opt/bench-deps/ffi

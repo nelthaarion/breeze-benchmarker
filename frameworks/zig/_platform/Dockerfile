@@ -12,6 +12,7 @@ RUN set -eu; arch="$(uname -m)"; \
 WORKDIR /src
 COPY app/ ./
 # Flat layout: build.zig refers to main.zig at the project root. Static musl binary, platform-owned optimisation mode.
+RUN mkdir -p /out
 RUN --mount=type=cache,target=/root/.cache/zig \
     zig build -Doptimize=ReleaseFast -Dtarget="$(uname -m)-linux-musl" --prefix /out \
  && mv /out/bin/bench /out/app \

@@ -53,12 +53,6 @@ static void handle_headers(apex_req_t *req, apex_res_t *res) {
     send_json(res, out, (size_t)n);
 }
 
-static void handle_large(apex_req_t *req, apex_res_t *res) {
-    size_t len;
-    char *body = pl_large_json(req->query, req->query_len, &len);
-    send_json(res, body, len);
-    free(body);
-}
 
 int main(void) {
     apex_app_t *app = apex_create();
@@ -69,7 +63,6 @@ int main(void) {
     apex_get(app, "/route/:id", handle_route);
     apex_post(app, "/json", handle_post_json);
     apex_get(app, "/headers", handle_headers);
-    apex_get(app, "/large-json", handle_large);
     int status = apex_run(app, pl_port());
     apex_destroy(app);
     return status;

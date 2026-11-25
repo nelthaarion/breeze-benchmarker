@@ -8,34 +8,25 @@ fn main() {
 		c.text(200, 'Hello, World!')
 	})
 	app.get('/json', fn (mut c viltrum.Ctx) {
-		c.set_header('Content-Type', 'application/json')
-		c.text(200, message_json())
+		c.bytes(200, 'application/json', message_json().bytes())
 	})
 	app.get('/query', fn (mut c viltrum.Ctx) {
-		c.set_header('Content-Type', 'application/json')
-		c.text(200, query_json(c.raw_query()))
+		c.bytes(200, 'application/json', query_json(c.query()).bytes())
 	})
 	app.get('/route/:id', fn (mut c viltrum.Ctx) {
-		c.set_header('Content-Type', 'application/json')
-		c.text(200, route_json(c.param('id') or { '0' }))
+		c.bytes(200, 'application/json', route_json(c.param('id') or { '0' }).bytes())
 	})
 	app.post('/json', fn (mut c viltrum.Ctx) {
-		if r := post_json(c.body()) {
-			c.set_header('Content-Type', 'application/json')
-			c.text(200, r)
+		if r := post_json(c.body_text()) {
+			c.bytes(200, 'application/json', r.bytes())
 		} else {
 			c.no_content(400)
 		}
 	})
 	app.get('/headers', fn (mut c viltrum.Ctx) {
 		id := c.header('X-Bench-Id') or { '' }
-		c.set_header('Content-Type', 'application/json')
 		c.set_header('X-Echo-Id', id)
-		c.text(200, headers_json(id, c.header('X-Bench-Name') or { '' }))
-	})
-	app.get('/large-json', fn (mut c viltrum.Ctx) {
-		c.set_header('Content-Type', 'application/json')
-		c.text(200, large_json(c.raw_query()))
+		c.bytes(200, 'application/json', headers_json(id, c.header('X-Bench-Name') or { '' }).bytes())
 	})
 	app.listen('0.0.0.0:${port()}') or { panic(err) }
 }

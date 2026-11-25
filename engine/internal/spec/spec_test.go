@@ -51,15 +51,6 @@ func referenceServer() *httptest.Server {
 		w.Header().Set("X-Echo-Id", id)
 		writeJSON(w, map[string]string{"id": id, "name": r.Header.Get("X-Bench-Name")})
 	})
-	mux.HandleFunc("GET /large-json", func(w http.ResponseWriter, r *http.Request) {
-		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-		seed, _ := strconv.Atoi(r.URL.Query().Get("seed"))
-		items := make([]map[string]any, n)
-		for i := range items {
-			items[i] = map[string]any{"id": i, "name": fmt.Sprintf("item-%d", i), "value": seed + 2*i, "tags": []string{"a", "b", "c"}}
-		}
-		writeJSON(w, items)
-	})
 	return httptest.NewServer(mux)
 }
 
@@ -84,7 +75,7 @@ func do(t *testing.T, base string, rq Request) Response {
 func TestFrameworkContractAgainstReferenceServer(t *testing.T) {
 	srv := referenceServer()
 	defer srv.Close()
-	g := NewGen(42, Params{PayloadValues: 50, LargeItems: 200}, "t")
+	g := NewGen(42, Params{PayloadValues: 50}, "t")
 	for _, ep := range BySuite(SuiteFramework, nil) {
 		for i := 0; i < 20; i++ {
 			c := ep.New(g)
@@ -119,7 +110,7 @@ func TestInputsAreRandomButReproducible(t *testing.T) {
 }
 
 func TestCheckersRejectCannedAnswers(t *testing.T) {
-	g := NewGen(7, Params{PayloadValues: 10, LargeItems: 10}, "t")
+	g := NewGen(7, Params{PayloadValues: 10}, "t")
 	h := http.Header{"Content-Type": []string{"application/json"}}
 	canned := map[string]string{
 		"query":     `{"name":"canned","age":1}`,
@@ -175,8 +166,8 @@ func TestORMCheckers(t *testing.T) {
 }
 
 func TestCatalogShape(t *testing.T) {
-	if len(Catalog()) != 16 || len(BySuite(SuiteFramework, nil)) != 8 || len(BySuite(SuiteORM, nil)) != 8 {
-		t.Fatalf("expected 8+8 endpoints, got %d", len(Catalog()))
+	if len(Catalog()) != 14 || len(BySuite(SuiteFramework, nil)) != 6 || len(BySuite(SuiteORM, nil)) != 8 {
+		t.Fatalf("expected 6+8 endpoints, got %d", len(Catalog()))
 	}
 	if got := BySuite(SuiteORM, []string{"orm_single"}); len(got) != 1 {
 		t.Fatalf("filter failed: %v", got)

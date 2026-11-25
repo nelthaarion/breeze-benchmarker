@@ -1,5 +1,5 @@
 schema_version: 1
 name: "MoroJS"
-version: "1.8"
+version: "1.9"
 website: https://morojs.com
-description: "MoroJS createApp with its chained app.get(path).handler(fn) routes; one worker per CPU from the platform."
+description: "MoroJS on its Node HTTP backend (not the native engine), createApp with its chained app.get(path).handler(fn) routes; one worker per CPU from the platform."

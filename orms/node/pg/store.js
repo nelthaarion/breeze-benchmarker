@@ -3,7 +3,12 @@ const { Pool } = require('pg');
 const { sql } = require('./harness');
 
 async function create({ url, poolSize }) {
-  const pool = new Pool({ connectionString: url, max: poolSize, min: poolSize });
+  const pool = new Pool({
+    connectionString: url,
+    max: poolSize,
+    min: poolSize,
+    idleTimeoutMillis: 0, // default 10 s: connections idle during a database reset were dropped and re-opened inside the measured window
+  });
   const q = (text, params) => pool.query(text, params);
   const user = (r) => ({ id: r.id, name: r.name, email: r.email, country: r.country, age: r.age });
 

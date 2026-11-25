@@ -2,20 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/url"
 	"os"
 	"strconv"
 
 	"git.urbach.dev/go/web"
 )
-
-type item struct {
-	ID    int      `json:"id"`
-	Name  string   `json:"name"`
-	Value int      `json:"value"`
-	Tags  []string `json:"tags"`
-}
-
-var tags = []string{"a", "b", "c"}
 
 func writeJSON(ctx web.Context, v any) error {
 	ctx.Response().SetHeader("Content-Type", "application/json")
@@ -37,8 +30,11 @@ func main() {
 		return writeJSON(ctx, map[string]string{"message": "Hello, World!"})
 	})
 	server.Get("/query", func(ctx web.Context) error {
-		age, _ := strconv.Atoi(ctx.Request().Query("age"))
-		return writeJSON(ctx, map[string]any{"name": ctx.Request().Query("name"), "age": age})
+		query := ctx.Request().Query()
+		rawAge, _ := url.QueryUnescape(query.Param("age"))
+		age, _ := strconv.Atoi(rawAge)
+		name, _ := url.QueryUnescape(query.Param("name"))
+		return writeJSON(ctx, map[string]any{"name": name, "age": age})
 	})
 	server.Get("/route/:id", func(ctx web.Context) error {
 		id, _ := strconv.Atoi(ctx.Request().Param("id"))
@@ -49,7 +45,19 @@ func main() {
 			Name   string `json:"name"`
 			Values []int  `json:"values"`
 		}
-		if err := json.Unmarshal(ctx.Request().Body(), &in); err != nil {
+		// The pinned framework reader must not be asked to read beyond the body.
+		req := ctx.Request()
+		size, err := strconv.Atoi(req.Header("Content-Length"))
+		if err != nil || size <= 0 || size > 1<<20 {
+			ctx.Response().SetStatus(400)
+			return ctx.String("")
+		}
+		body := make([]byte, size)
+		if _, err := io.ReadFull(req, body); err != nil {
+			ctx.Response().SetStatus(400)
+			return ctx.String("")
+		}
+		if err := json.Unmarshal(body, &in); err != nil {
 			ctx.Response().SetStatus(400)
 			return ctx.String("")
 		}
@@ -63,18 +71,6 @@ func main() {
 		id := ctx.Request().Header("X-Bench-Id")
 		ctx.Response().SetHeader("X-Echo-Id", id)
 		return writeJSON(ctx, map[string]string{"id": id, "name": ctx.Request().Header("X-Bench-Name")})
-	})
-	server.Get("/large-json", func(ctx web.Context) error {
-		n, _ := strconv.Atoi(ctx.Request().Query("n"))
-		seed, _ := strconv.Atoi(ctx.Request().Query("seed"))
-		if n < 0 || n > 1_000_000 {
-			n = 0
-		}
-		items := make([]item, n)
-		for i := range items {
-			items[i] = item{ID: i, Name: "item-" + strconv.Itoa(i), Value: seed + 2*i, Tags: tags}
-		}
-		return writeJSON(ctx, items)
 	})
 
 	port := os.Getenv("PORT")

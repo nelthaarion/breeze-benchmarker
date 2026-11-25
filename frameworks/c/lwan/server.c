@@ -22,8 +22,10 @@ LWAN_HANDLER_ROUTE(message, "/json")
     if (request->url.len) return HTTP_NOT_FOUND;
     char out[2048];
     if (lwan_request_get_method(request) == REQUEST_METHOD_POST) {
-        struct lwan_value *b = &request->helper->body_data;
+        const struct lwan_value *b = lwan_request_get_request_body(request);
+        if (!b) return HTTP_BAD_REQUEST;
         char *body = (char *)malloc(b->len + 1);
+        if (!body) return HTTP_INTERNAL_ERROR;
         memcpy(body, b->value, b->len);
         body[b->len] = 0;
         int n = pl_post_json(body, b->len, out, sizeof out);
@@ -76,19 +78,6 @@ LWAN_HANDLER_ROUTE(headers, "/headers")
     return json_reply(response, out, (size_t)n);
 }
 
-LWAN_HANDLER_ROUTE(large, "/large-json")
-{
-    if (request->url.len || !is_get(request)) return HTTP_NOT_FOUND;
-    const char *n = lwan_request_get_query_param(request, "n");
-    const char *s = lwan_request_get_query_param(request, "seed");
-    char q[256];
-    int ql = snprintf(q, sizeof q, "n=%s&seed=%s", n ? n : "0", s ? s : "0");
-    size_t len;
-    char *body = pl_large_json(q, (size_t)ql, &len);
-    enum lwan_http_status st = json_reply(response, body, len);
-    free(body);
-    return st;
-}
 
 int main(void)
 {

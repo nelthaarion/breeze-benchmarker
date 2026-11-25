@@ -95,24 +95,4 @@ static inline int pl_post_json(const char *body, size_t len, char *out, size_t s
     (void)len;
     return (int)pos;
 }
-
-/* GET /large-json: malloc'ed body, caller frees; *outlen set */
-static inline char *pl_large_json(const char *q, size_t qlen, size_t *outlen) {
-    char nb[64], sb[64];
-    pl_query(q, qlen, "n", nb, sizeof nb);
-    pl_query(q, qlen, "seed", sb, sizeof sb);
-    long long n = pl_int(nb), seed = pl_int(sb);
-    if (n < 0 || n > 1000000) n = 0;
-    char *buf = (char *)malloc((size_t)n * 96 + 8);
-    size_t p = 0;
-    buf[p++] = '[';
-    for (long long i = 0; i < n; i++) {
-        if (i) buf[p++] = ',';
-        p += (size_t)sprintf(buf + p, "{\"id\":%lld,\"name\":\"item-%lld\",\"value\":%lld,\"tags\":[\"a\",\"b\",\"c\"]}", i, i, seed + 2 * i);
-    }
-    buf[p++] = ']';
-    buf[p] = 0;
-    *outlen = p;
-    return buf;
-}
 #endif

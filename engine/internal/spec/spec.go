@@ -29,7 +29,6 @@ func Countries() []string { return countries[:] }
 
 type Params struct {
 	PayloadValues int // numbers in the POST /json body
-	LargeItems    int // objects in GET /large-json
 }
 
 // Gen produces random inputs. It is seeded by the engine; the system under test never sees the seed.
@@ -44,9 +43,6 @@ type Gen struct {
 func NewGen(seed int64, p Params, nonce string) *Gen {
 	if p.PayloadValues <= 0 {
 		p.PayloadValues = 100
-	}
-	if p.LargeItems <= 0 {
-		p.LargeItems = 1000
 	}
 	return &Gen{R: rand.New(rand.NewSource(seed)), P: p, Nonce: nonce}
 }
@@ -273,30 +269,6 @@ func Catalog() []Endpoint {
 				c.Req.Header.Set("X-Bench-Id", id)
 				c.Req.Header.Set("X-Bench-Name", name)
 				return c
-			}},
-		{ID: "large_json", Name: "Large JSON response", Suite: SuiteFramework, Method: "GET", Path: "/large-json",
-			New: func(g *Gen) Case {
-				n, seed := g.P.LargeItems, g.Int(1, 1_000_000_000)
-				return get(fmt.Sprintf("/large-json?n=%d&seed=%d", n, seed), func(r Response) error {
-					var v []struct {
-						ID    int      `json:"id"`
-						Name  string   `json:"name"`
-						Value int      `json:"value"`
-						Tags  []string `json:"tags"`
-					}
-					if err := okJSON(r, &v); err != nil {
-						return err
-					}
-					if len(v) != n {
-						return fmt.Errorf("%d items, want %d", len(v), n)
-					}
-					for _, i := range []int{0, n / 2, n - 1} {
-						if v[i].ID != i || v[i].Name != fmt.Sprintf("item-%d", i) || v[i].Value != seed+2*i || len(v[i].Tags) != 3 {
-							return fmt.Errorf("item %d malformed: %+v (want value %d)", i, v[i], seed+2*i)
-						}
-					}
-					return nil
-				})
 			}},
 
 		{ID: "orm_single", Name: "Fetch one record", Suite: SuiteORM, Method: "GET", Path: "/orm/single",

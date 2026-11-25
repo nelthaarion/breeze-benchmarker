@@ -26,8 +26,10 @@ impl ServerHook for Plain {
     }
 
     async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if !ctx.get_request().get_method().is_get() {
-            ctx.get_mut_response().set_status_code(if ctx.get_request().get_method().is_get() || ctx.get_request().get_method().is_post() { 405 } else { 404 });
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
             return Status::Continue;
         }
         respond(ctx, "text/plain; charset=utf-8", b"Hello, World!".to_vec());
@@ -45,17 +47,20 @@ impl ServerHook for Query {
     }
 
     async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if !ctx.get_request().get_method().is_get() {
-            ctx.get_mut_response().set_status_code(if ctx.get_request().get_method().is_get() || ctx.get_request().get_method().is_post() { 405 } else { 404 });
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
             return Status::Continue;
         }
-        let q = ctx.get_request().get_query_string();
-        respond(ctx, "application/json", payload::query(&q));
+        let name = ctx.get_request().try_get_query_front("name").unwrap_or_default();
+        let age = ctx.get_request().try_get_query_front("age").unwrap_or_default();
+        respond(ctx, "application/json", payload::query_values(&name, &age));
         Status::Continue
     }
 }
 
-#[route("/route/{id}")]
+#[route("/route/:id")]
 struct RouteId;
 
 impl ServerHook for RouteId {
@@ -64,8 +69,10 @@ impl ServerHook for RouteId {
     }
 
     async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if !ctx.get_request().get_method().is_get() {
-            ctx.get_mut_response().set_status_code(if ctx.get_request().get_method().is_get() || ctx.get_request().get_method().is_post() { 405 } else { 404 });
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
             return Status::Continue;
         }
         let id: String = ctx.get_route_param("id");
@@ -83,33 +90,16 @@ impl ServerHook for Headers {
     }
 
     async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if !ctx.get_request().get_method().is_get() {
-            ctx.get_mut_response().set_status_code(if ctx.get_request().get_method().is_get() || ctx.get_request().get_method().is_post() { 405 } else { 404 });
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
             return Status::Continue;
         }
         let id = ctx.get_request().try_get_header_back("x-bench-id").unwrap_or_default();
         let name = ctx.get_request().try_get_header_back("x-bench-name").unwrap_or_default();
         respond(ctx, "application/json", payload::headers(&id, &name));
         ctx.get_mut_response().set_header("x-echo-id", id);
-        Status::Continue
-    }
-}
-
-#[route("/large-json")]
-struct Large;
-
-impl ServerHook for Large {
-    async fn new(_: &mut Stream, _: &mut Context) -> Self {
-        Self
-    }
-
-    async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if !ctx.get_request().get_method().is_get() {
-            ctx.get_mut_response().set_status_code(if ctx.get_request().get_method().is_get() || ctx.get_request().get_method().is_post() { 405 } else { 404 });
-            return Status::Continue;
-        }
-        let q = ctx.get_request().get_query_string();
-        respond(ctx, "application/json", payload::large(&q));
         Status::Continue
     }
 }
@@ -124,7 +114,8 @@ impl ServerHook for JsonBoth {
     }
 
     async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
-        if ctx.get_request().get_method().is_post() {
+        let method = ctx.get_request().get_method().clone();
+        if method.is_post() {
             let body = ctx.get_request().get_body().to_vec();
             match payload::post(&body) {
                 Some(v) => respond(ctx, "application/json", v),
@@ -132,7 +123,7 @@ impl ServerHook for JsonBoth {
                     ctx.get_mut_response().set_status_code(400);
                 }
             }
-        } else if ctx.get_request().get_method().is_get() {
+        } else if method.is_get() {
             respond(ctx, "application/json", payload::message());
         } else {
             ctx.get_mut_response().set_status_code(405);

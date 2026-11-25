@@ -41,7 +41,6 @@ fn handle_request(req_buffer []u8, client_conn_fd int, mut out []u8) ! {
 				id := find_header(head, 'X-Bench-Id')
 				out << reply('200 OK', json_ct, 'X-Echo-Id: ${id}\r\n', headers_json(id, find_header(head, 'X-Bench-Name')))
 			}
-			'/large-json' { out << reply('200 OK', json_ct, '', large_json(q)) }
 			else {
 				if path.starts_with('/route/') && path.len > 7 && !path[7..].contains('/') {
 					out << reply('200 OK', json_ct, '', route_json(path[7..]))

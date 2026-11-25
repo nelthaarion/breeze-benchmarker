@@ -47,8 +47,7 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Response<Full<Byt
             }
             r
         }
-        (&Method::GET, "/large-json") => json(payload::large(q)),
-        (_, "/plaintext" | "/json" | "/query" | "/headers" | "/large-json") => empty(StatusCode::METHOD_NOT_ALLOWED),
+        (_, "/plaintext" | "/json" | "/query" | "/headers") => empty(StatusCode::METHOD_NOT_ALLOWED),
         _ => empty(StatusCode::NOT_FOUND),
     };
     Ok(res)

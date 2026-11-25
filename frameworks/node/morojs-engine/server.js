@@ -1,16 +1,7 @@
 'use strict';
 const engine = require('@morojs/engine');
 
-const TAGS = ['a', 'b', 'c'];
 const num = (v) => Number.parseInt(v, 10) || 0;
-function large(nRaw, seedRaw) {
-  let n = Number.parseInt(nRaw, 10);
-  const seed = num(seedRaw);
-  if (!(n >= 0 && n <= 1000000)) n = 0;
-  const items = new Array(n);
-  for (let i = 0; i < n; i++) items[i] = { id: i, name: `item-${i}`, value: seed + 2 * i, tags: TAGS };
-  return items;
-}
 function sumValues(b) {
   let sum = 0;
   for (let i = 0; i < b.values.length; i++) sum += b.values[i];
@@ -35,7 +26,6 @@ engine.serve(
           const id = headers['x-bench-id'];
           return json(reqId, { id, name: headers['x-bench-name'] }, { 'x-echo-id': id });
         }
-        if (path === '/large-json') return json(reqId, large(q.get('n'), q.get('seed')));
         if (path.startsWith('/route/') && path.length > 7 && !path.includes('/', 7)) return json(reqId, { id: num(path.slice(7)) });
       } else if (methodIdx === POST && path === '/json') {
         try {

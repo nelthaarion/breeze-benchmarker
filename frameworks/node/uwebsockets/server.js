@@ -2,16 +2,7 @@
 const uWS = require('uWebSockets.js');
 uWS._cfg('silent');
 
-const TAGS = ['a', 'b', 'c'];
 const num = (v) => Number.parseInt(v, 10) || 0;
-function large(nRaw, seedRaw) {
-  let n = Number.parseInt(nRaw, 10);
-  const seed = num(seedRaw);
-  if (!(n >= 0 && n <= 1000000)) n = 0;
-  const items = new Array(n);
-  for (let i = 0; i < n; i++) items[i] = { id: i, name: `item-${i}`, value: seed + 2 * i, tags: TAGS };
-  return items;
-}
 function sumValues(b) {
   let sum = 0;
   for (let i = 0; i < b.values.length; i++) sum += b.values[i];
@@ -42,10 +33,6 @@ app.get('/route/:id', (res, req) => reply(res, JSON_TYPE, JSON.stringify({ id: n
 app.get('/headers', (res, req) => {
   const id = req.getHeader('x-bench-id');
   reply(res, JSON_TYPE, JSON.stringify({ id, name: req.getHeader('x-bench-name') }), id);
-});
-app.get('/large-json', (res, req) => {
-  const q = params(req);
-  reply(res, JSON_TYPE, JSON.stringify(large(q.get('n'), q.get('seed'))));
 });
 app.post('/json', (res) => {
   let buf = Buffer.alloc(0);

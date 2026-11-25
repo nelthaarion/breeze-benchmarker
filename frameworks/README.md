@@ -3,7 +3,7 @@
 ```
 frameworks/<language>/<name>/
   benchmark.yaml        name, version (and optional website/description/notes)
-  main.go | server.js   the 7 routes below, nothing else
+  main.go | server.js   the 6 routes below, nothing else
   go.mod/go.sum | package.json/package-lock.json   dependencies only
 ```
 
@@ -27,7 +27,6 @@ correct answer, which the engine checks before and during the benchmark.
 | `GET /route/:id` | `id` = integer up to 2^31-1 | `{"id":<int>}` |
 | `POST /json` | `{"name":"..","values":[<ints>]}` (100 values) | `{"name":..,"count":N,"sum":Σ}` |
 | `GET /headers` | headers `X-Bench-Id`, `X-Bench-Name` | body `{"id":"<X-Bench-Id>","name":"<X-Bench-Name>"}` **and** response header `X-Echo-Id` = id |
-| `GET /large-json` | `?n=1000&seed=<int>` | array of n `{"id":i,"name":"item-i","value":seed+2i,"tags":["a","b","c"]}` |
 
 JSON responses use `Content-Type: application/json`. No health route is needed: readiness is probed on `/plaintext`.
 

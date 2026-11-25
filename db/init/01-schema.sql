@@ -32,4 +32,7 @@ CREATE TABLE scratch (
 CREATE INDEX posts_user_idx       ON posts(user_id);
 CREATE INDEX posts_pub_views_idx  ON posts(published, views DESC);
 CREATE INDEX comments_post_idx    ON comments(post_id);
+-- comments.user_id is a foreign key to users(id). Without this index every DELETE of a user (the reset after the
+-- insert endpoints) sequentially scans all 300k comments once per deleted row, which made resets take minutes.
+CREATE INDEX comments_user_idx    ON comments(user_id);
 CREATE INDEX users_country_idx    ON users(country);

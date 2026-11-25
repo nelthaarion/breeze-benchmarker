@@ -2,17 +2,12 @@ package runner
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 
 	"benchplatform/internal/model"
 	"benchplatform/internal/publish"
 )
-
-// fullScope reports whether a run covered every registered implementation and every endpoint of the
-// suites it includes. Only such a run may update the published results: the fixed-rate levels of one
-// suite are only comparable when all of its implementations were driven at the same offered load.
-func fullScope(cfg model.RunConfig) bool {
-	return len(cfg.Frameworks) == 0 && len(cfg.ORMs) == 0 && len(cfg.Languages) == 0 && len(cfg.Endpoints) == 0
-}
 
 // publishResults merges a completed run into the snapshot and renders results.json for the dashboard.
 // A failure here never fails the run: the run itself is already stored.
@@ -21,18 +16,38 @@ func (r *Runner) publishResults(run *model.Run) {
 	case run.Config.NoPublish:
 		r.Log.Info("dry run: results are stored with the run but not published")
 		return
-	case !fullScope(run.Config):
-		r.Log.Warn("filtered run: stored with the run but not published (publishing needs every implementation and endpoint of a suite)")
-		return
 	}
 	prev, err := r.St.LoadSnapshot()
 	if err != nil {
-		r.Log.Warn("unreadable snapshot ignored", "err", err)
-		prev = nil
+		r.Log.Error("cannot publish without a readable canonical snapshot; leaving results.json unchanged", "err", err)
+		return
+	}
+	if prev == nil && r.P.PublishDir != "" {
+		path := filepath.Join(r.P.PublishDir, publish.FileName)
+		if _, statErr := os.Stat(path); statErr == nil {
+			r.Log.Error("refusing to replace an existing dashboard JSON without its canonical snapshot; restore /data/snapshot.json or move the legacy results.json aside and run a complete benchmark", "file", path)
+			return
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			r.Log.Error("cannot check existing dashboard JSON; leaving it unchanged", "file", path, "err", statErr)
+			return
+		}
 	}
 	registered := map[string]bool{}
 	for _, i := range r.Reg.List("") {
 		registered[i.Kind+"/"+i.ID] = true
+	}
+	// Stored results from an unselected implementation may be retained only when its measurement
+	// settings still match. The current run always replaces selected integrations.
+	if prev != nil {
+		oldConfig := prev.Config
+		for _, ir := range prev.Integrations {
+			if ir == nil || !registered[ir.Kind+"/"+ir.ID] {
+				continue
+			}
+			if settingsSignature(oldConfig, r.sqlMode(oldConfig), ir.Kind) != settingsSignature(run.Config, r.sqlMode(run.Config), ir.Kind) {
+				registered[ir.Kind+"/"+ir.ID] = false
+			}
+		}
 	}
 	if err := r.St.SaveSnapshot(publish.Merge(prev, run, registered)); err != nil {
 		r.Log.Error("saving the snapshot", "err", err)

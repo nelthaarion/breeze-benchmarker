@@ -19,6 +19,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
+echo Inspecting saved benchmark coverage (snapshot is authoritative; results.json is a dashboard projection).
+docker compose --profile bench run --no-deps --build --rm runner plan
+if errorlevel 1 exit /b %ERRORLEVEL%
+
 echo Starting PARTIAL benchmark (Zrk load generator; 4 runner threads on an 8-CPU Docker VM).
 docker compose --profile bench run --build --rm runner run -mode partial -threads 4 %*
 set "RC=%ERRORLEVEL%"

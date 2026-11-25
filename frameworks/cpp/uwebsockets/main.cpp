@@ -50,13 +50,6 @@ static void run_worker() {
             res->writeHeader("X-Echo-Id", id);
             send_json(res, out, (size_t)n);
         })
-        .get("/large-json", [](auto *res, auto *req) {
-            std::string qs(req->getQuery());
-            size_t len;
-            char *body = pl_large_json(qs.data(), qs.size(), &len);
-            send_json(res, body, len);
-            free(body);
-        })
         .any("/*", [](auto *res, auto *) { res->writeStatus("404 Not Found")->end(); })
         .listen(pl_port(), [](auto *token) {
             if (!token) { fprintf(stderr, "listen failed\n"); exit(1); }

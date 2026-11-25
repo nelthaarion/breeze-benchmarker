@@ -59,22 +59,6 @@ public class Main extends Jooby {
         return MAPPER.writeValueAsBytes(m);
     }
 
-    static byte[] large(String nStr, String seedStr) throws Exception {
-        long n = num(nStr);
-        long seed = num(seedStr);
-        if (n < 0 || n > 1_000_000) n = 0;
-        List<Map<String, Object>> items = new ArrayList<>((int) n);
-        List<String> tags = List.of("a", "b", "c");
-        for (int i = 0; i < n; i++) {
-            Map<String, Object> m = new LinkedHashMap<>(8);
-            m.put("id", i);
-            m.put("name", "item-" + i);
-            m.put("value", seed + 2L * i);
-            m.put("tags", tags);
-            items.add(m);
-        }
-        return MAPPER.writeValueAsBytes(items);
-    }
 
     {
         get("/plaintext", ctx -> ctx.setResponseType(MediaType.text).send("Hello, World!"));
@@ -93,7 +77,6 @@ public class Main extends Jooby {
             ctx.setResponseHeader("X-Echo-Id", id);
             return ctx.setResponseType(MediaType.json).send(headers(id, ctx.header("X-Bench-Name").value("")));
         });
-        get("/large-json", ctx -> ctx.setResponseType(MediaType.json).send(large(ctx.query("n").value("0"), ctx.query("seed").value("0"))));
     }
 
     public static void main(String[] args) {

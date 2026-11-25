@@ -302,7 +302,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	}
 
 	baseScript := zrk.ScriptParams{Endpoint: ep, Seed: cfg.Seed + int64(s.n)*104729,
-		PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems, DeletePer: deletePer}
+		PayloadValues: cfg.PayloadValues, DeletePer: deletePer}
 	warmupScript := baseScript
 	warmupScript.Nonce = nonce + "-warmup"
 	_, _, _, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
@@ -318,7 +318,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 		s.dirty = false
 	}
 
-	gen := spec.NewGen(cfg.Seed+int64(s.n)*7919, spec.Params{PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems}, "p"+nonce)
+	gen := spec.NewGen(cfg.Seed+int64(s.n)*7919, spec.Params{PayloadValues: cfg.PayloadValues}, "p"+nonce)
 	if ep.ID == "orm_delete" {
 		next := 0
 		gen.DeleteID = func() int { next++; return deleteBase + 1 + (next-1)%probeReserve }

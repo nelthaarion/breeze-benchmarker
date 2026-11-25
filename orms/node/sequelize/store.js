@@ -6,7 +6,8 @@ async function create({ url, poolSize }) {
   const sequelize = new Sequelize(url, {
     dialect: 'postgres',
     logging: false,
-    pool: { max: poolSize, min: poolSize, idle: 10000, acquire: 30000 },
+    // idle: the default 10 s evicted connections that sat idle during a database reset; re-opening them cost the measured window
+    pool: { max: poolSize, min: poolSize, idle: 24 * 60 * 60 * 1000, acquire: 30000 },
     define: { timestamps: false },
   });
   await sequelize.authenticate();

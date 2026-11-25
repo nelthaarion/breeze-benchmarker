@@ -202,22 +202,25 @@ func (r *Runner) buildAll(ctx context.Context, run *model.Run, targets []*config
 }
 
 // previous returns the stored result of every implementation (empty in full mode).
-func (r *Runner) previous(cfg model.RunConfig) map[string]*model.IntegrationResult {
+func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationResult, model.RunConfig) {
 	out := map[string]*model.IntegrationResult{}
 	if cfg.Mode != model.ModePartial || r.St == nil {
-		return out
+		return out, model.RunConfig{}
 	}
 	snap, err := r.St.LoadSnapshot()
 	if err != nil {
 		r.Log.Warn("ignoring unreadable snapshot: everything is measured again", "err", err)
-		return out
+		return out, model.RunConfig{}
 	}
 	if snap != nil {
 		for _, ir := range snap.Integrations {
-			out[ir.Kind+"/"+ir.ID] = ir
+			if ir != nil {
+				out[ir.Kind+"/"+ir.ID] = ir
+			}
 		}
+		return out, snap.Config
 	}
-	return out
+	return out, model.RunConfig{}
 }
 
 // Execute runs a benchmark to completion (or until ctx is cancelled), persisting progress.
@@ -275,7 +278,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 	if ctx.Err() != nil {
 		return
 	}
-	prev := r.previous(run.Config)
+	prev, previousConfig := r.previous(run.Config)
 	var ok []*built
 	for _, b := range builds {
 		started := time.Now().UTC()
@@ -326,18 +329,51 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 				b.ir.MeasuredAt = &t
 			}
 			err := r.withSession(ctx, run, b.impl, b.ir, b.tag, func(ctx context.Context, s *session) { r.phaseA(ctx, s) })
+			if errors.Is(err, errSUTLifecycle) {
+				b.ir.Status, b.ir.Error = "failed", err.Error()
+				run.Error = err.Error()
+				r.Log.Error("benchmark stopped: container lifecycle not confirmed", "impl", b.impl.ID, "err", err)
+				return
+			}
 			if err != nil && ctx.Err() == nil {
 				b.ir.Status, b.ir.Error = "failed", err.Error()
 				r.Log.Error("phase A failed", "impl", b.impl.ID, "err", err)
 			}
 			r.save(run)
 		}
-		// reference capacity: the slowest valid implementation sets the common offered load
-		var irs []*model.IntegrationResult
+		// The fixed-rate target is part of the comparison, not a moving side effect of a
+		// filtered run. When compatible saved suite capacities exist, keep those reference rates
+		// stable and benchmark only the selected target(s) against them. Otherwise a faster/slower
+		// single target would silently change the load of every retained implementation. For an
+		// endpoint/connection pair with no saved reference, fall back to the current run's capacity.
+		var currentResults []*model.IntegrationResult
 		for _, b := range group {
-			irs = append(irs, b.ir)
+			currentResults = append(currentResults, b.ir)
 		}
-		refs := references(irs)
+		filtered := len(run.Config.Languages) > 0 ||
+			(suite == config.KindFramework && len(run.Config.Frameworks) > 0) ||
+			(suite == config.KindORM && len(run.Config.ORMs) > 0)
+		refs := map[string]float64{}
+		if filtered {
+			var compatiblePrevious []*model.IntegrationResult
+			settingsMatch := settingsSignature(previousConfig, r.sqlMode(previousConfig), suite) ==
+				settingsSignature(run.Config, r.sqlMode(run.Config), suite)
+			for _, old := range prev {
+				if old == nil || old.Kind != suite || old.Status != "ok" || old.Fingerprint == "" || !settingsMatch {
+					continue
+				}
+				if old.EnvSig != run.Environment.Signature(old.Kind == config.KindORM) {
+					continue
+				}
+				compatiblePrevious = append(compatiblePrevious, old)
+			}
+			refs = references(compatiblePrevious)
+		}
+		for key, rate := range references(currentResults) {
+			if _, exists := refs[key]; !exists {
+				refs[key] = rate
+			}
+		}
 		// phase B: fixed-rate levels at identical offered load
 		for _, b := range group {
 			if ctx.Err() != nil {
@@ -351,6 +387,12 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 				continue
 			}
 			err := r.withSession(ctx, run, b.impl, b.ir, b.tag, func(ctx context.Context, s *session) { r.phaseB(ctx, s, refs) })
+			if errors.Is(err, errSUTLifecycle) {
+				b.ir.Status, b.ir.Error = "failed", err.Error()
+				run.Error = err.Error()
+				r.Log.Error("benchmark stopped: container lifecycle not confirmed", "impl", b.impl.ID, "err", err)
+				return
+			}
 			if err != nil && ctx.Err() == nil {
 				b.ir.Status, b.ir.Error = "failed", err.Error()
 				r.Log.Error("phase B failed", "impl", b.impl.ID, "err", err)
@@ -421,14 +463,22 @@ func (r *Runner) resetDB(ctx context.Context, scratchRows int) error {
 	return nil
 }
 
+var errSUTLifecycle = errors.New("benchmark container lifecycle")
+
 // withSession starts a fresh sandboxed container (cold caches, empty pools), waits until it
 // answers, supervises it, runs fn and always removes the container.
 func (r *Runner) withSession(ctx context.Context, run *model.Run, impl *config.Implementation, ir *model.IntegrationResult,
-	tag string, fn func(context.Context, *session)) error {
-
+	tag string, fn func(context.Context, *session)) (sessionErr error) {
 	cname := "bench-" + impl.Kind + "-" + impl.ID
-	r.D.Remove(ctx, cname)
-	defer r.D.Remove(context.Background(), cname)
+	checkCtx, cancelCheck := context.WithTimeout(ctx, 30*time.Second)
+	ids, err := r.D.SUTs(checkCtx)
+	cancelCheck()
+	if err != nil {
+		return fmt.Errorf("%w: cannot check for previous containers: %v", errSUTLifecycle, err)
+	}
+	if len(ids) > 0 {
+		return fmt.Errorf("%w: refusing to start %s while benchmark containers remain on %s: %v", errSUTLifecycle, cname, r.D.Network, ids)
+	}
 
 	env := map[string]string{"PORT": "8080"}
 	if impl.Kind == config.KindORM {
@@ -441,9 +491,26 @@ func (r *Runner) withSession(ctx context.Context, run *model.Run, impl *config.I
 
 	run.Progress.Current = impl.ID + ": starting container"
 	r.save(run)
-	if err := r.D.Run(ctx, cname, tag, env); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := r.D.RemoveSUT(cleanupCtx, cname); err != nil {
+			sessionErr = errors.Join(sessionErr, fmt.Errorf("%w: could not remove %s: %v", errSUTLifecycle, cname, err))
+		}
+	}()
+	// Let Docker finish creating the container before cleanup, even on cancellation.
+	startCtx, cancelStart := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer cancelStart()
+	if err := r.D.Run(startCtx, cname, tag, env); err != nil {
+		if startCtx.Err() != nil {
+			return fmt.Errorf("%w: startup timed out for %s: %v", errSUTLifecycle, cname, err)
+		}
+		return err
+	}
+
 	s := &session{run: run, impl: impl, ir: ir, suite: impl.Kind, cname: cname, addr: cname + ":8080", stats: cname + ":9100",
 		sqlMode: r.sqlMode(run.Config), sqlProblems: map[string][]string{}, canon: map[string][]sqlaudit.Canon{}}
 	if r.Canon != nil {
@@ -453,8 +520,15 @@ func (r *Runner) withSession(ctx context.Context, run *model.Run, impl *config.I
 		return err
 	}
 	sctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go r.watchdog(sctx, cname, cancel)
+	watchDone := make(chan struct{})
+	defer func() {
+		cancel(nil)
+		<-watchDone
+	}()
+	go func() {
+		defer close(watchDone)
+		r.watchdog(sctx, cname, cancel)
+	}()
 	fn(sctx, s)
 	if ctx.Err() == nil && sctx.Err() != nil {
 		return context.Cause(sctx)
@@ -498,7 +572,7 @@ func (r *Runner) watchdog(ctx context.Context, cname string, cancel context.Canc
 			return
 		case <-t.C:
 			if running, err := r.D.Running(ctx, cname); err == nil && !running {
-				cancel(fmt.Errorf("container exited unexpectedly (crash or OOM kill):\n%s", r.D.Logs(context.Background(), cname, 40)))
+				cancel(fmt.Errorf("container exited unexpectedly (crash or OOM kill):\n%s", r.D.Logs(ctx, cname, 40)))
 				return
 			}
 		}
@@ -538,7 +612,7 @@ func (r *Runner) audit(ctx context.Context, s *session, eps []spec.Endpoint) {
 
 	c := probe.New(s.addr)
 	defer c.Close()
-	gen := spec.NewGen(cfg.Seed*31+7, spec.Params{PayloadValues: cfg.PayloadValues, LargeItems: cfg.LargeItems}, "a"+s.run.ID)
+	gen := spec.NewGen(cfg.Seed*31+7, spec.Params{PayloadValues: cfg.PayloadValues}, "a"+s.run.ID)
 	a.UnknownRoutes = probe.UnknownRoutes(c, s.suite, gen)
 
 	for _, ep := range eps {
@@ -662,11 +736,24 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 func references(irs []*model.IntegrationResult) map[string]float64 {
 	ref := map[string]float64{}
 	for _, ir := range irs {
+		if ir == nil {
+			continue
+		}
 		for _, er := range ir.Endpoints {
-			if !er.Valid || len(er.Levels) == 0 {
+			if er == nil || !er.Valid {
 				continue
 			}
-			c := median(er.Levels[0], model.MThroughput)
+			var capacity *model.LevelResult
+			for _, level := range er.Levels {
+				if level != nil && level.Kind == "capacity" {
+					capacity = level
+					break
+				}
+			}
+			if capacity == nil {
+				continue
+			}
+			c := median(capacity, model.MThroughput)
 			if c <= 0 {
 				continue
 			}

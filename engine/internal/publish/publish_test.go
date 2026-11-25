@@ -44,6 +44,48 @@ func TestMergeKeepsOnlyComparableResultsOfRegisteredImplementations(t *testing.T
 	}
 }
 
+func TestMergeAppendsFilteredEndpointsOnlyForIdenticalFingerprint(t *testing.T) {
+	env := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8}
+	sig := env.Signature(false)
+	old := result("framework", "go-gin", "go", sig)
+	old.Fingerprint = "same-source-and-settings"
+	old.Endpoints = append(old.Endpoints, &model.EndpointResult{Endpoint: "query", Method: "GET", Path: "/query", Connections: 64, Valid: true,
+		Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "fixed", Fraction: .5}}})
+	current := result("framework", "go-gin", "go", sig)
+	current.Fingerprint = old.Fingerprint
+	current.Endpoints[0].Endpoint = "json"
+	run := &model.Run{ID: "filtered", Environment: env, Config: model.RunConfig{Endpoints: []string{"json"}, Connections: []int{64}, LoadLevels: []float64{.5}}, Integrations: []*model.IntegrationResult{current}}
+	snap := Merge(&model.Run{Integrations: []*model.IntegrationResult{old}}, run, map[string]bool{})
+	if len(snap.Integrations) != 1 || len(snap.Integrations[0].Endpoints) != 2 {
+		t.Fatalf("filtered merge must append current endpoint and retain the previous one: %+v", snap.Integrations)
+	}
+	// A changed fingerprint invalidates every previous endpoint for that implementation.
+	current.Fingerprint = "changed-source"
+	snap = Merge(&model.Run{Integrations: []*model.IntegrationResult{old}}, run, map[string]bool{})
+	if len(snap.Integrations) != 1 || len(snap.Integrations[0].Endpoints) != 1 || snap.Integrations[0].Endpoints[0].Endpoint != "json" {
+		t.Fatalf("changed fingerprint must replace, not mix, endpoint results: %+v", snap.Integrations)
+	}
+}
+
+func TestMergeDoesNotReviveIncompleteEndpointSelectedByRun(t *testing.T) {
+	env := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8}
+	sig := env.Signature(false)
+	old := result("framework", "go-gin", "go", sig)
+	old.Fingerprint = "same"
+	old.Endpoints = []*model.EndpointResult{{Endpoint: "query", Connections: 64, Valid: true,
+		Levels: []*model.LevelResult{{Kind: "capacity"}}}}
+	current := result("framework", "go-gin", "go", sig)
+	current.Fingerprint = "same"
+	current.Endpoints = nil // the selected endpoint failed before producing a result
+	run := &model.Run{ID: "retry", Environment: env, Config: model.RunConfig{
+		Endpoints: []string{"query"}, Connections: []int{64}, LoadLevels: []float64{.5, .9},
+	}, Integrations: []*model.IntegrationResult{current}}
+	snap := Merge(&model.Run{Integrations: []*model.IntegrationResult{old}}, run, nil)
+	if got := len(snap.Integrations[0].Endpoints); got != 0 {
+		t.Fatalf("incomplete selected endpoint must not be resurrected; got %d endpoints", got)
+	}
+}
+
 func TestBuildContainsFinishedResultsOnlyAndWritesAtomically(t *testing.T) {
 	snap := &model.Run{ID: "r1", Status: "completed", Environment: &model.Environment{CPUModel: "cpu"},
 		Integrations: []*model.IntegrationResult{result("framework", "go-gin", "go", "x"), result("framework", "node-express", "node", "x")}}

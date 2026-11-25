@@ -106,3 +106,17 @@ func TestKitValidation(t *testing.T) {
 		t.Fatal("missing kit must be an error")
 	}
 }
+
+func TestDisabledSiblingSuppressesStaleActiveCopy(t *testing.T) {
+	fw, orm := tree(t)
+	mk(t, filepath.Join(fw, "go", "legacy", "benchmark.yaml"), "name: Legacy\n")
+	mk(t, filepath.Join(fw, "go", "_disabled-legacy", "DISABLED.md"), "Disabled by maintainers\n")
+	mk(t, filepath.Join(fw, "go", "current", "benchmark.yaml"), "name: Current\n")
+	reg := NewRegistry(fw, orm)
+	if err := reg.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.List(KindFramework); len(got) != 1 || got[0].ID != "go-current" {
+		t.Fatalf("expected only the current adapter, got %v", got)
+	}
+}

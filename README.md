@@ -5,7 +5,7 @@ Results are published as one `results.json` and shown by a standalone dashboard 
 framework and its SPA templates.
 
 ```
-frameworks/<language>/<framework>/   only the 7 contract routes (+ benchmark.yaml)
+frameworks/<language>/<framework>/   only the 6 contract routes (+ benchmark.yaml)
 orms/<language>/<orm>/               only a data-access class (+ benchmark.yaml)
 ```
 
@@ -40,7 +40,9 @@ copied over can carry CRLF line endings that break the Makefile and the shell sc
 ```sh
 scripts/linux-preflight.sh     # read-only: Docker, cgroup v2, RAPL on the host and as the runner container sees it, CPU governor, quiet host
 make up                        # dashboard on :3000
-make bench                     # partial run (make bench-full: everything)
+make bench                     # partial run (only new/changed/missing measurements)
+make bench-full                # remeasure everything
+./single_run.sh frameworks/go/breeze  # benchmark one framework/ORM directory and merge results
 docker compose --profile bench run --rm --no-deps runner energycheck   # self-test of the energy model, host otherwise idle
 make export-file               # results/results.json, to serve on a dashboard on another machine (RESULTS_SOURCE=./results)
 ```
@@ -76,8 +78,8 @@ make export-file               # results/results.json, to serve on a dashboard o
 * **2 rounds** per fixed-rate load level (`rounds`, was 3) and **15 s** of measured load per run (`duration_seconds`, was 20; each run
   still has its own 10 s warm-up). Both can still be overridden per run (`-rounds`, `-duration`); they are part of the result
   fingerprint, so a partial run measures everything again once after this change.
-* The framework contract has **7 routes**: `/plaintext`, `/json` (GET and POST), `/query`, `/route/:id`, `/headers`, `/large-json`.
-  The former `/concurrent` route was removed from the engine, the contract and every implementation.
+* The framework contract has **6 routes**: `/plaintext`, `/json` (GET and POST), `/query`, `/route/:id`, `/headers`.
+  The former `/concurrent` and `/large-json` routes were removed from the engine (spec, Zrk scripts, `large_items` setting), the contract and every implementation.
 * **Slim images everywhere**: Alpine / `-slim` build bases and a minimal runtime stage per language (`chainguard/static` for
   Go, Rust and Zig, `scratch` + the Dart runtime for Dart, a jlink-trimmed JRE on Alpine for Java, `alpine`/`debian-slim` otherwise).
 
@@ -86,17 +88,17 @@ make export-file               # results/results.json, to serve on a dashboard o
 | language | kit (`frameworks/<id>/_platform`) | frameworks |
 |---|---|---|
 | go | static binary on `chainguard/static` | gin, nethttp, breeze, goFiber, fasthttp, web |
-| node | `node:alpine` + one worker per CPU | express, fastify, fulmine-js, morojs, morojs-engine, uwebsockets, sifrr, spliffy |
+| node | `node:24-bookworm-slim` + one worker per CPU | express, fastify, fulmine-js, morojs, morojs-engine, uwebsockets, sifrr, spliffy |
 | bun | `oven/bun:alpine` + one worker per CPU (`reusePort`) | elysia-bun, nifra-bun |
 | rust | `rust:alpine` build, `chainguard/static` run | actix, hyper, warp, ohkami-tokio, ohkami-nio, may-minihttp, khttp, tako, micro-web, argan, hyperlane, ruvel |
-| nim | `alpine` + apk `nim`/`nimble` | caprese, hashi, powpow, httpbeast |
+| nim | `alpine` + pinned Nimble | caprese, powpow, httpbeast (Hashi disabled: Nimony-based, not a Nimble Nim package) |
 | zig | `alpine` + pinned Zig, static musl binary | httpz, dusty, anole |
-| c / cpp | `debian:bookworm-slim` | apex, lwan / uwebsockets |
-| v | `thevlang/vlang:alpine` | viltrum, vanilla-epoll |
-| java | `maven:3-eclipse-temurin-21-alpine` build, jlink JRE on `alpine` | jooby, activej |
+| c / cpp | `debian:trixie-slim` | lwan / uwebsockets (Apex disabled: pinned API lacks query/header accessors) |
+| v | checksum-pinned V 0.5.2 release on Debian slim | viltrum, vanilla-epoll |
+| java | `maven:3-eclipse-temurin-25-alpine` build, jlink JRE on `alpine` | jooby, activej |
 | csharp | `dotnet/sdk:10.0-alpine` build, `dotnet/runtime:10.0-alpine` run | callmejerry |
-| swift | `swift:6.2` build, `swift:6.2-slim` run | garuda |
-| dart | `dart:stable` build, `scratch` run | jet-server, jet-server-vm |
+| swift | `swift:6.4` build, `swift:6.4-slim` run | garuda |
+| dart | `dart:3.14.1` build (matches `jet_server` SDK constraint), `scratch` run | jet-server, jet-server-vm |
 
 ORMs: `gorm`, `pgx` (raw baseline), **`breezeorm`** (BreezeORM on the native pgx driver through its own `pgxadapter`),
 `sequelize`, `pg` (raw baseline).
@@ -129,12 +131,39 @@ fingerprint is stored with every result. Details that keep the comparison honest
 * A failed Zrk invocation is recorded as a failed measurement; it is not silently retried or converted into a zero/partial result.
 * Nothing changed at all? The run finishes after the builds, with no load generated, and republishes the same numbers.
 * Results of a different machine are never mixed in; removed implementations disappear from the dashboard.
-* Runs restricted with filters (`-frameworks`, `-endpoints`, ...) are stored with the run but **never published**, because
-  publishing needs every implementation and endpoint of a suite at one offered load.
+* Filtered runs (`-frameworks`, `-orms`, `-languages`, or `-endpoints`) are published as a merge: selected measurements
+  replace matching endpoint/connection pairs, compatible unselected implementations remain in the snapshot, and old
+  endpoint pairs for the same unchanged implementation are retained. Fingerprint, benchmark-settings, and machine checks
+  prevent combining measurements from different code or environments. A filtered run uses compatible saved capacity
+  results from the rest of its suite when choosing the fixed-rate reference; if no such saved data exists yet, its first
+  run can only use the selected implementation(s) as reference.
+* `results.json` is a dashboard projection. `benchd plan` inspects the authoritative `/data/snapshot.json` (which contains
+  full endpoint measurements, fingerprints and provenance) and reports whether `/results/results.json` is current. The
+  runner republishes that JSON atomically after successful filtered or full runs. When the JSON exists but its canonical
+  snapshot is missing, partial/single-target publishing is refused rather than silently replacing the old dashboard data;
+  restore the matching `bench-data` volume or move the legacy JSON aside before starting a new full dataset.
+
+### Single implementation runs
+
+Pass exactly one implementation directory to the root-level script. The path is resolved relative to the directory from
+which you invoke it, and must be exactly `frameworks/<language>/<implementation>` or
+`orms/<language>/<implementation>`:
+
+```bash
+./single_run.sh frameworks/go/breeze
+# From engine/ this equivalent relative path also works:
+../single_run.sh ../frameworks/go/breeze
+```
+
+On Windows, run `single_run.bat frameworks\go\breeze` from the repository root, or `..\single_run.bat ..\frameworks\go\breeze` from `engine\`. The script discovers whether the
+target is a framework or ORM, displays its saved coverage, benchmarks only that implementation in partial mode, and
+publishes the merged dashboard JSON. It preserves other compatible implementations and endpoint results instead of
+replacing the dataset with a one-implementation result. `benchd plan` can be run directly inside the runner container to
+inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
 
 Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
 endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
-payload_values, large_items, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
 `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
 
 ## Whole-machine benchmarking
@@ -168,7 +197,7 @@ dashboard/ Go + Breeze: views/ components/ (SPA templates), reads results.json; 
 .github/   verify-contribution.yml (anti-cheat gate), ci.yml, scripts/ci.py, CODEOWNERS
 ```
 
-All language images build on **alpine** (`golang:1.27.4-alpine`, `node:alpine`; Go binaries run on `chainguard/static`). The runner
+Platform kits use language-specific bases. Go builds on `golang:1.27.4-alpine` and runs on `chainguard/static`; Node framework images and the V kit use Debian slim. The runner
 image uses a separate Zig 0.17 build stage for Zrk; the final Debian runtime contains the Zrk binary, Docker CLI,
 PostgreSQL client and `taskset` support.
 Override with `--build-arg GO_IMAGE=` / `NODE_IMAGE=` to pin versions.
@@ -455,5 +484,57 @@ RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py  
   contributions remains part of the process.
 * `docker.sock` is mounted into the runner (root-equivalent). That is why the runner is local, one-shot and unreachable, and why
   the dashboard and the API are separate things: keep it that way, and keep the API on 127.0.0.1.
-* Go is pinned to 1.27.4; Node floats (`node:alpine`); a partial run notices a moved tag because it compares the runtime and
+* Go is pinned to 1.27.4; Node frameworks track the Node 24 line (`node:24-bookworm-slim`); a partial run notices a moved tag because it compares the runtime and
   dependency versions of the rebuilt image, but pin images and commit lockfiles for archival runs.
+
+## Why ORM runs could be slow (and what was fixed)
+
+ORM runs were sometimes much slower than the numbers suggested, because of the database state around them, not the ORMs:
+
+* **Missing index on `comments.user_id`** (a foreign key to `users`). The reset after the insert endpoints runs
+  `DELETE FROM users WHERE id > 10000`, and every deleted user triggered a sequential scan of all 300k comments to check the
+  foreign key. Measured on a seeded database: 3,000 extra users took **37 s** to reset, the same reset now takes **1.8 s**
+  (the cost was linear in the number of inserted rows, so fast implementations paid the most). `db/init/01-schema.sql` creates
+  `comments_user_idx` and `db/reset.sql` creates it `IF NOT EXISTS` for databases that already exist.
+* **Freshly reloaded tables were only `ANALYZE`d.** `reset.sql` now runs `VACUUM (ANALYZE)` on every table so hint bits and the
+  visibility map are set before the measured window, instead of the first requests setting them (and dirtying every page).
+* **No checkpoint after a reset.** The reload/scratch refill leaves a lot of dirty pages and WAL; `reset.sql` now ends with a
+  `CHECKPOINT` (only when the role may run it) so checkpoint I/O does not land in the measured interval.
+* **Idle connections were dropped during resets.** `pg` (`idleTimeoutMillis`, default 10 s) and Sequelize (`idle`, default 10 s)
+  closed pooled connections that sat idle while a reset ran, so the next measured window began with reconnects and SCRAM
+  authentication. Both stores now keep their connections.
+
+Because the database scripts are part of the result fingerprint, the next partial run measures every ORM again once.
+
+
+## Follow-up build fixes (2026-11-24)
+
+The follow-up ZIP includes `FIXES-2026-11-24-SECOND-LOG.md`, which records the second batch of framework build diagnostics and distinguishes source fixes from registry/Git transport failures. **Extract the ZIP into a new, empty directory** before retrying: `nim-hashi` and `c-apex` are disabled in this source tree, and seeing them in the active build list indicates an old checkout or stale generated implementation list.
+
+## Applying the November 24 framework build fixes
+
+Use a **fresh extraction directory** for `dashboard-fixed-v3.zip`; do not overlay it on an earlier checkout. The latest error log still contains old build commands and active implementation IDs that this tree no longer contains (for example, the V Dockerfile without retry logic, `nim-hashi`, and `c-apex`). The engine scans implementation directories into its registry, so stop the old engine process, extract the new ZIP, then restart the engine so it scans the new tree.
+
+Before rerunning, execute `verify_fixed_checkout.bat` (Windows) or `./verify_fixed_checkout.sh` (Linux/macOS). These preflight scripts verify the key revision markers and disabled directories. You can also verify these files in the extracted tree:
+
+- `frameworks/v/_platform/Dockerfile` contains `Unable to fetch pinned V ... after 8 attempts`.
+- `frameworks/nim/_platform/Dockerfile` exports `NOSSL=1 NOREMOTEUPDATE=1` when building Caprese.
+- `frameworks/nim/_disabled-hashi/` is reserved and has no active `server.nimble`.
+- `frameworks/c/_disabled-apex/` is reserved and excluded from discovery.
+- `frameworks/rust/ruvel/main.rs` defines its routes inside the inferred `.with_routing(|router| ...)` closure and uses `app.serve(listener)`.
+- `frameworks/java/activej/Main.java` calls `RoutingServlet.builder(reactor)`.
+
+A log that shows the contrary is not a build of this revision. For V and Rust, compare the build context path and source contents before changing code again.
+
+
+## Documentation-driven fixes (2026-11-24)
+
+The third revision corrects the remaining confirmed adapter/build issues using the upstream project sources and documentation:
+
+- Dart uses the pinned `dart:3.14.1` SDK required by `jet_server 0.3.0` (`sdk: ^3.14.0`) and removes stale Pub credentials from the current `$HOME/.config/dart` location plus the legacy cache location. The package itself remains pinned at `0.3.0`.
+- Nim's Caprese build exports its documented `NOSSL=1` and `NOREMOTEUPDATE=1` options without comments inside a continued Docker `RUN` instruction. The `/headers` route now uses Caprese's documented status/content-type response builder and inserts `X-Echo-Id` into the generated HTTP header block; it no longer calls a nonexistent custom-header overload.
+- V module clones now use HTTP/1.1 and bounded retries, in addition to the existing pinned V compiler checkout retries.
+- The Node platform applies `--legacy-peer-deps` only to the legacy Sifrr/uWebSockets.js integration; the supplied log's npm command lacks that flag and therefore came from an older platform Dockerfile.
+- Hashi and Apex remain deliberately excluded from active discovery: Hashi targets Nimony rather than the Nimble Nim 2 package ecosystem, and the current Apex API does not expose the request query/header functionality required by the benchmark contract.
+
+The newest supplied log still shows the old V Dockerfile fetch command, the old Caprese BearSSL setup, old ActiveJ/Ruvel source signatures, and active `nim-hashi`/`c-apex` IDs. Those lines do not match the previous revision's source tree. Stop the old engine, extract this archive into a new directory, and make sure the engine's build context points to that directory before rebuilding. Zig Dusty/Anole diagnostics were truncated in the supplied log (only error counts were shown), so those two adapters are not marked as compiler-verified and were not changed speculatively.

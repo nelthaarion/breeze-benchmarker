@@ -15,9 +15,11 @@ package publish
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"benchplatform/internal/compare"
@@ -68,7 +70,12 @@ type View struct {
 	Report      *compare.Report `json:"report"`
 }
 
-func key(ir *model.IntegrationResult) string { return ir.Kind + "/" + ir.ID }
+func key(ir *model.IntegrationResult) string {
+	if ir == nil {
+		return ""
+	}
+	return ir.Kind + "/" + ir.ID
+}
 
 // Merge returns the new snapshot: every implementation of run, plus the implementations that are still
 // registered but were not part of this run (a filtered run) and whose stored result was measured on the
@@ -77,17 +84,36 @@ func key(ir *model.IntegrationResult) string { return ir.Kind + "/" + ir.ID }
 func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
 	out := &model.Run{ID: run.ID, Status: "completed", CreatedAt: run.CreatedAt, StartedAt: run.StartedAt,
 		FinishedAt: run.FinishedAt, Config: run.Config, Environment: run.Environment, Integrations: []*model.IntegrationResult{}}
+	previous := map[string]*model.IntegrationResult{}
+	if prev != nil {
+		for _, ir := range prev.Integrations {
+			if ir != nil {
+				previous[key(ir)] = ir
+			}
+		}
+	}
 	have := map[string]bool{}
-	for _, ir := range run.Integrations {
-		have[key(ir)] = true
-		out.Integrations = append(out.Integrations, ir)
+	for _, current := range run.Integrations {
+		if current == nil {
+			continue
+		}
+		id := key(current)
+		have[id] = true
+		// A filtered run often contains only the endpoint(s) requested by the caller. When the
+		// implementation fingerprint and machine signature are unchanged, keep its other endpoint
+		// measurements. Never combine measurements across source/build/settings or environments.
+		if old := previous[id]; old != nil && current.Fingerprint != "" &&
+			current.Fingerprint == old.Fingerprint && current.EnvSig != "" && current.EnvSig == old.EnvSig {
+			current = mergeEndpoints(old, current, run.Config)
+		}
+		out.Integrations = append(out.Integrations, current)
 	}
 	if prev != nil {
 		for _, ir := range prev.Integrations {
-			if have[key(ir)] || !registered[key(ir)] {
+			if ir == nil || have[key(ir)] || !registered[key(ir)] {
 				continue
 			}
-			if ir.EnvSig != "" && ir.EnvSig == run.Environment.Signature(ir.Kind == model.SuiteORM) {
+			if run.Environment != nil && ir.EnvSig != "" && ir.EnvSig == run.Environment.Signature(ir.Kind == model.SuiteORM) {
 				out.Integrations = append(out.Integrations, ir)
 			}
 		}
@@ -100,6 +126,114 @@ func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
 		return a.ID < b.ID
 	})
 	return out
+}
+
+// selectedByRun reports whether the current run targeted the previous endpoint/connection pair.
+// Empty endpoint filters mean the full endpoint contract; connections are always explicit in RunConfig.
+func selectedByRun(cfg model.RunConfig, er *model.EndpointResult) bool {
+	if er == nil {
+		return false
+	}
+	if len(cfg.Endpoints) > 0 {
+		found := false
+		for _, endpoint := range cfg.Endpoints {
+			if endpoint == er.Endpoint {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if len(cfg.Connections) == 0 {
+		return true
+	}
+	for _, connections := range cfg.Connections {
+		if connections == er.Connections {
+			return true
+		}
+	}
+	return false
+}
+
+// endpointComplete mirrors the reuse rule at the publish boundary. It prevents an old transient
+// failure or half-written endpoint from being revived merely because a filtered run did not target it.
+func endpointComplete(er *model.EndpointResult, levels []float64) bool {
+	if er == nil {
+		return false
+	}
+	if !er.Valid {
+		for _, prefix := range []string{"serves routes outside the contract", "conformance failed", "SQL audit failed"} {
+			if strings.HasPrefix(er.InvalidReason, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	capacity := false
+	fixed := make(map[float64]bool, len(levels))
+	for _, level := range er.Levels {
+		if level == nil {
+			continue
+		}
+		if level.Kind == "capacity" {
+			capacity = true
+		} else if level.Kind == "fixed" {
+			for _, fraction := range levels {
+				if math.Abs(level.Fraction-fraction) < 1e-9 {
+					fixed[fraction] = true
+				}
+			}
+		}
+	}
+	if !capacity {
+		return false
+	}
+	for _, fraction := range levels {
+		if !fixed[fraction] {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeEndpoints combines endpoint/connection pairs from two versions of the same unchanged
+// implementation. The current run wins on duplicate pairs; previous-only pairs retain provenance.
+func mergeEndpoints(previous, current *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
+	merged := *current
+	byKey := make(map[string]*model.EndpointResult, len(current.Endpoints)+len(previous.Endpoints))
+	keyOf := func(er *model.EndpointResult) string { return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections) }
+	for _, er := range current.Endpoints {
+		if er != nil {
+			byKey[keyOf(er)] = er
+		}
+	}
+	for _, er := range previous.Endpoints {
+		if er == nil {
+			continue
+		}
+		// Previous measurements inside the requested endpoint/connection scope must not
+		// survive a failed or incomplete remeasurement. The current run wins when it has
+		// a record; otherwise the old selected pair is intentionally dropped for retry.
+		if selectedByRun(cfg, er) || !endpointComplete(er, cfg.LoadLevels) {
+			continue
+		}
+		if _, exists := byKey[keyOf(er)]; !exists {
+			byKey[keyOf(er)] = er
+		}
+	}
+	merged.Endpoints = make([]*model.EndpointResult, 0, len(byKey))
+	for _, er := range byKey {
+		merged.Endpoints = append(merged.Endpoints, er)
+	}
+	sort.Slice(merged.Endpoints, func(i, j int) bool {
+		if merged.Endpoints[i].Endpoint != merged.Endpoints[j].Endpoint {
+			return merged.Endpoints[i].Endpoint < merged.Endpoints[j].Endpoint
+		}
+		return merged.Endpoints[i].Connections < merged.Endpoints[j].Connections
+	})
+	return &merged
 }
 
 func buildSuite(snap *model.Run, suite string) (*Suite, error) {

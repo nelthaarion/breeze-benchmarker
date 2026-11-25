@@ -1,7 +1,7 @@
 # PLATFORM-OWNED. Builds ANY C framework identically; contributors cannot supply their own Dockerfile.
 # Build context (assembled by the engine): platform/ = this directory, app/ = the framework's files.
 # Slim images only: small build base, minimal runtime stage.
-ARG DEBIAN_IMAGE=debian:bookworm-slim
+ARG DEBIAN_IMAGE=debian:trixie-slim
 FROM ${DEBIAN_IMAGE} AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake pkg-config git ca-certificates zlib1g-dev \

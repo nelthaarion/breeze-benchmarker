@@ -65,9 +65,9 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 	if cfg.ProbeRate != nil {
 		probe = *cfg.ProbeRate
 	}
-	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|large=%d|max_err=%g|probe=%d|audit=%d",
+	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
 		cfg.Threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
-		cfg.PayloadValues, cfg.LargeItems, cfg.MaxErrorRate, probe, cfg.AuditCases)
+		cfg.PayloadValues, cfg.MaxErrorRate, probe, cfg.AuditCases)
 	if kind == config.KindORM {
 		fmt.Fprintf(h, "|sql=%s", sqlMode)
 	}
@@ -86,8 +86,11 @@ func fingerprint(parts ...string) string {
 
 // findEndpoint returns the stored result of one endpoint at one connection count.
 func findEndpoint(ir *model.IntegrationResult, endpoint string, conns int) *model.EndpointResult {
+	if ir == nil {
+		return nil
+	}
 	for _, er := range ir.Endpoints {
-		if er.Endpoint == endpoint && er.Connections == conns {
+		if er != nil && er.Endpoint == endpoint && er.Connections == conns {
 			return er
 		}
 	}
@@ -97,7 +100,7 @@ func findEndpoint(ir *model.IntegrationResult, endpoint string, conns int) *mode
 // fixedLevel returns the constant-rate level measured at the given fraction of the reference.
 func fixedLevel(er *model.EndpointResult, fraction float64) *model.LevelResult {
 	for _, l := range er.Levels {
-		if l.Kind == "fixed" && math.Abs(l.Fraction-fraction) < 1e-9 {
+		if l != nil && l.Kind == "fixed" && math.Abs(l.Fraction-fraction) < 1e-9 {
 			return l
 		}
 	}
@@ -117,10 +120,20 @@ func deterministicInvalid(reason string) bool {
 
 // settled reports whether a stored endpoint result is complete and final.
 func settled(er *model.EndpointResult, levels []float64) bool {
+	if er == nil {
+		return false
+	}
 	if !er.Valid {
 		return deterministicInvalid(er.InvalidReason)
 	}
-	if len(er.Levels) == 0 || er.Levels[0].Kind != "capacity" {
+	capacity := false
+	for _, level := range er.Levels {
+		if level != nil && level.Kind == "capacity" {
+			capacity = true
+			break
+		}
+	}
+	if !capacity {
 		return false
 	}
 	for _, f := range levels {

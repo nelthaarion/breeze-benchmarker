@@ -9,15 +9,6 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-type item struct {
-	ID    int      `json:"id"`
-	Name  string   `json:"name"`
-	Value int      `json:"value"`
-	Tags  []string `json:"tags"`
-}
-
-var tags = []string{"a", "b", "c"}
-
 func writeJSON(ctx *fasthttp.RequestCtx, v any) {
 	ctx.SetContentType("application/json")
 	b, _ := json.Marshal(v)
@@ -61,18 +52,6 @@ func main() {
 		id := string(ctx.Request.Header.Peek("X-Bench-Id"))
 		ctx.Response.Header.Set("X-Echo-Id", id)
 		writeJSON(ctx, map[string]string{"id": id, "name": string(ctx.Request.Header.Peek("X-Bench-Name"))})
-	})
-	r.GET("/large-json", func(ctx *fasthttp.RequestCtx) {
-		n, _ := strconv.Atoi(string(ctx.QueryArgs().Peek("n")))
-		seed, _ := strconv.Atoi(string(ctx.QueryArgs().Peek("seed")))
-		if n < 0 || n > 1_000_000 {
-			n = 0
-		}
-		items := make([]item, n)
-		for i := range items {
-			items[i] = item{ID: i, Name: "item-" + strconv.Itoa(i), Value: seed + 2*i, Tags: tags}
-		}
-		writeJSON(ctx, items)
 	})
 
 	port := os.Getenv("PORT")

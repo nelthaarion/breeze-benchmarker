@@ -3,7 +3,7 @@
 # Linux runner; intended for Docker Desktop / WSL2 on Windows.
 
 ARG GO_IMAGE=golang:1.27.4-alpine
-ARG DEBIAN_IMAGE=debian:bookworm-slim
+ARG DEBIAN_IMAGE=debian:trixie-slim
 
 # ---------------------------------------------------------
 # Go build
@@ -28,7 +28,7 @@ FROM build AS test
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go vet ./... \
-    && go test -count=1 ./...
+    && go test -p 1 -count=1 ./...
 
 # ---------------------------------------------------------
 # Go compilation
@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # ---------------------------------------------------------
 # Zrk v3.0.1
-# Zig archive is supplied locally in the Docker build context.
+# The Zig toolchain is downloaded from ziglang.org and verified against its published SHA-256.
 # ---------------------------------------------------------
 
 FROM ${DEBIAN_IMAGE} AS zrk
@@ -50,6 +50,9 @@ FROM ${DEBIAN_IMAGE} AS zrk
 ARG TARGETARCH
 ARG ZRK_REF=v3.0.1
 ARG ZIG_VERSION=0.17.1
+# SHA-256 of zig-<arch>-linux-${ZIG_VERSION}.tar.xz from https://ziglang.org/download/index.json (change together with ZIG_VERSION)
+ARG ZIG_SHA256_AMD64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+ARG ZIG_SHA256_ARM64=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
 
 # Zig's native tests require a C compiler and libc development files.
 RUN apt-get update \
@@ -64,20 +67,15 @@ RUN apt-get update \
         libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Local archive must be inside the Docker build context.
-COPY zig-x86_64-linux-0.17.1.tar.xz /tmp/zig.tar.xz
-
-# Install Zig.
+# Install Zig (amd64 and arm64), verified against the published checksum.
 RUN set -eux; \
     case "${TARGETARCH}" in \
-        amd64) ;; \
-        arm64) \
-            echo "The supplied Zig archive is x86_64; arm64 is unsupported." >&2; \
-            exit 1 ;; \
-        *) \
-            echo "Unsupported architecture: ${TARGETARCH}" >&2; \
-            exit 1 ;; \
+        amd64) zarch=x86_64;  zsha="${ZIG_SHA256_AMD64}" ;; \
+        arm64) zarch=aarch64; zsha="${ZIG_SHA256_ARM64}" ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
+    curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${zarch}-linux-${ZIG_VERSION}.tar.xz"; \
+    echo "${zsha}  /tmp/zig.tar.xz" | sha256sum -c -; \
     mkdir -p /opt/zig; \
     tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
     ln -s /opt/zig/zig /usr/local/bin/zig; \
@@ -114,7 +112,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         postgresql-client \
-        libssl3 \
+        libssl3t64 \
         util-linux \
     && rm -rf /var/lib/apt/lists/*
 
