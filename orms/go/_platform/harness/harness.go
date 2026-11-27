@@ -147,6 +147,7 @@ func Run(open func(Config) (Store, error)) {
 		log.Fatalf("store: %v", err)
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /_bench/run", directHandler(st))
 
 	mux.HandleFunc("GET /orm/single", func(w http.ResponseWriter, r *http.Request) {
 		u, err := st.Single(r.Context(), intParam(r, "id", 0))

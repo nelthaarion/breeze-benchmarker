@@ -1,0 +1,1676 @@
+diff --git a/FIXES-ORM-DIRECT.md b/FIXES-ORM-DIRECT.md
+new file mode 100644
+index 0000000..645412e
+--- /dev/null
++++ b/FIXES-ORM-DIRECT.md
+@@ -0,0 +1,63 @@
++# ORM benchmark redesign: direct Store operations
++
++## Decision and implementation
++
++The ORM suite previously executed its shared HTTP harness with Zrk and swept the framework HTTP connection counts. That measured a combined HTTP/JSON/ORM stack and conflated operation concurrency with HTTP connections.
++
++ORM mode now branches before invoking the framework load generator. A single POST control command asks the platform-owned Go or Node driver to run in-process Store operations for a complete window. There is no HTTP request, route lookup, request JSON parse or response serialization for individual measured operations. Adapters keep their existing Store APIs. Framework mode retains Zrk.
++
++### Configuration and orchestration
++
++- `-orm-concurrency N` / JSON `orm_concurrency`: one operation concurrency, default 10, range 1–1024. This is independent of the fixed database pool budget.
++- HTTP `connections` sweeps remain framework-only; execution, progress counts, partial reuse, publication and coverage use the single ORM concurrency.
++- `benchd plan -kind orm -orm-concurrency N` inspects that ORM concurrency and does not accept old HTTP ORM endpoints as direct coverage.
++- Zrk executable/version validation is deferred until a run actually selects a framework. ORM-only runs do not require a working Zrk binary or its version file. The distributed runner image may still include Zrk for framework support.
++- Method version 8, kit digests and direct-driver identity prevent reuse of old HTTP ORM measurements. ORM signatures no longer depend on unused Zrk version/CPU placement. Framework environment signature formatting is preserved.
++
++### Workload and measurements
++
++- Phase A: closed-loop operation capacity at the single declared concurrency. Its latency remains unavailable for comparison.
++- Phase B: common fixed offered operations/s at configured fractions of the slowest valid capacity, with bounded in-flight operations. Latency starts at the scheduled time, includes scheduling/pool queueing, Store work and lightweight return checks, and ends after completion. Under-delivery below 97% makes fixed-rate latency unavailable.
++- Both drivers use the same uint32 xorshift/mixing and endpoint distributions. A shared test vector verifies the generator in both languages.
++- A bounded geometric histogram reports p50/p90/p95/p99 from the same window, with bucket upper-bound error at most 1%. This is not Zrk's HDR histogram and is labeled accordingly.
++- Input construction and aggregation still cost CPU/throughput but are outside closed-loop operation latency. Direct-driver work is inside the SUT process, so resource and allocation measurements include it.
++- One Node process owns one complete fixed database pool and asynchronous worker set; Go owns one Store/pool and goroutines. This deliberately replaces Node ORM clustering. It is a native-runtime comparison, **not equal CPU parallelism**. Framework Node clustering is untouched.
++- The existing HTTP audit routes remain available for randomized preflight conformance and SQL audits. They are not concurrent probes in the direct measurement. Direct operations perform lightweight result/affected-row checks rather than pretending HTTP probes ran during direct load.
++
++### Correctness, mutation and SQL
++
++- Mutating endpoints reset before warm-up and again before measurement. Failed mutation warm-up leaves the session dirty for the next reset.
++- DELETE uses unique scratch ids per window. Exhaustion is an explicit failure; drivers never wrap ids and benchmark already-deleted rows.
++- Warm-up errors fail the round. Measured errors are recorded for validity/error-rate checks.
++- When SQL audit is enabled, exact application-role pg_stat_statements snapshots bracket the entire drained measured invocation. There are no concurrent HTTP probes to estimate/subtract. Canonical query, statement-count and rows-per-statement checks remain active.
++- CPU/memory/energy sampling uses the driver-reported measurement timestamps; raw direct summaries are retained through the existing artifact path.
++
++### Reporting compatibility
++
++For `kind=orm`, legacy JSON keys retain their shape but have operation semantics:
++
++| Existing key | Direct ORM meaning |
++|---|---|
++| `connections` | operation concurrency |
++| `requests` | completed/failed operation attempts |
++| `throughput_rps` | successful operations/s |
++| `target_rps` | offered operations/s |
++
++ORM endpoint method is `DIRECT`; paths identify Store operations. Direct metric provenance and operation units propagate into aggregates. Dashboard capacity/concurrency labeling and methodology explain the difference. This avoids breaking existing consumers while explicitly identifying the new measurement method.
++
++## Verification performed
++
++- Full engine `go vet ./...` and `go test -p 1 -count=1 ./...`: PASS.
++- Engine runner/publish/model race tests: PASS.
++- Dashboard `go vet ./...` and `go test -count=1 ./...`: PASS.
++- Isolated Go harness module, `go test -race -count=1 ./...`: PASS (all eight operations, monotonic percentiles, scratch exhaustion, cancellation, shared RNG vector).
++- Node direct-driver tests: 12/12 PASS (all eight operations, RNG vector, bad result counting, scratch exhaustion, cancellation).
++- Node harness/launcher syntax checks: PASS.
++- Runner regression tests verify one HTTP control request per window, direct dispatch without a configured Zrk/platform executor, independent ORM concurrency, suite-specific signatures and malformed-summary rejection.
++- `git diff --check`: PASS.
++
++Full verification log: `/home/user/orm-verification.log`.
++
++## Limits
++
++No Docker CLI/daemon is available in this workspace. Real database/container integration, pg_stat_statements behavior against live ORM adapters, sustained scratch sizing, end-to-end resource alignment and performance numbers have **not** been validated here. Driver tests use fake Stores; the engine control-plane test uses an HTTP fixture. No actual ORM speedup or ranking is claimed. Run the ORM suite on the intended Docker/PostgreSQL host before publishing benchmark numbers.
+diff --git a/README.md b/README.md
+index 1affeb0..fe1b7d8 100644
+--- a/README.md
++++ b/README.md
+@@ -162,19 +162,57 @@ replacing the dataset with a one-implementation result. `benchd plan` can be run
+ inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
+ 
+ Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
+-endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
++endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
+ payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+ `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+ 
++## Direct ORM benchmarking
++
++ORMs **do not use Zrk**. The Go/Node platform kits invoke the existing Store methods in-process;
++one HTTP control request starts a whole warm-up or measured window and returns its aggregate.
++HTTP routing, per-operation body parsing and response serialization are not part of measured operations.
++HTTP endpoints remain for pre-run conformance audits only. Framework benchmarks still use Zrk unchanged.
++
++```sh
++benchd run -suites orm -orms go-gorm -orm-concurrency 10
++benchd plan -kind orm -orm-concurrency 10
++```
++
++`orm_concurrency` (JSON) / `-orm-concurrency` (CLI) is one number, default **10**; `connections`
++and `threads` apply only to framework load generation. `BENCH_DB_POOL_SIZE` remains the fixed database
++pool budget, independent of operation concurrency. Planning, progress, reuse and publication use the
++single ORM concurrency, never the framework connection sweep.
++
++* Phase A measures closed-loop operation capacity. Phase B offers the same operations/s to each ORM at
++  fractions of the slowest valid capacity, with at most the declared number of operations in flight.
++* Scheduled latency includes scheduler/pool queueing, the Store call and lightweight result checks.
++  Input preparation is excluded from closed-loop latency. Driver overhead is included in throughput,
++  CPU, allocation and energy costs; this is not pure database execution time.
++* One bounded geometric histogram supplies p50/p90/p95/p99 simultaneously (bucket upper-bound error
++  at most 1%). Closed-loop latency is not compared. If fewer than 97% of scheduled operations start,
++  fixed-rate latency is unavailable rather than reported as coordinated-omission-corrected.
++* Both languages use the same uint32 input generator. Go uses goroutines; Node uses asynchronous
++  workers in **one process**, owning one pool. This is explicitly a native-runtime comparison, not
++  equal CPU parallelism; Node ORM mode no longer uses cluster workers.
++* Mutation data resets before warm-up and again before measurement. DELETE ids are unique per window;
++  exhausting reserved scratch rows fails the run rather than benchmarking already-deleted rows.
++* Existing randomized HTTP audits remain preflight checks; they are not probes during direct load.
++  Direct operations check lightweight return invariants; SQL snapshots bracket the drained measurement
++  with no concurrent HTTP queries. Canonical SQL and rows/calls-per-operation checks remain enforced.
++* Method version 8, kit hashes and driver identity invalidate previous HTTP ORM measurements. The
++  legacy JSON keys `connections`, `requests`, `throughput_rps` and `target_rps` remain for compatibility:
++  for `kind=orm`, they mean operation concurrency, operations, operations/s and target operations/s.
++  Endpoints report `method=DIRECT`, metrics carry direct-driver provenance and operation units.
++
+ ## Whole-machine benchmarking
+ 
+ No implementation is limited to a number of CPU cores (`--cpus`) or pinned to particular cores by default, so each one
+ can use everything the machine has. To keep that comparison fair across runtimes:
+ 
+-* **Node.js** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
++* **Node.js framework** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
+   single-threaded runtime is not compared with multi-core Go. Contributors may not use `cluster`/threads themselves.
+-* **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections *in total*; the Node launcher splits
+-  them across its workers.
++* **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections in its single Store-owned pool.
++  Node direct mode uses async workers rather than cluster; see the methodology above.
+ * **Zrk threads** scale with the machine (half the logical CPUs, 2-16). Zrk `-t` controls OS-thread parallelism independently
+   of `-c`, the total connection count; it does not divide connections or drop a remainder.
+ * Memory stays capped (default 2 GB) for every implementation. To deliberately emulate a smaller machine set
+diff --git a/dashboard/compare.go b/dashboard/compare.go
+index 19376df..7037757 100644
+--- a/dashboard/compare.go
++++ b/dashboard/compare.go
+@@ -249,7 +249,9 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
+ 	if len(explicit) == 0 {
+ 		explicit = []string{"-"}
+ 	}
+-	keep := st.with(func(s *state) { s.Conns, s.Level, s.Impl, s.Endpoint, s.Metric = rep.Connections, rep.Level, explicit, ep.Endpoint, metric.Key })
++	keep := st.with(func(s *state) {
++		s.Conns, s.Level, s.Impl, s.Endpoint, s.Metric = rep.Connections, rep.Level, explicit, ep.Endpoint, metric.Key
++	})
+ 
+ 	toggle := func(id string) string {
+ 		var next []string
+@@ -410,8 +412,12 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
+ 		}
+ 		lat = append(lat, g)
+ 	}
++	latencyNote := "Coordinated-omission-corrected, at the same offered load for every implementation. Lower is better."
++	if suite == "orm" {
++		latencyNote = "Direct Store operations, measured from scheduled start to completion at the same offered operations/s; includes queueing and lightweight result checks. No per-operation HTTP. Lower is better."
++	}
+ 	latencyBox := ChartBox{ID: "c-latency", Kind: "grouped", Wide: len(sel) < 2, Title: "Latency percentiles · " + ep.Name,
+-		Note: "Coordinated-omission-corrected, at the same offered load for every implementation. Lower is better.",
++		Note: latencyNote,
+ 		Data: payload(map[string]any{"metric": "Latency", "unit": "ms", "higher": false, "series": series, "groups": lat})}
+ 
+ 	// 4. profile: every metric scaled so the best of the selection is 100
+diff --git a/dashboard/viewmodels.go b/dashboard/viewmodels.go
+index b1dcc9b..d366263 100644
+--- a/dashboard/viewmodels.go
++++ b/dashboard/viewmodels.go
+@@ -475,7 +475,13 @@ func ormOnly(key string) bool {
+ // metricsFor lists the metrics a suite has (frameworks have no database).
+ func metricsFor(suite string) []metricCol {
+ 	if suite == "orm" {
+-		return allMetrics
++		out := append([]metricCol(nil), allMetrics...)
++		out[0].Unit = "ops/s"
++		out[0].Label = "Operation capacity"
++		for i := range out {
++			out[i].Unit = strings.ReplaceAll(out[i].Unit, "request", "operation")
++		}
++		return out
+ 	}
+ 	var out []metricCol
+ 	for _, m := range allMetrics {
+@@ -577,7 +583,11 @@ func tabs(path string, rep *Report, st state) (langs, levels, conns []Tab) {
+ 	if len(rep.ConnOptions) > 1 {
+ 		for _, c := range rep.ConnOptions {
+ 			c := c
+-			conns = append(conns, Tab{fmt.Sprintf("%d connections", c), st.with(func(s *state) { s.Conns = c }).URL(path), c == rep.Connections})
++			label := fmt.Sprintf("%d connections", c)
++			if rep.Suite == "orm" {
++				label = fmt.Sprintf("%d concurrent operations", c)
++			}
++			conns = append(conns, Tab{label, st.with(func(s *state) { s.Conns = c }).URL(path), c == rep.Connections})
+ 		}
+ 	}
+ 	return
+diff --git a/dashboard/views/about.html b/dashboard/views/about.html
+index 263a666..56e5e04 100644
+--- a/dashboard/views/about.html
++++ b/dashboard/views/about.html
+@@ -3,17 +3,18 @@
+   <div class="page-head">
+     <p class="crumbs"><a href="/">Overview</a> / How it works</p>
+     <p class="eyebrow"><i></i>Methodology</p><h1>How the numbers are produced</h1>
++<p><strong>ORM methodology (orm-direct-v1):</strong> ORMs use in-process Store calls, not Zrk or per-operation HTTP. One concurrency (default 10) and a fixed database pool replace the HTTP connection sweep. Capacity uses a closed loop; fixed-load latency measures scheduled start to completion, including queueing and lightweight result checks. A missed schedule makes latency unavailable. Go uses goroutines; Node uses asynchronous workers in one process, not cluster workers. Resource measurements include the in-process driver. The Zrk details below apply only to framework benchmarks.</p>
+     <p class="sub">The rules every framework and ORM is held to, and the reasoning behind them.</p>
+   </div>
+ <div class="prose">
+   <h2>Layout</h2>
+-  <p><code>frameworks/&lt;language&gt;/&lt;framework&gt;/</code> and <code>orms/&lt;language&gt;/&lt;orm&gt;/</code>. A language's <code>_platform/</code> directory is owned by the maintainers: it holds the Dockerfile, the lint rules and (for ORMs) the shared HTTP harness. A framework contains only the same 8 routes with the same parameters; an ORM contains only a data-access class.</p>
++  <p><code>frameworks/&lt;language&gt;/&lt;framework&gt;/</code> and <code>orms/&lt;language&gt;/&lt;orm&gt;/</code>. A language's <code>_platform/</code> directory is owned by the maintainers: it holds the Dockerfile, the lint rules and (for ORMs) the shared direct driver and HTTP audit/control harness. A framework contains only the same 8 routes with the same parameters; an ORM contains only a data-access class.</p>
+ 
+   <h2>Load generation</h2>
+   <p><b>Zrk v3.0.1</b> drives HTTP/1.1 traffic. Phase&nbsp;A uses <code>--closed</code> to measure each implementation's achieved throughput ceiling at a fixed connection count. That mode is deliberately <i>not</i> coordinated-omission corrected, so its latency is not shown or compared. Phase&nbsp;B uses a fixed offered rate (<code>-R</code>) at fractions of the <i>slowest</i> valid implementation's capacity; Zrk measures latency from the scheduled send time and corrects coordinated omission. CPU, memory, energy and database readings are cut to the actual measured window.</p>
+ 
+   <h2>The whole machine, for everyone</h2>
+-  <p>No implementation is limited to a number of CPU cores or pinned to particular ones. Go servers use every core they are given; Node.js servers are started by the platform with one worker per core, so a single-threaded runtime is not compared against a multi-core one. The load generator's thread count scales with the machine. Memory is capped at the same value for every implementation, and every ORM gets the same total number of database connections whatever its language.</p>
++  <p>No implementation is limited to a number of CPU cores or pinned to particular ones. Go servers use every core they are given; Node.js framework servers use cluster workers. Direct ORM benchmarks intentionally use one Store/pool owner: asynchronous workers in one Node process or goroutines in one Go process. This is a native-runtime comparison, not equal CPU parallelism; CPU metrics include the driver. The load generator's thread count scales with the machine. Memory is capped at the same value for every implementation, and every ORM gets the same total number of database connections whatever its language.</p>
+ 
+   <h2>Same queries for every ORM</h2>
+   <p>The canonical SQL lives in <code>orms/queries.yaml</code>. PostgreSQL itself is the witness: <code>pg_stat_statements</code> (restricted to an unprivileged role) shows what each ORM executed, and every statement is reduced to a fingerprint of its generic <code>EXPLAIN</code> plan. Quoting, aliases and parameter style do not matter; tables, columns, predicates, ordering and limits do. Statement counts per request and rows per statement must match too, which exposes caching and N+1 queries.</p>
+@@ -24,7 +25,7 @@
+     <li><b>Static lint</b> from the language kit: allowed file types, flat layout, no process/syscall/unsafe/GC-tuning APIs, no reading other environment variables, no references to the load generator.</li>
+     <li><b>Only the contract's routes:</b> random paths, the other suite's routes, <code>/health</code>, <code>/metrics</code> and wrong methods must all answer 404/405.</li>
+     <li><b>Randomised inputs:</b> every request uses unpredictable parameters and bodies with exactly one correct answer, so canned or cached responses fail.</li>
+-    <li><b>Probes under load:</b> checked requests, indistinguishable from Zrk HTTP/1.1 traffic (Host plus the endpoint's custom headers), run next to the load; one wrong answer invalidates the result.</li>
++    <li><b>Framework probes under load:</b> checked requests, indistinguishable from Zrk HTTP/1.1 traffic (Host plus the endpoint's custom headers), run next to the load; one wrong answer invalidates the result.</li>
+     <li><b>Sandbox:</b> no internet, read-only filesystem, no capabilities, a fixed memory limit, and an unprivileged database role (no DDL, no temp tables, no session tuning that the audit does not see).</li>
+     <li><b>Review gate:</b> every new or changed implementation passes the same checks automatically in CI before it can be merged, and platform-owned files cannot change in the same pull request.</li>
+     <li><b>Provenance:</b> each result records the source SHA-256, image id, runtime and dependency versions reported by the image itself, and when it was measured. An implementation whose source, platform files, dependencies, settings and machine have not changed keeps its numbers instead of being measured again.</li>
+diff --git a/engine/cmd/benchd/main.go b/engine/cmd/benchd/main.go
+index 1b8ce12..e9bb5f0 100644
+--- a/engine/cmd/benchd/main.go
++++ b/engine/cmd/benchd/main.go
+@@ -20,7 +20,6 @@ import (
+ 	"log/slog"
+ 	"net/http"
+ 	"os"
+-	"os/exec"
+ 	"os/signal"
+ 	"path/filepath"
+ 	"sort"
+@@ -56,7 +55,8 @@ usage:
+ run flags:
+   -mode partial|full       partial (default) measures only what changed; full measures everything
+   -suites framework,orm    -frameworks go-gin,...   -orms go-gorm,...   -languages go,node   -endpoints json,query
+-  -connections 64,256      -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
++  -connections 64,256      framework HTTP sweep; -orm-concurrency N (default 10) direct ORM operations
++  -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
+   -load-levels 0.5,0.9     -cooldown SECONDS   -probe-rate N   -audit-cases N   -sql-audit enforce|report|off
+   -seed N                  -config FILE.json (a run configuration; flags override it)
+   -no-publish              keep the results with the run, but do not update results.json
+@@ -94,22 +94,6 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
+ 		return e, nil
+ 	}
+ 
+-	zrkPath, err := exec.LookPath(cfg.ZrkBin)
+-	if err != nil {
+-		return nil, fmt.Errorf("Zrk binary not found: %s: %w", cfg.ZrkBin, err)
+-	}
+-	versionOutput, err := exec.CommandContext(ctx, zrkPath, "--version").CombinedOutput()
+-	if err != nil {
+-		return nil, fmt.Errorf("cannot execute Zrk --version: %w: %s", err, strings.TrimSpace(string(versionOutput)))
+-	}
+-	versionFile, err := os.ReadFile(cfg.ZrkVersionFile)
+-	if err != nil {
+-		return nil, fmt.Errorf("cannot read Zrk version file %s: %w", cfg.ZrkVersionFile, err)
+-	}
+-	version := strings.TrimSpace(string(versionFile))
+-	if version != platform.RequiredZrkVersion || !strings.Contains(string(versionOutput), version) {
+-		return nil, fmt.Errorf("Zrk version mismatch: required %s, version file %q, binary reports %q", platform.RequiredZrkVersion, version, strings.TrimSpace(string(versionOutput)))
+-	}
+ 	d := sysmetrics.NewDocker(cfg.DockerSock)
+ 	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
+ 	rapl, reason := sysmetrics.OpenRAPL(cfg.RAPLPath)
+@@ -313,6 +297,7 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
+ 	languages := fs.String("languages", "", "")
+ 	endpoints := fs.String("endpoints", "", "")
+ 	conns := fs.String("connections", "", "")
++	ormConcurrency := fs.Int("orm-concurrency", 0, "direct ORM operations in flight (default 10); independent of HTTP connections")
+ 	threads := fs.Int("threads", 0, "")
+ 	duration := fs.Int("duration", 0, "")
+ 	rounds := fs.Int("rounds", 0, "")
+@@ -359,6 +344,9 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
+ 	if set["endpoints"] {
+ 		cfg.Endpoints = splitList(*endpoints)
+ 	}
++	if set["orm-concurrency"] {
++		cfg.ORMConcurrency = *ormConcurrency
++	}
+ 	if set["connections"] {
+ 		v, err := splitInts(*conns)
+ 		if err != nil {
+@@ -603,11 +591,16 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
+ 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+ 	kind := fs.String("kind", "", "framework or orm; empty means both")
+ 	id := fs.String("id", "", "implementation id, e.g. go-breeze")
+-	conns := fs.String("connections", "64", "comma-separated connection counts to inspect")
++	conns := fs.String("connections", "64", "framework HTTP connection counts to inspect")
++	ormConcurrency := fs.Int("orm-concurrency", 10, "direct ORM concurrency to inspect")
+ 	levels := fs.String("load-levels", "0.5,0.9", "fixed-rate levels that must be present")
+ 	if err := fs.Parse(args); err != nil {
+ 		return 2
+ 	}
++	if *ormConcurrency < 1 || *ormConcurrency > 1024 {
++		fmt.Fprintln(os.Stderr, "-orm-concurrency must be 1..1024")
++		return 2
++	}
+ 	if *kind != "" && *kind != config.KindFramework && *kind != config.KindORM {
+ 		fmt.Fprintln(os.Stderr, "-kind must be framework or orm")
+ 		return 2
+@@ -627,7 +620,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
+ 		fmt.Fprintln(os.Stderr, err)
+ 		return 1
+ 	}
+-	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels)
++	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels, *ormConcurrency)
+ 	if err != nil {
+ 		fmt.Fprintln(os.Stderr, err)
+ 		return 1
+@@ -651,7 +644,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
+ 	} else {
+ 		fmt.Printf("snapshot: %s (%d implementations)\n", snapshot.ID, len(snapshot.Integrations))
+ 	}
+-	fmt.Printf("coverage matrix: connections=%v, fixed-load-levels=%v\n", connections, loadLevels)
++	fmt.Printf("coverage matrix: framework-connections=%v, fixed-load-levels=%v, orm-concurrency=%d\n", connections, loadLevels, *ormConcurrency)
+ 	for _, item := range coverage {
+ 		fmt.Printf("%-9s %-24s %-7s %d/%d complete", item.Kind, item.ID, item.State, item.Present, item.Total)
+ 		if item.Invalid > 0 {
+diff --git a/engine/internal/loadresult/result.go b/engine/internal/loadresult/result.go
+new file mode 100644
+index 0000000..12e90a3
+--- /dev/null
++++ b/engine/internal/loadresult/result.go
+@@ -0,0 +1,33 @@
++package loadresult
++
++// Result carries one measurement from either the framework load generator or direct ORM driver. Latencies are in microseconds.
++// They are coordinated-omission corrected for scheduled (-R) runs; --closed is deliberately
++// marked uncorrected because that mode has no offered schedule to correct against.
++type Result struct {
++	Raw                                  string
++	Requests                             int64
++	NonOK                                int64
++	Bytes                                int64
++	Connect                              int64
++	Read                                 int64
++	Write                                int64
++	Timeout                              int64
++	Deadline                             int64
++	DurationUS                           int64
++	RPS                                  float64
++	RateRatio                            float64
++	ErrorRate                            float64
++	HasErrorRate                         bool
++	MaxScheduleLagUS                     float64
++	WorkloadShare                        float64
++	MinUS                                float64
++	MaxUS                                float64
++	MeanUS                               float64
++	StdevUS                              float64
++	P50, P75, P90, P95, P99, P999, P9999 float64
++	Corrected                            bool
++	CPUSeconds                           float64
++}
++
++func (r Result) SocketErrors() int64 { return r.Connect + r.Read + r.Write + r.Timeout + r.Deadline }
++func (r Result) Errors() int64       { return r.NonOK + r.SocketErrors() }
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index 451f06f..26ad027 100644
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -93,6 +93,7 @@ type RunConfig struct {
+ 	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
+ 	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
+ 	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
++	ORMConcurrency int       `json:"orm_concurrency,omitempty"`  // direct operations in flight, default 10; never an HTTP sweep
+ 	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [64])
+ 	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
+ 	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 10-second warm-up (default 15)
+@@ -145,6 +146,12 @@ func (c *RunConfig) Normalize() error {
+ 			return fmt.Errorf("unknown suite %q (want %q or %q)", s, SuiteFramework, SuiteORM)
+ 		}
+ 	}
++	if c.ORMConcurrency == 0 {
++		c.ORMConcurrency = 10
++	}
++	if c.ORMConcurrency < 1 || c.ORMConcurrency > 1024 {
++		return fmt.Errorf("orm_concurrency must be 1..1024")
++	}
+ 	if len(c.Connections) == 0 {
+ 		c.Connections = []int{64}
+ 	}
+@@ -302,8 +309,11 @@ func (e *Environment) Signature(withDB bool) string {
+ 		return ""
+ 	}
+ 	h := sha256.New()
+-	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
+-		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
++	if !withDB {
++		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
++	} else {
++		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v1", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
++	}
+ 	if withDB {
+ 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
+ 	}
+@@ -431,3 +441,19 @@ type RoundResult struct {
+ 	LoadgenMaxScheduleLagUS float64 `json:"loadgen_max_schedule_lag_us,omitempty"`
+ 	LoadgenWorkloadShare    float64 `json:"loadgen_workload_share,omitempty"`
+ }
++
++// ConnectionsFor returns HTTP connection counts for frameworks, but exactly one operation
++// concurrency for ORMs. Connections remains the legacy result field; it is not a DB pool size.
++func (c RunConfig) ConnectionsFor(kind string) []int {
++	if kind == SuiteORM {
++		n := c.ORMConcurrency
++		if n == 0 {
++			n = 10
++		}
++		return []int{n}
++	}
++	if len(c.Connections) == 0 {
++		return []int{64}
++	}
++	return c.Connections
++}
+diff --git a/engine/internal/publish/publish.go b/engine/internal/publish/publish.go
+index c729bc3..db64e4f 100644
+--- a/engine/internal/publish/publish.go
++++ b/engine/internal/publish/publish.go
+@@ -201,6 +201,9 @@ func endpointComplete(er *model.EndpointResult, levels []float64) bool {
+ // mergeEndpoints combines endpoint/connection pairs from two versions of the same unchanged
+ // implementation. The current run wins on duplicate pairs; previous-only pairs retain provenance.
+ func mergeEndpoints(previous, current *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
++	if current.Kind == model.SuiteORM {
++		cfg.Connections = cfg.ConnectionsFor(model.SuiteORM)
++	}
+ 	merged := *current
+ 	byKey := make(map[string]*model.EndpointResult, len(current.Endpoints)+len(previous.Endpoints))
+ 	keyOf := func(er *model.EndpointResult) string { return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections) }
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index c2f351b..55620bf 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -8,6 +8,7 @@ import (
+ 	"strconv"
+ 	"time"
+ 
++	"benchplatform/internal/loadresult"
+ 	"benchplatform/internal/model"
+ 	"benchplatform/internal/probe"
+ 	"benchplatform/internal/spec"
+@@ -46,7 +47,7 @@ func markUnavailable(m map[string]model.Metric, keys []string, reason string) {
+ }
+ 
+ type roundInput struct {
+-	res        zrk.Result
++	res        loadresult.Result
+ 	t0, t1     time.Time // measured Zrk process wall-clock span
+ 	smp        *sampler
+ 	probes     model.ProbeStats
+@@ -274,6 +275,9 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ // invoke runs one round. Zrk failures are surfaced directly; malformed or missing machine-readable
+ // artifacts fail the round rather than being parsed from human-readable output.
+ func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
++	if s.suite == model.SuiteORM {
++		return r.invokeDirectORM(ctx, s, ep, conns, rate)
++	}
+ 	return r.invokeOnce(ctx, s, ep, conns, rate)
+ }
+ 
+@@ -393,13 +397,13 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
+ 	return rr, nil
+ }
+ 
+-// saveRaw keeps the native Zrk JSON summary, NDJSON timeseries, HdrHistogram file and console output.
++// saveRaw keeps the native driver summary (and framework Zrk series/histogram/console output).
+ func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw string, smp *sampler) string {
+ 	rel := fmt.Sprintf("%s/%s/%s_c%d_r%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rate, s.n)
+ 	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: cpu=%d mem=%d energy=%d alloc=%d db=%d\n",
+ 		len(smp.cpu), len(smp.mem), len(smp.energy), len(smp.allocs), len(smp.db))))
+ 	if err != nil {
+-		r.Log.Error("saving raw Zrk output", "err", err)
++		r.Log.Error("saving raw driver output", "err", err)
+ 		return ""
+ 	}
+ 	return name
+@@ -426,6 +430,12 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult)
+ 			}
+ 		}
+ 		ag := model.Aggregated{Unit: model.Units[key], Rounds: len(vals)}
++		for _, rd := range rounds {
++			if mt, ok := rd.Metrics[key]; ok && mt.Unit != "" {
++				ag.Unit = mt.Unit
++				break
++			}
++		}
+ 		if len(vals) > 0 {
+ 			sm := stats.Summarize(vals)
+ 			ag.Available, ag.Source, ag.Summary = true, source, &sm
+diff --git a/engine/internal/runner/orm.go b/engine/internal/runner/orm.go
+new file mode 100644
+index 0000000..2e88dd8
+--- /dev/null
++++ b/engine/internal/runner/orm.go
+@@ -0,0 +1,211 @@
++package runner
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"strings"
++	"time"
++
++	"benchplatform/internal/loadresult"
++	"benchplatform/internal/model"
++	"benchplatform/internal/spec"
++	"benchplatform/internal/sqlaudit"
++)
++
++const srcORM = "orm-direct-v1: in-process Store operations; fixed-rate schedule-to-completion latency; geometric histogram <=1% bucket error; no per-operation HTTP/JSON"
++
++type ormCommand struct {
++	Endpoint    string `json:"endpoint"`
++	DurationMS  int    `json:"duration_ms"`
++	Concurrency int    `json:"concurrency"`
++	Rate        int    `json:"rate"`
++	Seed        uint32 `json:"seed"`
++	Nonce       string `json:"nonce"`
++	ScratchRows int    `json:"scratch_rows"`
++}
++
++type ormSummary struct {
++	Driver     string  `json:"driver"`
++	StartNS    int64   `json:"start_ns"`
++	EndNS      int64   `json:"end_ns"`
++	DurationUS int64   `json:"duration_us"`
++	Operations int64   `json:"operations"`
++	Errors     int64   `json:"errors"`
++	MeanUS     float64 `json:"mean_us"`
++	P50        float64 `json:"p50_us"`
++	P90        float64 `json:"p90_us"`
++	P95        float64 `json:"p95_us"`
++	P99        float64 `json:"p99_us"`
++	RateRatio  float64 `json:"rate_ratio"`
++	MaxLagUS   float64 `json:"max_lag_us"`
++	FirstError string  `json:"first_error"`
++}
++
++func requestORM(ctx context.Context, addr string, c ormCommand) (ormSummary, []byte, error) {
++	var result ormSummary
++	body, err := json.Marshal(c)
++	if err != nil {
++		return result, nil, err
++	}
++	cctx, cancel := context.WithTimeout(ctx, time.Duration(c.DurationMS)*time.Millisecond+30*time.Second)
++	defer cancel()
++	req, err := http.NewRequestWithContext(cctx, "POST", "http://"+addr+"/_bench/run", bytes.NewReader(body))
++	if err != nil {
++		return result, nil, err
++	}
++	req.Header.Set("Content-Type", "application/json")
++	resp, err := oneShot.Do(req)
++	if err != nil {
++		return result, nil, err
++	}
++	defer resp.Body.Close()
++	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++	if err != nil {
++		return result, data, err
++	}
++	if resp.StatusCode != 200 {
++		return result, data, fmt.Errorf("ORM control response %d: %s", resp.StatusCode, data)
++	}
++	if err = json.Unmarshal(data, &result); err != nil {
++		return result, data, err
++	}
++	if err = validateORMSummary(result, c); err != nil {
++		return result, data, err
++	}
++	return result, data, nil
++}
++
++func validateORMSummary(s ormSummary, c ormCommand) error {
++	if s.Driver != "orm-direct-v1" || s.StartNS <= 0 || s.EndNS <= s.StartNS || s.DurationUS <= 0 || s.Operations <= 0 || s.Errors < 0 || s.Errors > s.Operations {
++		return fmt.Errorf("invalid direct ORM result: %+v", s)
++	}
++	if span := float64(s.EndNS-s.StartNS) / 1000; span < float64(s.DurationUS)*.99 || span > float64(s.DurationUS)*1.01 {
++		return fmt.Errorf("ORM summary duration disagrees with measurement window")
++	}
++	if s.Errors < s.Operations && (s.P50 <= 0 || s.P90 < s.P50 || s.P95 < s.P90 || s.P99 < s.P95) {
++		return fmt.Errorf("invalid ORM percentile distribution")
++	}
++	return nil
++}
++
++// invokeDirectORM does not execute Zrk. HTTP carries just the start command and final
++// aggregate, outside the in-process operation loop. The command waits for in-flight work
++// to drain before returning; exact SQL snapshots bracket that entire measured invocation.
++func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoint, concurrency, rate int) (model.RoundResult, error) {
++	cfg := s.run.Config
++	s.n++
++	c := ormCommand{Endpoint: ep.ID, Concurrency: concurrency, Rate: rate, Seed: uint32(cfg.Seed), Nonce: fmt.Sprintf("%s-%d", s.run.ID, s.n)}
++	if ep.ID == "orm_delete" {
++		budget := rate
++		if budget <= 0 {
++			budget = 50000
++		}
++		c.ScratchRows = min(max(budget*(cfg.DurationSec+warmupSec+15), 100000), 3000000)
++	}
++	if ep.Mutating || s.dirty {
++		if err := r.resetDB(ctx, c.ScratchRows); err != nil {
++			return model.RoundResult{}, err
++		}
++		s.dirty = false
++	}
++	if ep.Mutating {
++		s.dirty = true
++	} // even a failed warm-up can have committed mutations
++	warm := c
++	warm.DurationMS = warmupSec * 1000
++	warm.Nonce += "-warmup"
++	if w, _, err := requestORM(ctx, s.addr, warm); err != nil {
++		return model.RoundResult{}, fmt.Errorf("direct ORM warm-up: %w", err)
++	} else if w.Errors > 0 {
++		return model.RoundResult{}, fmt.Errorf("direct ORM warm-up: %s", w.FirstError)
++	}
++	if ep.Mutating {
++		s.dirty = true
++		if err := r.resetDB(ctx, c.ScratchRows); err != nil {
++			return model.RoundResult{}, err
++		}
++		s.dirty = false
++	}
++	var before []sqlaudit.Stmt
++	audit := s.sqlMode != "off"
++	if audit {
++		if r.DB == nil {
++			return model.RoundResult{}, fmt.Errorf("direct ORM SQL audit unavailable")
++		}
++		var err error
++		before, err = r.DB.Snapshot(ctx)
++		if err != nil {
++			return model.RoundResult{}, err
++		}
++	}
++	stop := r.startSampler(ctx, s.cname, s.stats, audit)
++	c.DurationMS = cfg.DurationSec * 1000
++	result, raw, err := requestORM(ctx, s.addr, c)
++	end := time.Now()
++	if err == nil {
++		end = time.Unix(0, result.EndNS)
++	}
++	smp := stop(end)
++	if ep.Mutating {
++		s.dirty = true
++	}
++	if err != nil {
++		return model.RoundResult{}, err
++	}
++	start := time.Unix(0, result.StartNS)
++	// Reuse resource-metric conversion, not the Zrk executable or HTTP workload path.
++	native := loadresult.Result{Requests: result.Operations, NonOK: result.Errors, DurationUS: result.DurationUS,
++		MeanUS: result.MeanUS, P50: result.P50, P90: result.P90, P95: result.P95, P99: result.P99,
++		RateRatio: result.RateRatio, MaxScheduleLagUS: result.MaxLagUS, Corrected: rate > 0}
++	idle, haveIdle := 0.0, false
++	if a := s.ir.Audit; a != nil && a.IdlePower.Available && a.IdlePower.Value != nil {
++		idle, haveIdle = *a.IdlePower.Value, true
++	}
++	rr, _, _ := buildRound(roundInput{res: native, t0: start, t1: end, smp: smp, rapl: r.RAPL != nil, raplReason: r.RAPLReason, withDB: true, idleW: idle, haveIdle: haveIdle})
++	rr.RawFile = r.saveRaw(s, ep, concurrency, rate, string(raw), smp)
++	for key, m := range rr.Metrics {
++		m.Unit = strings.ReplaceAll(m.Unit, "request", "operation")
++		if key == model.MThroughput {
++			m.Unit = "ops/s"
++		}
++		if m.Source == srcZrk {
++			m.Source = srcORM
++		}
++		m.Reason = strings.ReplaceAll(m.Reason, "Zrk", "direct ORM driver")
++		if rate <= 0 && (key == model.MLatAvg || key == model.MLatP50 || key == model.MLatP90 || key == model.MLatP95 || key == model.MLatP99) {
++			m.Reason = "closed-loop direct operation latency is not schedule-corrected; use fixed-rate ORM levels"
++		}
++		rr.Metrics[key] = m
++	}
++	// Schedule under-delivery in an in-process driver cannot identify CPU as the bottleneck.
++	// Keep the failed-schedule latency guard, but don't present it as an external-Zrk CPU verdict.
++	rr.LoadgenBound = rate > 0 && result.RateRatio < .97
++	if result.Errors > 0 {
++		rr.Probes = model.ProbeStats{Total: result.Operations, Failed: result.Errors, Examples: []string{result.FirstError}}
++	}
++	if audit {
++		after, err := r.DB.Snapshot(ctx)
++		if err != nil {
++			return model.RoundResult{}, fmt.Errorf("direct ORM final SQL snapshot: %w", err)
++		}
++		canon := s.canon[ep.ID]
++		if len(canon) == 0 {
++			return model.RoundResult{}, fmt.Errorf("missing ORM canonical SQL for %s", ep.ID)
++		}
++		r.DB.Refresh(ctx, canon)
++		// No concurrent HTTP probes: the difference consists solely of completed direct calls.
++		a, per := r.DB.Check(ctx, canon, sqlaudit.Diff(before, after), float64(result.Operations), 0)
++		rr.Metrics[model.MDBCalls] = model.Measured(model.MDBCalls, per, "pg_stat_statements: exact snapshots bracketing drained direct ORM operations")
++		if !a.OK {
++			s.sqlProblems[ep.ID] = append(s.sqlProblems[ep.ID], a.Problems...)
++		}
++		if p := rr.Metrics[model.MAttrEnergyPerReq]; p.Available && p.Value != nil && per > 0 {
++			rr.Metrics[model.MAttrEnergyPerOp] = model.Measured(model.MAttrEnergyPerOp, *p.Value/per, srcAttr)
++		}
++	}
++	return rr, nil
++}
+diff --git a/engine/internal/runner/orm_test.go b/engine/internal/runner/orm_test.go
+new file mode 100644
+index 0000000..3c29a4f
+--- /dev/null
++++ b/engine/internal/runner/orm_test.go
+@@ -0,0 +1,109 @@
++package runner
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"benchplatform/internal/config"
++	"benchplatform/internal/model"
++	"benchplatform/internal/spec"
++)
++
++func TestORMControlProtocol(t *testing.T) {
++	calls := 0
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		calls++
++		if r.Method != "POST" || r.URL.Path != "/_bench/run" {
++			t.Errorf("wrong control route")
++		}
++		var c ormCommand
++		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
++			t.Error(err)
++		}
++		if c.Concurrency != 7 || c.Rate != 100 || c.Endpoint != "orm_single" {
++			t.Errorf("wrong command: %+v", c)
++		}
++		_ = json.NewEncoder(w).Encode(ormSummary{Driver: "orm-direct-v1", StartNS: 1000000000, EndNS: 1100000000, DurationUS: 100000, Operations: 10, MeanUS: 10, P50: 8, P90: 12, P95: 13, P99: 14, RateRatio: 1})
++	}))
++	defer server.Close()
++	result, _, err := requestORM(context.Background(), strings.TrimPrefix(server.URL, "http://"), ormCommand{Endpoint: "orm_single", Concurrency: 7, Rate: 100, DurationMS: 100})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if calls != 1 || result.Operations != 10 {
++		t.Fatal("control must make exactly one request, never HTTP per operation")
++	}
++}
++func TestORMConcurrencyIndependentOfHTTPSweep(t *testing.T) {
++	cfg := model.RunConfig{Connections: []int{64, 256}, ORMConcurrency: 7, Endpoints: []string{"orm_single"}}
++	got := cfg.ConnectionsFor(model.SuiteORM)
++	if len(got) != 1 || got[0] != 7 {
++		t.Fatal(got)
++	}
++	if n := missingCount(&model.IntegrationResult{}, cfg, &config.Implementation{Kind: model.SuiteORM}); n != 1 {
++		t.Fatalf("ORM must not sweep HTTP connections: %d", n)
++	}
++	if n := len(cfg.ConnectionsFor(model.SuiteFramework)); n != 2 {
++		t.Fatalf("framework sweep lost: %d", n)
++	}
++}
++func TestORMEnvironmentDoesNotDependOnZrk(t *testing.T) {
++	a := model.Environment{CPUModel: "test", ZrkVersion: "old", ZrkCommit: "old", DBPoolSize: 10}
++	b := a
++	b.ZrkVersion = "new"
++	b.ZrkCommit = "new"
++	b.LoadgenCPUSet = "4"
++	if a.Signature(true) != b.Signature(true) {
++		t.Fatal("direct ORM signature depends on unused Zrk")
++	}
++	if a.Signature(false) == b.Signature(false) {
++		t.Fatal("framework signature must include Zrk")
++	}
++	b.DBPoolSize = 20
++	if a.Signature(true) == b.Signature(true) {
++		t.Fatal("ORM signature must include database pool")
++	}
++}
++func TestRejectMalformedORMResults(t *testing.T) {
++	good := ormSummary{Driver: "orm-direct-v1", StartNS: 1000000000, EndNS: 1100000000, DurationUS: 100000, Operations: 10, P50: 8, P90: 12, P95: 13, P99: 14}
++	if err := validateORMSummary(good, ormCommand{}); err != nil {
++		t.Fatal(err)
++	}
++	bad := good
++	bad.Driver = "zrk"
++	if validateORMSummary(bad, ormCommand{}) == nil {
++		t.Fatal("wrong protocol accepted")
++	}
++	bad = good
++	bad.P90 = 1
++	if validateORMSummary(bad, ormCommand{}) == nil {
++		t.Fatal("bad histogram accepted")
++	}
++	bad = good
++	bad.DurationUS = 200000
++	if validateORMSummary(bad, ormCommand{}) == nil {
++		t.Fatal("bad window accepted")
++	}
++}
++
++func TestORMInvokeBypassesZrk(t *testing.T) {
++	calls := 0
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
++		calls++
++		if req.URL.Path != "/_bench/run" {
++			t.Error(req.URL.Path)
++		}
++		http.Error(w, "sentinel direct control failure", 400)
++	}))
++	defer server.Close()
++	r := &Runner{} // deliberately no Zrk executor, platform, Docker or DB: no framework path is usable
++	s := &session{suite: model.SuiteORM, addr: strings.TrimPrefix(server.URL, "http://"), run: &model.Run{ID: "test", Config: model.RunConfig{DurationSec: 1}}}
++	_, err := r.invoke(context.Background(), s, spec.Endpoint{ID: "orm_single"}, 10, 0)
++	if calls != 1 || err == nil || !strings.Contains(err.Error(), "sentinel direct control failure") {
++		t.Fatalf("did not use direct driver: calls=%d err=%v", calls, err)
++	}
++}
+diff --git a/engine/internal/runner/plan.go b/engine/internal/runner/plan.go
+index 40eb462..e05d2ab 100644
+--- a/engine/internal/runner/plan.go
++++ b/engine/internal/runner/plan.go
+@@ -26,7 +26,7 @@ type Coverage struct {
+ // InspectCoverage reads the canonical snapshot and checks every endpoint/connection pair requested.
+ // It intentionally does not trust results.json for reuse: that file is a dashboard projection and
+ // does not contain the build fingerprint required to prove a measurement still belongs to this code.
+-func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, connections []int, levels []float64) ([]Coverage, error) {
++func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, connections []int, levels []float64, ormConcurrency ...int) ([]Coverage, error) {
+ 	if st == nil || reg == nil {
+ 		return nil, fmt.Errorf("coverage inspection requires a store and registry")
+ 	}
+@@ -50,12 +50,16 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
+ 		coverage := Coverage{Kind: impl.Kind, ID: impl.ID}
+ 		ir := stored[impl.Kind+"/"+impl.ID]
+ 		endpoints := spec.BySuite(impl.Kind, nil)
++		cs := model.RunConfig{Connections: connections}
++		if len(ormConcurrency) > 0 {
++			cs.ORMConcurrency = ormConcurrency[0]
++		}
+ 		for _, ep := range endpoints {
+-			for _, conn := range connections {
++			for _, conn := range cs.ConnectionsFor(impl.Kind) {
+ 				coverage.Total++
+ 				er := findEndpoint(ir, ep.ID, conn)
+ 				label := ep.ID + "@" + strconv.Itoa(conn)
+-				if ir == nil || ir.Status != "ok" || er == nil || !settled(er, levels) {
++				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, levels) {
+ 					coverage.Missing = append(coverage.Missing, label)
+ 					continue
+ 				}
+diff --git a/engine/internal/runner/reuse.go b/engine/internal/runner/reuse.go
+index 3d2db0b..844ef17 100644
+--- a/engine/internal/runner/reuse.go
++++ b/engine/internal/runner/reuse.go
+@@ -44,7 +44,7 @@ import (
+ // Invalidate old fingerprints so partial mode cannot retain results without p90.
+ const (
+ 	frameworkMethodVersion = 6
+-	ormMethodVersion       = 7
++	ormMethodVersion       = 8
+ )
+ 
+ // methodVersionOf is the method version of a suite's results.
+@@ -62,6 +62,10 @@ func methodVersionOf(kind string) int {
+ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
+ 	h := sha256.New()
+ 	cooldown, probe := 0, 0
++	threads := cfg.Threads
++	if kind == config.KindORM {
++		threads = 0
++	}
+ 	if cfg.CooldownSec != nil {
+ 		cooldown = *cfg.CooldownSec
+ 	}
+@@ -69,10 +73,10 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
+ 		probe = *cfg.ProbeRate
+ 	}
+ 	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
+-		cfg.Threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
++		threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
+ 		cfg.PayloadValues, cfg.MaxErrorRate, probe, cfg.AuditCases)
+ 	if kind == config.KindORM {
+-		fmt.Fprintf(h, "|sql=%s", sqlMode)
++		fmt.Fprintf(h, "|sql=%s|driver=orm-direct-v1|concurrency=%d", sqlMode, cfg.ConnectionsFor(kind)[0])
+ 	}
+ 	return hex.EncodeToString(h.Sum(nil))[:16]
+ }
+@@ -162,7 +166,7 @@ func reusable(cfg model.RunConfig, impl *config.Implementation, fresh, prev *mod
+ func missingCount(ir *model.IntegrationResult, cfg model.RunConfig, impl *config.Implementation) int {
+ 	n := 0
+ 	for _, ep := range spec.BySuite(impl.Kind, cfg.Endpoints) {
+-		for _, conns := range cfg.Connections {
++		for _, conns := range cfg.ConnectionsFor(impl.Kind) {
+ 			if findEndpoint(ir, ep.ID, conns) == nil {
+ 				n++
+ 			}
+@@ -207,7 +211,7 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
+ 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
+ 			continue
+ 		}
+-		if !containsInt(cfg.Connections, er.Connections) || !settled(er, cfg.LoadLevels) {
++		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.LoadLevels) {
+ 			continue
+ 		}
+ 		kept = append(kept, er)
+diff --git a/engine/internal/runner/runner.go b/engine/internal/runner/runner.go
+index dfb2903..520be10 100644
+--- a/engine/internal/runner/runner.go
++++ b/engine/internal/runner/runner.go
+@@ -154,7 +154,7 @@ func (r *Runner) resolve(cfg model.RunConfig) ([]*config.Implementation, error)
+ }
+ 
+ func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int {
+-	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.Connections)
++	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.ConnectionsFor(impl.Kind))
+ 	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + Zrk runs
+ }
+ 
+@@ -252,6 +252,16 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
+ 		run.Error = err.Error()
+ 		return
+ 	}
++	for _, target := range targets {
++		if target.Kind != config.KindFramework {
++			continue
++		}
++		if err := r.checkZrk(ctx); err != nil {
++			run.Error = err.Error()
++			return
++		}
++		break
++	}
+ 	if run.Config.ShuffleOrder == nil || *run.Config.ShuffleOrder {
+ 		// Seeded shuffle: no implementation is always measured first (thermal drift), yet the order is reproducible.
+ 		rng := rand.New(rand.NewSource(run.Config.Seed))
+@@ -714,12 +724,17 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
+ 	cooldown := time.Duration(*cfg.CooldownSec) * time.Second
+ 	perEndpoint := cfg.CapacityRounds + len(cfg.LoadLevels)*cfg.Rounds
+ 	for _, ep := range eps {
+-		for _, conns := range cfg.Connections {
++		for _, conns := range cfg.ConnectionsFor(s.suite) {
+ 			if findEndpoint(s.ir, ep.ID, conns) != nil {
+ 				continue // finished in an earlier run
+ 			}
+ 			er := &model.EndpointResult{Endpoint: ep.ID, Method: ep.Method, Path: ep.Path, Connections: conns,
+ 				Threads: cfg.Threads, Valid: true, Levels: []*model.LevelResult{}}
++			if s.suite == model.SuiteORM {
++				er.Method = "DIRECT"
++				er.Path = "Store." + strings.TrimPrefix(ep.ID, "orm_")
++				er.Threads = 0
++			}
+ 			s.ir.Endpoints = append(s.ir.Endpoints, er)
+ 			if why := verdict(s, ep.ID); why != "" {
+ 				er.Valid, er.InvalidReason = false, why
+@@ -848,3 +863,23 @@ func epByID(id string) (spec.Endpoint, bool) {
+ 	}
+ 	return spec.Endpoint{}, false
+ }
++
++func (r *Runner) checkZrk(ctx context.Context) error {
++	path, err := exec.LookPath(r.P.ZrkBin)
++	if err != nil {
++		return fmt.Errorf("framework load generator unavailable: %w", err)
++	}
++	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
++	if err != nil {
++		return fmt.Errorf("Zrk --version: %w: %s", err, out)
++	}
++	data, err := os.ReadFile(r.P.ZrkVersionFile)
++	if err != nil {
++		return err
++	}
++	version := strings.TrimSpace(string(data))
++	if version != platform.RequiredZrkVersion || !strings.Contains(string(out), version) {
++		return fmt.Errorf("Zrk version mismatch: require %s, file %q, binary %q", platform.RequiredZrkVersion, version, out)
++	}
++	return nil
++}
+diff --git a/engine/internal/zrk/parse.go b/engine/internal/zrk/parse.go
+index 7ec8a23..efffa86 100644
+--- a/engine/internal/zrk/parse.go
++++ b/engine/internal/zrk/parse.go
+@@ -1,6 +1,7 @@
+ package zrk
+ 
+ import (
++	"benchplatform/internal/loadresult"
+ 	"encoding/json"
+ 	"fmt"
+ 	"math"
+@@ -8,37 +9,8 @@ import (
+ 	"strings"
+ )
+ 
+-// Result is the machine-readable summary emitted by Zrk. Latencies are in microseconds.
+-// They are coordinated-omission corrected for scheduled (-R) runs; --closed is deliberately
+-// marked uncorrected because that mode has no offered schedule to correct against.
+-type Result struct {
+-	Raw                                  string
+-	Requests                             int64
+-	NonOK                                int64
+-	Bytes                                int64
+-	Connect                              int64
+-	Read                                 int64
+-	Write                                int64
+-	Timeout                              int64
+-	Deadline                             int64
+-	DurationUS                           int64
+-	RPS                                  float64
+-	RateRatio                            float64
+-	ErrorRate                            float64
+-	HasErrorRate                         bool
+-	MaxScheduleLagUS                     float64
+-	WorkloadShare                        float64
+-	MinUS                                float64
+-	MaxUS                                float64
+-	MeanUS                               float64
+-	StdevUS                              float64
+-	P50, P75, P90, P95, P99, P999, P9999 float64
+-	Corrected                            bool
+-	CPUSeconds                           float64
+-}
+-
+-func (r Result) SocketErrors() int64 { return r.Connect + r.Read + r.Write + r.Timeout + r.Deadline }
+-func (r Result) Errors() int64       { return r.NonOK + r.SocketErrors() }
++// Result remains an alias for callers of the Zrk parser.
++type Result = loadresult.Result
+ 
+ type summary struct {
+ 	ZrkVersion       string           `json:"zrk_version"`
+diff --git a/orms/go/_platform/harness/direct.go b/orms/go/_platform/harness/direct.go
+new file mode 100644
+index 0000000..1c56b7d
+--- /dev/null
++++ b/orms/go/_platform/harness/direct.go
+@@ -0,0 +1,309 @@
++package harness
++
++// The direct driver is a control-plane endpoint, not a per-operation HTTP benchmark.
++// It invokes Store methods in-process with a fixed number of workers. Input generation,
++// histogram accounting and control-response serialization are outside operation latency.
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"math"
++	"net/http"
++	"sync"
++	"sync/atomic"
++	"time"
++)
++
++const histogramBuckets = 2048
++
++var histogramLog = math.Log(1.01)
++
++type directCommand struct {
++	Endpoint    string `json:"endpoint"`
++	DurationMS  int    `json:"duration_ms"`
++	Concurrency int    `json:"concurrency"`
++	Rate        int    `json:"rate"`
++	Seed        uint32 `json:"seed"`
++	Nonce       string `json:"nonce"`
++	ScratchRows int    `json:"scratch_rows"`
++}
++
++type directSummary struct {
++	Driver     string  `json:"driver"`
++	StartNS    int64   `json:"start_ns"`
++	EndNS      int64   `json:"end_ns"`
++	DurationUS int64   `json:"duration_us"`
++	Operations int64   `json:"operations"`
++	Errors     int64   `json:"errors"`
++	MeanUS     float64 `json:"mean_us"`
++	P50        float64 `json:"p50_us"`
++	P90        float64 `json:"p90_us"`
++	P95        float64 `json:"p95_us"`
++	P99        float64 `json:"p99_us"`
++	RateRatio  float64 `json:"rate_ratio"`
++	MaxLagUS   float64 `json:"max_lag_us"`
++	FirstError string  `json:"first_error,omitempty"`
++}
++
++type directCounts struct {
++	hist        [histogramBuckets]int64
++	ops, errors int64
++	sum, lag    float64
++	first       string
++}
++
++func (h *directCounts) record(us float64) {
++	b := 0
++	if us > 1 {
++		b = int(math.Ceil(math.Log(us) / histogramLog))
++	}
++	if b >= histogramBuckets {
++		b = histogramBuckets - 1
++	}
++	h.hist[b]++
++	h.sum += us
++}
++func (h *directCounts) percentile(p float64) float64 {
++	n := h.ops - h.errors
++	if n <= 0 {
++		return 0
++	}
++	rank := int64(math.Ceil(p * float64(n)))
++	var count int64
++	for b, c := range h.hist {
++		count += c
++		if count >= rank {
++			return math.Pow(1.01, float64(b))
++		}
++	}
++	return 0
++}
++
++// xorshift32 and seed mixing match the Node driver, including uint32 overflow.
++func directRandom(seed uint32, seq uint32) func(uint32) uint32 {
++	x := seed ^ ((seq + 1) * 2654435761)
++	if x == 0 {
++		x = 1
++	}
++	return func(n uint32) uint32 { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x % n }
++}
++
++func directOperation(st Store, c directCommand, seq int64) (func(context.Context) error, error) {
++	rnd := directRandom(c.Seed, uint32(seq))
++	id := 1 + int(rnd(10000))
++	countries := []string{"NL", "US", "DE", "FR", "GB"}
++	switch c.Endpoint {
++	case "orm_single":
++		return func(ctx context.Context) error {
++			u, e := st.Single(ctx, id)
++			if e == nil && (u.ID != id || u.Name != fmt.Sprintf("User %d", id) || u.Email != fmt.Sprintf("user%d@example.com", id) || u.Country != countries[id%5] || u.Age != 18+id%60) {
++				e = fmt.Errorf("single returned incorrect user")
++			}
++			return e
++		}, nil
++	case "orm_multiple":
++		off := 1 + int(rnd(9979))
++		return func(ctx context.Context) error {
++			us, e := st.Multiple(ctx, 20, off)
++			if e == nil {
++				if len(us) != 20 {
++					return fmt.Errorf("multiple returned %d users", len(us))
++				}
++				for n, u := range us {
++					if u.ID != off+n+1 {
++						return fmt.Errorf("multiple ordering mismatch")
++					}
++				}
++			}
++			return e
++		}, nil
++	case "orm_complex":
++		country := countries[rnd(5)]
++		views := 800 + int(rnd(151))
++		return func(ctx context.Context) error {
++			rows, e := st.Complex(ctx, country, views)
++			if e == nil && len(rows) != 20 {
++				return fmt.Errorf("complex returned %d rows", len(rows))
++			}
++			return e
++		}, nil
++	case "orm_relations":
++		return func(ctx context.Context) error {
++			u, e := st.Relations(ctx, id)
++			if e == nil && (u.ID != id || len(u.Posts) != 10) {
++				return fmt.Errorf("relations shape mismatch")
++			}
++			return e
++		}, nil
++	case "orm_insert", "orm_bulk_insert":
++		n := 1
++		if c.Endpoint == "orm_bulk_insert" {
++			n = 10
++		}
++		us := make([]NewUser, n)
++		for j := range us {
++			us[j] = NewUser{Name: fmt.Sprintf("bench-%d", seq), Email: fmt.Sprintf("%s-%d-%d@example.com", c.Nonce, seq, j), Country: countries[rnd(5)], Age: 18 + int(rnd(60))}
++		}
++		if n == 1 {
++			return func(ctx context.Context) error {
++				id, e := st.Insert(ctx, us[0])
++				if e == nil && id <= 10000 {
++					return fmt.Errorf("insert did not return a new id")
++				}
++				return e
++			}, nil
++		}
++		return func(ctx context.Context) error {
++			n, e := st.BulkInsert(ctx, us)
++			if e == nil && n != 10 {
++				return fmt.Errorf("bulk insert affected %d rows", n)
++			}
++			return e
++		}, nil
++	case "orm_update":
++		return func(ctx context.Context) error {
++			n, e := st.Update(ctx, id)
++			if e == nil && n != 10 {
++				return fmt.Errorf("update affected %d rows", n)
++			}
++			return e
++		}, nil
++	case "orm_delete":
++		if seq >= int64(c.ScratchRows) {
++			return nil, fmt.Errorf("scratch rows exhausted; refusing to reuse deleted ids")
++		}
++		return func(ctx context.Context) error {
++			n, e := st.Delete(ctx, int(seq)+1)
++			if e == nil && n != 1 {
++				return fmt.Errorf("delete affected %d rows", n)
++			}
++			return e
++		}, nil
++	}
++	return nil, fmt.Errorf("unknown direct endpoint %q", c.Endpoint)
++}
++
++func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, error) {
++	if c.DurationMS < 1 || c.DurationMS > 600000 || c.Concurrency < 1 || c.Concurrency > 1024 || c.Rate < 0 || c.Rate > 10000000 || len(c.Nonce) > 100 {
++		return directSummary{}, fmt.Errorf("invalid direct benchmark settings")
++	}
++	if _, e := directOperation(st, c, 0); e != nil {
++		return directSummary{}, e
++	}
++	start := time.Now()
++	deadline := start.Add(time.Duration(c.DurationMS) * time.Millisecond)
++	var ticket atomic.Int64
++	var wg sync.WaitGroup
++	workers := make([]directCounts, c.Concurrency)
++	for worker := range workers {
++		wg.Add(1)
++		go func(h *directCounts) {
++			defer wg.Done()
++			for {
++				if ctx.Err() != nil || !time.Now().Before(deadline) {
++					return
++				}
++				seq := ticket.Add(1) - 1
++				due := time.Now()
++				if c.Rate > 0 {
++					due = start.Add(time.Duration(float64(seq) * 1e9 / float64(c.Rate)))
++					if !due.Before(deadline) {
++						return
++					}
++					if wait := time.Until(due); wait > 0 {
++						timer := time.NewTimer(wait)
++						select {
++						case <-ctx.Done():
++							timer.Stop()
++							return
++						case <-timer.C:
++						}
++					}
++				}
++				if !time.Now().Before(deadline) {
++					return
++				}
++				op, e := directOperation(st, c, seq)
++				if e != nil {
++					h.ops++
++					h.errors++
++					if h.first == "" {
++						h.first = e.Error()
++					}
++					return
++				}
++				t := time.Now()
++				if c.Rate == 0 {
++					due = t
++				}
++				h.lag = math.Max(h.lag, float64(t.Sub(due).Nanoseconds())/1000)
++				e = op(ctx)
++				us := float64(time.Since(due).Nanoseconds()) / 1000
++				h.ops++
++				if e != nil {
++					h.errors++
++					if h.first == "" {
++						h.first = e.Error()
++					}
++				} else {
++					h.record(us)
++				}
++			}
++		}(&workers[worker])
++	}
++	wg.Wait()
++	end := time.Now()
++	if ctx.Err() != nil {
++		return directSummary{}, ctx.Err()
++	}
++	var total directCounts
++	for _, h := range workers {
++		total.ops += h.ops
++		total.errors += h.errors
++		total.sum += h.sum
++		total.lag = math.Max(total.lag, h.lag)
++		if total.first == "" {
++			total.first = h.first
++		}
++		for b, n := range h.hist {
++			total.hist[b] += n
++		}
++	}
++	r := directSummary{Driver: "orm-direct-v1", StartNS: start.UnixNano(), EndNS: end.UnixNano(), DurationUS: end.Sub(start).Microseconds(), Operations: total.ops, Errors: total.errors, MaxLagUS: total.lag, FirstError: total.first}
++	if n := total.ops - total.errors; n > 0 {
++		r.MeanUS = total.sum / float64(n)
++	}
++	r.P50 = total.percentile(.5)
++	r.P90 = total.percentile(.9)
++	r.P95 = total.percentile(.95)
++	r.P99 = total.percentile(.99)
++	r.RateRatio = 1
++	if c.Rate > 0 {
++		r.RateRatio = float64(total.ops) / (float64(c.Rate) * float64(c.DurationMS) / 1000)
++	}
++	return r, nil
++}
++
++func directHandler(st Store) http.HandlerFunc {
++	var busy sync.Mutex
++	return func(w http.ResponseWriter, r *http.Request) {
++		if !busy.TryLock() {
++			http.Error(w, "direct run already active", 409)
++			return
++		}
++		defer busy.Unlock()
++		var c directCommand
++		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
++		dec.DisallowUnknownFields()
++		if e := dec.Decode(&c); e != nil {
++			http.Error(w, e.Error(), 400)
++			return
++		}
++		result, e := runDirect(r.Context(), st, c)
++		if e != nil {
++			http.Error(w, e.Error(), 400)
++			return
++		}
++		writeJSON(w, 200, result)
++	}
++}
+diff --git a/orms/go/_platform/harness/direct_test.go b/orms/go/_platform/harness/direct_test.go
+new file mode 100644
+index 0000000..e092e76
+--- /dev/null
++++ b/orms/go/_platform/harness/direct_test.go
+@@ -0,0 +1,82 @@
++package harness
++
++import (
++	"context"
++	"fmt"
++	"sync"
++	"testing"
++)
++
++type fakeStore struct {
++	mu  sync.Mutex
++	ids map[int]bool
++}
++
++func (f *fakeStore) Single(ctx context.Context, id int) (User, error) {
++	return User{ID: id, Name: fmt.Sprintf("User %d", id), Email: fmt.Sprintf("user%d@example.com", id), Country: []string{"NL", "US", "DE", "FR", "GB"}[id%5], Age: 18 + id%60}, nil
++}
++func (f *fakeStore) Multiple(ctx context.Context, n, off int) ([]User, error) {
++	us := make([]User, n)
++	for i := range us {
++		us[i].ID = off + i + 1
++	}
++	return us, nil
++}
++func (f *fakeStore) Complex(context.Context, string, int) ([]ComplexRow, error) {
++	return make([]ComplexRow, 20), nil
++}
++func (f *fakeStore) Insert(context.Context, NewUser) (int, error)            { return 10001, nil }
++func (f *fakeStore) BulkInsert(_ context.Context, us []NewUser) (int, error) { return len(us), nil }
++func (f *fakeStore) Update(context.Context, int) (int64, error)              { return 10, nil }
++func (f *fakeStore) Delete(_ context.Context, id int) (int64, error) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	if f.ids[id] {
++		return 0, fmt.Errorf("duplicate delete")
++	}
++	f.ids[id] = true
++	return 1, nil
++}
++func (f *fakeStore) Relations(_ context.Context, id int) (UserWithPosts, error) {
++	return UserWithPosts{User: User{ID: id}, Posts: make([]Post, 10)}, nil
++}
++func TestDirectOperations(t *testing.T) {
++	for _, ep := range []string{"orm_single", "orm_multiple", "orm_complex", "orm_relations", "orm_insert", "orm_bulk_insert", "orm_update", "orm_delete"} {
++		t.Run(ep, func(t *testing.T) {
++			f := &fakeStore{ids: map[int]bool{}}
++			c := directCommand{Endpoint: ep, DurationMS: 60, Concurrency: 4, Rate: 200, Seed: 42, Nonce: "test", ScratchRows: 100}
++			r, e := runDirect(context.Background(), f, c)
++			if e != nil {
++				t.Fatal(e)
++			}
++			if r.Errors != 0 || r.Operations < 5 || r.P50 <= 0 || r.P90 < r.P50 || r.P95 < r.P90 || r.P99 < r.P95 {
++				t.Fatalf("bad result: %+v", r)
++			}
++		})
++	}
++}
++func TestDeleteExhaustion(t *testing.T) {
++	r, e := runDirect(context.Background(), &fakeStore{ids: map[int]bool{}}, directCommand{Endpoint: "orm_delete", DurationMS: 10, Concurrency: 2, ScratchRows: 2})
++	if e != nil {
++		t.Fatal(e)
++	}
++	if r.Errors == 0 || r.FirstError == "" {
++		t.Fatalf("must reject exhausted scratch ids: %+v", r)
++	}
++}
++func TestDirectCancel(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if _, e := runDirect(ctx, &fakeStore{}, directCommand{Endpoint: "orm_single", DurationMS: 100, Concurrency: 1}); e == nil {
++		t.Fatal("must propagate cancellation")
++	}
++}
++func TestRandomVector(t *testing.T) {
++	r := directRandom(42, 7)
++	want := []uint32{5221, 3230, 3788}
++	for _, w := range want {
++		if got := r(10000); got != w {
++			t.Fatalf("got %d want %d", got, w)
++		}
++	}
++}
+diff --git a/orms/go/_platform/harness/harness.go b/orms/go/_platform/harness/harness.go
+index 9f51343..6f33df1 100644
+--- a/orms/go/_platform/harness/harness.go
++++ b/orms/go/_platform/harness/harness.go
+@@ -147,6 +147,7 @@ func Run(open func(Config) (Store, error)) {
+ 		log.Fatalf("store: %v", err)
+ 	}
+ 	mux := http.NewServeMux()
++	mux.HandleFunc("POST /_bench/run", directHandler(st))
+ 
+ 	mux.HandleFunc("GET /orm/single", func(w http.ResponseWriter, r *http.Request) {
+ 		u, err := st.Single(r.Context(), intParam(r, "id", 0))
+diff --git a/orms/node/_platform/Dockerfile b/orms/node/_platform/Dockerfile
+index 79903ed..16a1626 100644
+--- a/orms/node/_platform/Dockerfile
++++ b/orms/node/_platform/Dockerfile
+@@ -11,10 +11,9 @@ RUN --mount=type=cache,target=/root/.npm \
+  && mkdir -p /etc/bench \
+  && node --version > /etc/bench/runtime.txt \
+  && (npm ls --depth=0 > /etc/bench/deps.txt 2>&1 || true)
+-# platform files last: they always win over anything in app/. The launcher starts the harness once per
+-# CPU (cluster) and splits DB_POOL_SIZE between the workers, so the total number of connections is the
+-# same for every ORM in every language.
+-COPY platform/harness.js platform/server.js ./
++# Platform files last: one process owns the complete fixed pool. The direct driver
++# schedules asynchronous Store calls up to the declared ORM concurrency.
++COPY platform/harness.js platform/server.js platform/direct.js ./
+ COPY platform/launcher.js ./zz_launcher.js
+ COPY queries.json ./queries.json
+ USER node
+diff --git a/orms/node/_platform/direct.js b/orms/node/_platform/direct.js
+new file mode 100644
+index 0000000..4b001ca
+--- /dev/null
++++ b/orms/node/_platform/direct.js
+@@ -0,0 +1,88 @@
++'use strict';
++// One control request drives direct Store calls; no per-operation HTTP or JSON body parsing.
++const { performance } = require('node:perf_hooks');
++const LOG = Math.log(1.01), BUCKETS = 2048;
++const countries = ['NL', 'US', 'DE', 'FR', 'GB'];
++function random(seed, seq) {
++  let x = ((seed >>> 0) ^ Math.imul((seq + 1) >>> 0, 2654435761)) >>> 0;
++  if (!x) x = 1;
++  return n => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n; };
++}
++function operation(store, c, seq) {
++  const rnd = random(c.seed, seq), id = 1 + rnd(10000);
++  switch (c.endpoint) {
++    case 'orm_single': return async () => {
++      const u = await store.single(id);
++      if (!u || u.id !== id || u.name !== `User ${id}` || u.email !== `user${id}@example.com` || u.country !== countries[id % 5] || u.age !== 18 + id % 60) throw Error('single returned incorrect user');
++    };
++    case 'orm_multiple': {
++      const off = 1 + rnd(9979);
++      return async () => { const us = await store.multiple(20, off); if (us.length !== 20 || us.some((u, n) => u.id !== off + n + 1)) throw Error('multiple ordering/shape mismatch'); };
++    }
++    case 'orm_complex': {
++      const country = countries[rnd(5)], views = 800 + rnd(151);
++      return async () => { const rows = await store.complex(country, views); if (rows.length !== 20) throw Error('complex shape mismatch'); };
++    }
++    case 'orm_relations': return async () => { const u = await store.relations(id); if (!u || u.id !== id || u.posts.length !== 10) throw Error('relations shape mismatch'); };
++    case 'orm_insert':
++    case 'orm_bulk_insert': {
++      const n = c.endpoint === 'orm_insert' ? 1 : 10;
++      const us = Array.from({length: n}, (_, j) => ({name: `bench-${seq}`, email: `${c.nonce}-${seq}-${j}@example.com`, country: countries[rnd(5)], age: 18 + rnd(60)}));
++      return n === 1 ? async () => { if (await store.insert(us[0]) <= 10000) throw Error('insert did not return a new id'); }
++        : async () => { if (await store.bulkInsert(us) !== 10) throw Error('bulk insert affected wrong row count'); };
++    }
++    case 'orm_update': return async () => { if (await store.update(id) !== 10) throw Error('update affected wrong row count'); };
++    case 'orm_delete':
++      if (seq >= c.scratch_rows) throw Error('scratch rows exhausted; refusing to reuse deleted ids');
++      return async () => { if (await store.remove(seq + 1) !== 1) throw Error('delete affected wrong row count'); };
++    default: throw Error(`unknown direct endpoint ${c.endpoint}`);
++  }
++}
++const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
++async function runDirect(store, c, cancelled = () => false) {
++  for (const key of ['duration_ms', 'concurrency', 'rate', 'seed', 'scratch_rows']) if (!Number.isInteger(c[key])) throw Error(`invalid ${key}`);
++  if (c.duration_ms < 1 || c.duration_ms > 600000 || c.concurrency < 1 || c.concurrency > 1024 || c.rate < 0 || c.rate > 10000000 || typeof c.nonce !== 'string' || c.nonce.length > 100) throw Error('invalid direct benchmark settings');
++  operation(store, c, 0);
++  const hist = new Float64Array(BUCKETS);
++  let ticket = 0, operations = 0, errors = 0, sum = 0, lag = 0, first = '';
++  const wallStart = Date.now(), start = performance.now(), deadline = start + c.duration_ms;
++  async function worker() {
++    // The periodic yield also bounds overhead of immediately-resolving stores and fake tests.
++    let loops = 0;
++    while (!cancelled() && performance.now() < deadline) {
++      const seq = ticket++;
++      const due = c.rate > 0 ? start + seq * 1000 / c.rate : performance.now();
++      if (due >= deadline) return;
++      while (performance.now() < due && !cancelled()) await sleep(Math.min(due - performance.now(), 25));
++      if (cancelled() || performance.now() >= deadline) return;
++      let op;
++      try { op = operation(store, c, seq); }
++      catch (e) { operations++; errors++; first ||= String(e.message || e); return; }
++      const t = performance.now(), origin = c.rate > 0 ? due : t;
++      lag = Math.max(lag, (t - origin) * 1000);
++      try {
++        await op();
++        const us = (performance.now() - origin) * 1000;
++        const bucket = Math.min(BUCKETS - 1, Math.max(0, Math.ceil(Math.log(Math.max(1, us)) / LOG)));
++        hist[bucket]++; sum += us;
++      } catch (e) { errors++; first ||= String(e.message || e); }
++      operations++;
++      if (++loops % 256 === 0) await new Promise(resolve => setImmediate(resolve));
++    }
++  }
++  await Promise.all(Array.from({length: c.concurrency}, worker));
++  const end = performance.now();
++  if (cancelled()) throw Error('direct run cancelled');
++  const successes = operations - errors;
++  function percentile(p) {
++    if (!successes) return 0;
++    const rank = Math.ceil(p * successes); let count = 0;
++    for (let b = 0; b < BUCKETS; b++) { count += hist[b]; if (count >= rank) return Math.pow(1.01, b); }
++    return 0;
++  }
++  return {driver: 'orm-direct-v1', start_ns: wallStart * 1e6, end_ns: (wallStart + end - start) * 1e6,
++    duration_us: Math.round((end - start) * 1000), operations, errors, mean_us: successes ? sum / successes : 0,
++    p50_us: percentile(.5), p90_us: percentile(.9), p95_us: percentile(.95), p99_us: percentile(.99),
++    rate_ratio: c.rate > 0 ? operations / (c.rate * c.duration_ms / 1000) : 1, max_lag_us: lag, first_error: first};
++}
++module.exports = {runDirect, random, operation};
+diff --git a/orms/node/_platform/direct.test.js b/orms/node/_platform/direct.test.js
+new file mode 100644
+index 0000000..569a492
+--- /dev/null
++++ b/orms/node/_platform/direct.test.js
+@@ -0,0 +1,23 @@
++'use strict';
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const {runDirect, random} = require('./direct');
++function fake() {
++ const deleted = new Set();
++ return {
++  async single(id) { return {id,name:`User ${id}`,email:`user${id}@example.com`,country:['NL','US','DE','FR','GB'][id%5],age:18+id%60}; },
++  async multiple(n,off) { return Array.from({length:n},(_,i)=>({id:off+i+1})); },
++  async complex() { return Array(20).fill({}); },
++  async relations(id) { return {id,posts:Array(10).fill({})}; },
++  async insert() { return 10001; }, async bulkInsert(us) { return us.length; }, async update() { return 10; },
++  async remove(id) { assert(!deleted.has(id)); deleted.add(id); return 1; }
++ };
++}
++const cmd = {duration_ms:60,concurrency:4,rate:200,seed:42,nonce:'test',scratch_rows:100};
++test('Go/Node share uint32 input generation',()=>{const r=random(42,7);assert.deepEqual([r(10000),r(10000),r(10000)],[5221,3230,3788]);});
++for (const ep of ['single','multiple','complex','relations','insert','bulk_insert','update','delete']) {
++ test(`direct ${ep}`,async()=>{const r=await runDirect(fake(),{...cmd,endpoint:`orm_${ep}`});assert.equal(r.errors,0);assert(r.operations>=5);assert(r.p50_us>0);assert(r.p50_us<=r.p90_us&&r.p90_us<=r.p95_us&&r.p95_us<=r.p99_us);});
++}
++test('delete exhaustion is an error, not a zero-row fast-path benchmark',async()=>{const r=await runDirect(fake(),{...cmd,endpoint:'orm_delete',rate:0,scratch_rows:2});assert(r.errors>0);assert.match(r.first_error,/exhausted/);});
++test('bad results are counted',async()=>{const st=fake();st.single=async()=>({id:0});const r=await runDirect(st,{...cmd,endpoint:'orm_single'});assert(r.errors>0);assert.equal(r.operations,r.errors);});
++test('cancel propagates',async()=>{await assert.rejects(runDirect(fake(),{...cmd,endpoint:'orm_single'},()=>true),/cancelled/);});
+diff --git a/orms/node/_platform/harness.js b/orms/node/_platform/harness.js
+index 7d3397f..c6535b7 100644
+--- a/orms/node/_platform/harness.js
++++ b/orms/node/_platform/harness.js
+@@ -12,6 +12,7 @@
+ //   remove(id)                  -> number of rows deleted
+ //   relations(userId)           -> {id,name,email,country,age,posts:[{id,title,comments:[{id,body}]}]} | null
+ const http = require('node:http');
++const { runDirect } = require('./direct');
+ const queries = require('./queries.json');
+ 
+ /** Canonical statement (placeholders $1, $2, ...) of an ORM endpoint. ORMs that run a query through
+@@ -48,6 +49,7 @@ const notFound = (res) => send(res, 404, { error: 'not found' });
+ async function run(create) {
+   const store = await create({ url: process.env.DATABASE_URL, poolSize: int(process.env.DB_POOL_SIZE, 10) });
+ 
++  let directBusy = false;
+   const routes = {
+     'GET /orm/single': async (q, req, res) => {
+       const u = await store.single(int(q.get('id'), 0));
+@@ -89,6 +91,14 @@ async function run(create) {
+   const server = http.createServer(async (req, res) => {
+     try {
+       const url = new URL(req.url, 'http://localhost');
++      if (req.method === 'POST' && url.pathname === '/_bench/run') {
++        if (directBusy) return send(res, 409, {error: 'direct run already active'});
++        directBusy = true;
++        let cancelled = false;
++        res.on('close', () => { if (!res.writableEnded) cancelled = true; });
++        try { return send(res, 200, await runDirect(store, await readJSON(req), () => cancelled)); }
++        finally { directBusy = false; }
++      }
+       const handler = routes[`${req.method} ${url.pathname}`];
+       if (!handler) {
+         res.writeHead(404);
+diff --git a/orms/node/_platform/launcher.js b/orms/node/_platform/launcher.js
+index 27b51a6..4c77398 100644
+--- a/orms/node/_platform/launcher.js
++++ b/orms/node/_platform/launcher.js
+@@ -1,32 +1,4 @@
+ 'use strict';
+-// PLATFORM-OWNED (injected as zz_launcher.js). Starts the shared harness once per usable CPU with Node's
+-// cluster module so a Node.js ORM can use the whole machine like every other language.
+-//
+-// The database connection pool is the one thing that must NOT grow with the number of CPUs: every ORM
+-// gets DB_POOL_SIZE connections in total. The launcher therefore starts at most that many workers and
+-// splits the pool between them (for example 10 connections on 4 workers: 3 + 3 + 2 + 2).
+-const cluster = require('node:cluster');
+-const os = require('node:os');
+-
+-const PER_WORKER_BYTES = 100 * 1024 * 1024;
+-const total = Math.max(1, Number.parseInt(process.env.DB_POOL_SIZE, 10) || 10);
+-
+-function workerCount() {
+-  const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+-  const limit = typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0;
+-  const byMemory = limit > 0 && limit < os.totalmem() ? Math.floor(limit / PER_WORKER_BYTES) : cpus;
+-  return Math.max(1, Math.min(cpus, byMemory, total));
+-}
+-
+-if (cluster.isPrimary) {
+-  const n = workerCount();
+-  const base = Math.floor(total / n);
+-  const extra = total % n;
+-  for (let i = 0; i < n; i++) cluster.fork({ DB_POOL_SIZE: String(base + (i < extra ? 1 : 0)) });
+-  cluster.on('exit', (worker, code, signal) => {
+-    console.error(`worker ${worker.process.pid} exited (code=${code}, signal=${signal})`);
+-    process.exit(1);
+-  });
+-} else {
+-  require('./server.js');
+-}
++// Direct ORM mode owns one Store and one database pool per implementation.
++// Do not cluster: a control request must drive the complete declared pool/concurrency.
++require('./server.js');

@@ -1,0 +1,188 @@
+diff --git a/FIXES-ZRK-3.0.5.md b/FIXES-ZRK-3.0.5.md
+new file mode 100644
+index 0000000..b79137e
+--- /dev/null
++++ b/FIXES-ZRK-3.0.5.md
+@@ -0,0 +1,27 @@
++# Upgrade framework load generator to Zrk 3.0.5
++
++- Docker build default: `ZRK_REF=v3.0.5`.
++- Runtime required version: `3.0.5`.
++- Metric provenance derives its version from the runtime requirement, avoiding a separate stale literal.
++- Mock environment, parser fixture, README and dashboard methodology updated.
++- New regression test keeps the Docker default tag and required runtime version aligned.
++- Historical percentile audit and archived patches retain their original version references; the audit now links to this upgrade note.
++- ORM direct mode remains independent of Zrk. Framework environment signatures already include Zrk version/commit, preventing reuse of old-version measurements on the upgraded runner.
++
++## Upstream compatibility review
++
++Fetched upstream `v3.0.5`, commit `3df28766faf13818882f927d62006681f7512a6c`, from https://github.com/zoxy-io/zrk.git.
++
++Compared v3.0.1 to v3.0.5:
++- `src/report.zig` unchanged: JSON output consumed by the parser retains its schema.
++- `src/cli.zig` changes only comments: existing command-line invocation remains compatible.
++- `build.zig.zon` minimum Zig version remains 0.17.0; the existing pinned Zig 0.17.1 toolchain satisfies it.
++- Upstream statistics and transport internals did change. This upgrade is not represented as identical benchmark behavior or a verified performance improvement.
++
++## Verification
++
++PASS: engine `go vet ./...`; `go test -p 1 -count=1 ./...`; dashboard `go vet ./...`; `go test -count=1 ./...`; `git diff --check`.
++
++Log: `/home/user/zrk-3.0.5-verification.log`.
++
++No Docker or Zig executable is available in this workspace. The new Zrk binary was not built or executed locally. The runner Dockerfile retains its upstream `zig build test` and release-build steps; rebuild the runner image before benchmarking. The source compatibility review and Go tests do not replace that native build/run verification.
+diff --git a/FIXES-ZRK-PERCENTILES.md b/FIXES-ZRK-PERCENTILES.md
+index 2efd987..e02be5f 100644
+--- a/FIXES-ZRK-PERCENTILES.md
++++ b/FIXES-ZRK-PERCENTILES.md
+@@ -1,3 +1,5 @@
++> Historical audit: the checks below were performed on v3.0.1. The current runtime pin is v3.0.5; see FIXES-ZRK-3.0.5.md.
++
+ # Zrk percentile audit and fix
+ 
+ ## Answer
+diff --git a/README.md b/README.md
+index fe1b7d8..0deafdc 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Framework & ORM Benchmark Platform
+ 
+-Benchmarks web **frameworks** with **Zrk v3.0.1** and **ORMs** with the **same SQL**, while making cheating hard.
++Benchmarks web **frameworks** with **Zrk v3.0.5** and **ORMs** with the **same SQL**, while making cheating hard.
+ Results are published as one `results.json` and shown by a standalone dashboard written with the Go **Breeze**
+ framework and its SPA templates.
+ 
+@@ -26,7 +26,7 @@ make bench-full    # FULL: measure everything from scratch
+ ```
+ 
+ Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). The runner image builds the
+-pinned Zrk v3.0.1 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
++pinned Zrk v3.0.5 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
+ Linux runner through Docker Desktop/WSL2; Zrk no longer provides current native Windows binaries. Copy `.env.example` to
+ `.env` (`make setup` does) for optional settings.
+ 
+diff --git a/dashboard/views/about.html b/dashboard/views/about.html
+index 56e5e04..f059ec6 100644
+--- a/dashboard/views/about.html
++++ b/dashboard/views/about.html
+@@ -11,7 +11,7 @@
+   <p><code>frameworks/&lt;language&gt;/&lt;framework&gt;/</code> and <code>orms/&lt;language&gt;/&lt;orm&gt;/</code>. A language's <code>_platform/</code> directory is owned by the maintainers: it holds the Dockerfile, the lint rules and (for ORMs) the shared direct driver and HTTP audit/control harness. A framework contains only the same 8 routes with the same parameters; an ORM contains only a data-access class.</p>
+ 
+   <h2>Load generation</h2>
+-  <p><b>Zrk v3.0.1</b> drives HTTP/1.1 traffic. Phase&nbsp;A uses <code>--closed</code> to measure each implementation's achieved throughput ceiling at a fixed connection count. That mode is deliberately <i>not</i> coordinated-omission corrected, so its latency is not shown or compared. Phase&nbsp;B uses a fixed offered rate (<code>-R</code>) at fractions of the <i>slowest</i> valid implementation's capacity; Zrk measures latency from the scheduled send time and corrects coordinated omission. CPU, memory, energy and database readings are cut to the actual measured window.</p>
++  <p><b>Zrk v3.0.5</b> drives HTTP/1.1 traffic. Phase&nbsp;A uses <code>--closed</code> to measure each implementation's achieved throughput ceiling at a fixed connection count. That mode is deliberately <i>not</i> coordinated-omission corrected, so its latency is not shown or compared. Phase&nbsp;B uses a fixed offered rate (<code>-R</code>) at fractions of the <i>slowest</i> valid implementation's capacity; Zrk measures latency from the scheduled send time and corrects coordinated omission. CPU, memory, energy and database readings are cut to the actual measured window.</p>
+ 
+   <h2>The whole machine, for everyone</h2>
+   <p>No implementation is limited to a number of CPU cores or pinned to particular ones. Go servers use every core they are given; Node.js framework servers use cluster workers. Direct ORM benchmarks intentionally use one Store/pool owner: asynchronous workers in one Node process or goroutines in one Go process. This is a native-runtime comparison, not equal CPU parallelism; CPU metrics include the driver. The load generator's thread count scales with the machine. Memory is capped at the same value for every implementation, and every ORM gets the same total number of database connections whatever its language.</p>
+diff --git a/engine/Dockerfile b/engine/Dockerfile
+index 3427b71..39326ea 100644
+--- a/engine/Dockerfile
++++ b/engine/Dockerfile
+@@ -41,14 +41,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
+     CGO_ENABLED=0 go build -trimpath -o /out/benchd ./cmd/benchd
+ 
+ # ---------------------------------------------------------
+-# Zrk v3.0.1
++# Zrk v3.0.5
+ # The Zig toolchain is downloaded from ziglang.org and verified against its published SHA-256.
+ # ---------------------------------------------------------
+ 
+ FROM ${DEBIAN_IMAGE} AS zrk
+ 
+ ARG TARGETARCH
+-ARG ZRK_REF=v3.0.1
++ARG ZRK_REF=v3.0.5
+ ARG ZIG_VERSION=0.17.1
+ # SHA-256 of zig-<arch>-linux-${ZIG_VERSION}.tar.xz from https://ziglang.org/download/index.json (change together with ZIG_VERSION)
+ ARG ZIG_SHA256_AMD64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+diff --git a/engine/cmd/mockresults/main.go b/engine/cmd/mockresults/main.go
+index 00b2dce..631de9a 100644
+--- a/engine/cmd/mockresults/main.go
++++ b/engine/cmd/mockresults/main.go
+@@ -88,7 +88,7 @@ func main() {
+ 	now := time.Now().UTC().Truncate(time.Second)
+ 	env := &model.Environment{Timestamp: now, CPUModel: "MOCK DATA - not a benchmark machine", LogicalCPUs: 16, MemTotalMB: 32768,
+ 		HostOS: "mock linux", Kernel: "0.0-mock", Arch: "amd64", DockerVersion: "mock", CgroupVersion: "v2", DockerNCPU: 16, DockerMemMB: 32768,
+-		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.1", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
++		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.5", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
+ 	if !*power {
+ 		env.PowerReason = "RAPL counters are not readable here (virtual machine, Docker Desktop, macOS or Windows)"
+ 	}
+diff --git a/engine/internal/platform/platform.go b/engine/internal/platform/platform.go
+index bb8e05c..4e81ae3 100644
+--- a/engine/internal/platform/platform.go
++++ b/engine/internal/platform/platform.go
+@@ -8,7 +8,7 @@ import (
+ 	"strconv"
+ )
+ 
+-const RequiredZrkVersion = "3.0.1"
++const RequiredZrkVersion = "3.0.5"
+ 
+ type Config struct {
+ 	Listen         string
+diff --git a/engine/internal/platform/version_test.go b/engine/internal/platform/version_test.go
+new file mode 100644
+index 0000000..9d24b3e
+--- /dev/null
++++ b/engine/internal/platform/version_test.go
+@@ -0,0 +1,24 @@
++package platform
++
++import (
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"testing"
++)
++
++func TestZrkDockerPinMatchesRuntimeRequirement(t *testing.T) {
++	_, file, _, ok := runtime.Caller(0)
++	if !ok {
++		t.Fatal("cannot locate source")
++	}
++	data, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../Dockerfile"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := "ARG ZRK_REF=v" + RequiredZrkVersion + "\n"
++	if !strings.Contains(string(data), want) {
++		t.Fatalf("Docker Zrk pin must match runtime requirement %s", RequiredZrkVersion)
++	}
++}
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index 55620bf..036c217 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"benchplatform/internal/loadresult"
+ 	"benchplatform/internal/model"
++	"benchplatform/internal/platform"
+ 	"benchplatform/internal/probe"
+ 	"benchplatform/internal/spec"
+ 	"benchplatform/internal/stats"
+@@ -17,7 +18,7 @@ import (
+ )
+ 
+ const (
+-	srcZrk     = "Zrk v3.0.1 (nanosecond pacing, native HdrHistogram JSON summary)"
++	srcZrk     = "Zrk v" + platform.RequiredZrkVersion + " (nanosecond pacing, native HdrHistogram JSON summary)"
+ 	srcCgroup  = "SUT container cgroup counters via the Docker API, sampled outside the load generator"
+ 	srcAdapter = "runtime counters read from the platform-injected stats port (:9100)"
+ 	srcRAPL    = "RAPL package energy counters: whole host, includes load generator, database, kernel and idle draw; NOT attributable to the SUT alone"
+diff --git a/engine/internal/zrk/zrk_test.go b/engine/internal/zrk/zrk_test.go
+index 6d369d1..70d79da 100644
+--- a/engine/internal/zrk/zrk_test.go
++++ b/engine/internal/zrk/zrk_test.go
+@@ -10,7 +10,7 @@ import (
+ )
+ 
+ const sampleSummary = `{
+-  "zrk_version":"3.0.1",
++  "zrk_version":"3.0.5",
+   "config":{"closed":false,"connections":64,"duration_s":20,"target_rate":1200},
+   "duration_s":20.002,
+   "requests":23990,

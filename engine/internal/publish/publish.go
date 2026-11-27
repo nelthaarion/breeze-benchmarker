@@ -201,6 +201,9 @@ func endpointComplete(er *model.EndpointResult, levels []float64) bool {
 // mergeEndpoints combines endpoint/connection pairs from two versions of the same unchanged
 // implementation. The current run wins on duplicate pairs; previous-only pairs retain provenance.
 func mergeEndpoints(previous, current *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
+	if current.Kind == model.SuiteORM {
+		cfg.Connections = cfg.ConnectionsFor(model.SuiteORM)
+	}
 	merged := *current
 	byKey := make(map[string]*model.EndpointResult, len(current.Endpoints)+len(previous.Endpoints))
 	keyOf := func(er *model.EndpointResult) string { return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections) }

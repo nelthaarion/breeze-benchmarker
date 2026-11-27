@@ -1,6 +1,6 @@
 # Framework & ORM Benchmark Platform
 
-Benchmarks web **frameworks** with **Zrk v3.0.1** and **ORMs** with the **same SQL**, while making cheating hard.
+Benchmarks web **frameworks** with **Zrk v3.0.5** and **ORMs** with the **same SQL**, while making cheating hard.
 Results are published as one `results.json` and shown by a standalone dashboard written with the Go **Breeze**
 framework and its SPA templates.
 
@@ -26,7 +26,7 @@ make bench-full    # FULL: measure everything from scratch
 ```
 
 Needs Docker + Compose v2 with BuildKit; Linux strongly recommended (cgroup accounting, RAPL). The runner image builds the
-pinned Zrk v3.0.1 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
+pinned Zrk v3.0.5 release from source with Zig 0.17 for the target architecture (amd64 or arm64). Windows hosts run the
 Linux runner through Docker Desktop/WSL2; Zrk no longer provides current native Windows binaries. Copy `.env.example` to
 `.env` (`make setup` does) for optional settings.
 
@@ -162,19 +162,57 @@ replacing the dataset with a one-implementation result. `benchd plan` can be run
 inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
 
 Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
-endpoints, connections, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
+endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
 payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
 `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+
+## Direct ORM benchmarking
+
+ORMs **do not use Zrk**. The Go/Node platform kits invoke the existing Store methods in-process;
+one HTTP control request starts a whole warm-up or measured window and returns its aggregate.
+HTTP routing, per-operation body parsing and response serialization are not part of measured operations.
+HTTP endpoints remain for pre-run conformance audits only. Framework benchmarks still use Zrk unchanged.
+
+```sh
+benchd run -suites orm -orms go-gorm -orm-concurrency 10
+benchd plan -kind orm -orm-concurrency 10
+```
+
+`orm_concurrency` (JSON) / `-orm-concurrency` (CLI) is one number, default **10**; `connections`
+and `threads` apply only to framework load generation. `BENCH_DB_POOL_SIZE` remains the fixed database
+pool budget, independent of operation concurrency. Planning, progress, reuse and publication use the
+single ORM concurrency, never the framework connection sweep.
+
+* Phase A measures closed-loop operation capacity. Phase B offers the same operations/s to each ORM at
+  fractions of the slowest valid capacity, with at most the declared number of operations in flight.
+* Scheduled latency includes scheduler/pool queueing, the Store call and lightweight result checks.
+  Input preparation is excluded from closed-loop latency. Driver overhead is included in throughput,
+  CPU, allocation and energy costs; this is not pure database execution time.
+* One bounded geometric histogram supplies p50/p90/p95/p99 simultaneously (bucket upper-bound error
+  at most 1%). Closed-loop latency is not compared. If fewer than 97% of scheduled operations start,
+  fixed-rate latency is unavailable rather than reported as coordinated-omission-corrected.
+* Both languages use the same uint32 input generator. Go uses goroutines; Node uses asynchronous
+  workers in **one process**, owning one pool. This is explicitly a native-runtime comparison, not
+  equal CPU parallelism; Node ORM mode no longer uses cluster workers.
+* Mutation data resets before warm-up and again before measurement. DELETE ids are unique per window;
+  exhausting reserved scratch rows fails the run rather than benchmarking already-deleted rows.
+* Existing randomized HTTP audits remain preflight checks; they are not probes during direct load.
+  Direct operations check lightweight return invariants; SQL snapshots bracket the drained measurement
+  with no concurrent HTTP queries. Canonical SQL and rows/calls-per-operation checks remain enforced.
+* Method version 8, kit hashes and driver identity invalidate previous HTTP ORM measurements. The
+  legacy JSON keys `connections`, `requests`, `throughput_rps` and `target_rps` remain for compatibility:
+  for `kind=orm`, they mean operation concurrency, operations, operations/s and target operations/s.
+  Endpoints report `method=DIRECT`, metrics carry direct-driver provenance and operation units.
 
 ## Whole-machine benchmarking
 
 No implementation is limited to a number of CPU cores (`--cpus`) or pinned to particular cores by default, so each one
 can use everything the machine has. To keep that comparison fair across runtimes:
 
-* **Node.js** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
+* **Node.js framework** servers are started by the platform with one worker per CPU (`cluster`, platform-owned `zz_launcher.js`), so a
   single-threaded runtime is not compared with multi-core Go. Contributors may not use `cluster`/threads themselves.
-* **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections *in total*; the Node launcher splits
-  them across its workers.
+* **ORM connection pools** stay equal: every ORM gets `BENCH_DB_POOL_SIZE` connections in its single Store-owned pool.
+  Node direct mode uses async workers rather than cluster; see the methodology above.
 * **Zrk threads** scale with the machine (half the logical CPUs, 2-16). Zrk `-t` controls OS-thread parallelism independently
   of `-c`, the total connection count; it does not divide connections or drop a remainder.
 * Memory stays capped (default 2 GB) for every implementation. To deliberately emulate a smaller machine set

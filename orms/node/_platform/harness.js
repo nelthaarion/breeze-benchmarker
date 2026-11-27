@@ -12,6 +12,7 @@
 //   remove(id)                  -> number of rows deleted
 //   relations(userId)           -> {id,name,email,country,age,posts:[{id,title,comments:[{id,body}]}]} | null
 const http = require('node:http');
+const { runDirect } = require('./direct');
 const queries = require('./queries.json');
 
 /** Canonical statement (placeholders $1, $2, ...) of an ORM endpoint. ORMs that run a query through
@@ -48,6 +49,7 @@ const notFound = (res) => send(res, 404, { error: 'not found' });
 async function run(create) {
   const store = await create({ url: process.env.DATABASE_URL, poolSize: int(process.env.DB_POOL_SIZE, 10) });
 
+  let directBusy = false;
   const routes = {
     'GET /orm/single': async (q, req, res) => {
       const u = await store.single(int(q.get('id'), 0));
@@ -89,6 +91,14 @@ async function run(create) {
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'POST' && url.pathname === '/_bench/run') {
+        if (directBusy) return send(res, 409, {error: 'direct run already active'});
+        directBusy = true;
+        let cancelled = false;
+        res.on('close', () => { if (!res.writableEnded) cancelled = true; });
+        try { return send(res, 200, await runDirect(store, await readJSON(req), () => cancelled)); }
+        finally { directBusy = false; }
+      }
       const handler = routes[`${req.method} ${url.pathname}`];
       if (!handler) {
         res.writeHead(404);

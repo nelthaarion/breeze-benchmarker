@@ -8,7 +8,7 @@ import (
 	"strconv"
 )
 
-const RequiredZrkVersion = "3.0.1"
+const RequiredZrkVersion = "3.0.5"
 
 type Config struct {
 	Listen         string

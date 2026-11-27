@@ -2,3 +2,4 @@
 results/
 engine/bin/
 *.test
+*.zip

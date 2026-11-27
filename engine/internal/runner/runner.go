@@ -154,7 +154,7 @@ func (r *Runner) resolve(cfg model.RunConfig) ([]*config.Implementation, error) 
 }
 
 func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int {
-	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.Connections)
+	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.ConnectionsFor(impl.Kind))
 	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + Zrk runs
 }
 
@@ -251,6 +251,16 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 	if err != nil {
 		run.Error = err.Error()
 		return
+	}
+	for _, target := range targets {
+		if target.Kind != config.KindFramework {
+			continue
+		}
+		if err := r.checkZrk(ctx); err != nil {
+			run.Error = err.Error()
+			return
+		}
+		break
 	}
 	if run.Config.ShuffleOrder == nil || *run.Config.ShuffleOrder {
 		// Seeded shuffle: no implementation is always measured first (thermal drift), yet the order is reproducible.
@@ -691,12 +701,17 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 	cooldown := time.Duration(*cfg.CooldownSec) * time.Second
 	perEndpoint := cfg.CapacityRounds + len(cfg.LoadLevels)*cfg.Rounds
 	for _, ep := range eps {
-		for _, conns := range cfg.Connections {
+		for _, conns := range cfg.ConnectionsFor(s.suite) {
 			if findEndpoint(s.ir, ep.ID, conns) != nil {
 				continue // finished in an earlier run
 			}
 			er := &model.EndpointResult{Endpoint: ep.ID, Method: ep.Method, Path: ep.Path, Connections: conns,
 				Threads: cfg.Threads, Valid: true, Levels: []*model.LevelResult{}}
+			if s.suite == model.SuiteORM {
+				er.Method = "DIRECT"
+				er.Path = "Store." + strings.TrimPrefix(ep.ID, "orm_")
+				er.Threads = 0
+			}
 			s.ir.Endpoints = append(s.ir.Endpoints, er)
 			if why := verdict(s, ep.ID); why != "" {
 				er.Valid, er.InvalidReason = false, why
@@ -824,4 +839,24 @@ func epByID(id string) (spec.Endpoint, bool) {
 		}
 	}
 	return spec.Endpoint{}, false
+}
+
+func (r *Runner) checkZrk(ctx context.Context) error {
+	path, err := exec.LookPath(r.P.ZrkBin)
+	if err != nil {
+		return fmt.Errorf("framework load generator unavailable: %w", err)
+	}
+	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("Zrk --version: %w: %s", err, out)
+	}
+	data, err := os.ReadFile(r.P.ZrkVersionFile)
+	if err != nil {
+		return err
+	}
+	version := strings.TrimSpace(string(data))
+	if version != platform.RequiredZrkVersion || !strings.Contains(string(out), version) {
+		return fmt.Errorf("Zrk version mismatch: require %s, file %q, binary %q", platform.RequiredZrkVersion, version, out)
+	}
+	return nil
 }

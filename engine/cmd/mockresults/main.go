@@ -88,7 +88,7 @@ func main() {
 	now := time.Now().UTC().Truncate(time.Second)
 	env := &model.Environment{Timestamp: now, CPUModel: "MOCK DATA - not a benchmark machine", LogicalCPUs: 16, MemTotalMB: 32768,
 		HostOS: "mock linux", Kernel: "0.0-mock", Arch: "amd64", DockerVersion: "mock", CgroupVersion: "v2", DockerNCPU: 16, DockerMemMB: 32768,
-		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.1", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
+		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.5", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
 	if !*power {
 		env.PowerReason = "RAPL counters are not readable here (virtual machine, Docker Desktop, macOS or Windows)"
 	}

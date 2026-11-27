@@ -475,7 +475,13 @@ func ormOnly(key string) bool {
 // metricsFor lists the metrics a suite has (frameworks have no database).
 func metricsFor(suite string) []metricCol {
 	if suite == "orm" {
-		return allMetrics
+		out := append([]metricCol(nil), allMetrics...)
+		out[0].Unit = "ops/s"
+		out[0].Label = "Operation capacity"
+		for i := range out {
+			out[i].Unit = strings.ReplaceAll(out[i].Unit, "request", "operation")
+		}
+		return out
 	}
 	var out []metricCol
 	for _, m := range allMetrics {
@@ -577,7 +583,11 @@ func tabs(path string, rep *Report, st state) (langs, levels, conns []Tab) {
 	if len(rep.ConnOptions) > 1 {
 		for _, c := range rep.ConnOptions {
 			c := c
-			conns = append(conns, Tab{fmt.Sprintf("%d connections", c), st.with(func(s *state) { s.Conns = c }).URL(path), c == rep.Connections})
+			label := fmt.Sprintf("%d connections", c)
+			if rep.Suite == "orm" {
+				label = fmt.Sprintf("%d concurrent operations", c)
+			}
+			conns = append(conns, Tab{label, st.with(func(s *state) { s.Conns = c }).URL(path), c == rep.Connections})
 		}
 	}
 	return

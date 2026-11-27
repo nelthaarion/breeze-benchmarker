@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -56,7 +55,8 @@ usage:
 run flags:
   -mode partial|full       partial (default) measures only what changed; full measures everything
   -suites framework,orm    -frameworks go-gin,...   -orms go-gorm,...   -languages go,node   -endpoints json,query
-  -connections 128,256,512  -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
+  -connections 128,256,512  framework HTTP sweep; -orm-concurrency N (default 10) direct ORM operations
+  -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
   -load-levels 0.5,0.9     -cooldown SECONDS   -probe-rate N   -audit-cases N   -sql-audit enforce|report|off
   -seed N                  -config FILE.json (a run configuration; flags override it)
   -no-publish              keep the results with the run, but do not update results.json
@@ -94,22 +94,6 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
 		return e, nil
 	}
 
-	zrkPath, err := exec.LookPath(cfg.ZrkBin)
-	if err != nil {
-		return nil, fmt.Errorf("Zrk binary not found: %s: %w", cfg.ZrkBin, err)
-	}
-	versionOutput, err := exec.CommandContext(ctx, zrkPath, "--version").CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("cannot execute Zrk --version: %w: %s", err, strings.TrimSpace(string(versionOutput)))
-	}
-	versionFile, err := os.ReadFile(cfg.ZrkVersionFile)
-	if err != nil {
-		return nil, fmt.Errorf("cannot read Zrk version file %s: %w", cfg.ZrkVersionFile, err)
-	}
-	version := strings.TrimSpace(string(versionFile))
-	if version != platform.RequiredZrkVersion || !strings.Contains(string(versionOutput), version) {
-		return nil, fmt.Errorf("Zrk version mismatch: required %s, version file %q, binary reports %q", platform.RequiredZrkVersion, version, strings.TrimSpace(string(versionOutput)))
-	}
 	d := sysmetrics.NewDocker(cfg.DockerSock)
 	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
 	rapl, reason := sysmetrics.OpenRAPL(cfg.RAPLPath)
@@ -313,6 +297,7 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	languages := fs.String("languages", "", "")
 	endpoints := fs.String("endpoints", "", "")
 	conns := fs.String("connections", "", "")
+	ormConcurrency := fs.Int("orm-concurrency", 0, "direct ORM operations in flight (default 10); independent of HTTP connections")
 	threads := fs.Int("threads", 0, "")
 	duration := fs.Int("duration", 0, "")
 	rounds := fs.Int("rounds", 0, "")
@@ -358,6 +343,9 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	}
 	if set["endpoints"] {
 		cfg.Endpoints = splitList(*endpoints)
+	}
+	if set["orm-concurrency"] {
+		cfg.ORMConcurrency = *ormConcurrency
 	}
 	if set["connections"] {
 		v, err := splitInts(*conns)
@@ -603,9 +591,14 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	kind := fs.String("kind", "", "framework or orm; empty means both")
 	id := fs.String("id", "", "implementation id, e.g. go-breeze")
-	conns := fs.String("connections", "128,256,512", "comma-separated connection counts to inspect")
+	conns := fs.String("connections", "128,256,512", "framework HTTP connection counts to inspect")
+	ormConcurrency := fs.Int("orm-concurrency", 10, "direct ORM concurrency to inspect")
 	levels := fs.String("load-levels", "0.5,0.9", "fixed-rate levels that must be present")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *ormConcurrency < 1 || *ormConcurrency > 1024 {
+		fmt.Fprintln(os.Stderr, "-orm-concurrency must be 1..1024")
 		return 2
 	}
 	if *kind != "" && *kind != config.KindFramework && *kind != config.KindORM {
@@ -627,7 +620,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels)
+	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels, *ormConcurrency)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -651,7 +644,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 	} else {
 		fmt.Printf("snapshot: %s (%d implementations)\n", snapshot.ID, len(snapshot.Integrations))
 	}
-	fmt.Printf("coverage matrix: connections=%v, fixed-load-levels=%v\n", connections, loadLevels)
+	fmt.Printf("coverage matrix: framework-connections=%v, fixed-load-levels=%v, orm-concurrency=%d\n", connections, loadLevels, *ormConcurrency)
 	for _, item := range coverage {
 		fmt.Printf("%-9s %-24s %-7s %d/%d complete", item.Kind, item.ID, item.State, item.Present, item.Total)
 		if item.Invalid > 0 {

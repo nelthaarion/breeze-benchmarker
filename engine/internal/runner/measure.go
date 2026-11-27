@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	"benchplatform/internal/loadresult"
 	"benchplatform/internal/model"
+	"benchplatform/internal/platform"
 	"benchplatform/internal/probe"
 	"benchplatform/internal/spec"
 	"benchplatform/internal/stats"
@@ -16,7 +18,7 @@ import (
 )
 
 const (
-	srcZrk     = "Zrk v3.0.1 (nanosecond pacing, native HdrHistogram JSON summary)"
+	srcZrk     = "Zrk v" + platform.RequiredZrkVersion + " (nanosecond pacing, native HdrHistogram JSON summary)"
 	srcCgroup  = "SUT container cgroup counters via the Docker API, sampled outside the load generator"
 	srcAdapter = "runtime counters read from the platform-injected stats port (:9100)"
 	srcRAPL    = "RAPL package energy counters: whole host, includes load generator, database, kernel and idle draw; NOT attributable to the SUT alone"
@@ -46,7 +48,7 @@ func markUnavailable(m map[string]model.Metric, keys []string, reason string) {
 }
 
 type roundInput struct {
-	res        zrk.Result
+	res        loadresult.Result
 	t0, t1     time.Time // measured Zrk process wall-clock span
 	smp        *sampler
 	probes     model.ProbeStats
@@ -274,6 +276,9 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
 // invoke runs one round. Zrk failures are surfaced directly; malformed or missing machine-readable
 // artifacts fail the round rather than being parsed from human-readable output.
 func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
+	if s.suite == model.SuiteORM {
+		return r.invokeDirectORM(ctx, s, ep, conns, rate)
+	}
 	return r.invokeOnce(ctx, s, ep, conns, rate)
 }
 
@@ -393,13 +398,13 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	return rr, nil
 }
 
-// saveRaw keeps the native Zrk JSON summary, NDJSON timeseries, HdrHistogram file and console output.
+// saveRaw keeps the native driver summary (and framework Zrk series/histogram/console output).
 func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw string, smp *sampler) string {
 	rel := fmt.Sprintf("%s/%s/%s_c%d_r%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rate, s.n)
 	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: cpu=%d mem=%d energy=%d alloc=%d db=%d\n",
 		len(smp.cpu), len(smp.mem), len(smp.energy), len(smp.allocs), len(smp.db))))
 	if err != nil {
-		r.Log.Error("saving raw Zrk output", "err", err)
+		r.Log.Error("saving raw driver output", "err", err)
 		return ""
 	}
 	return name
@@ -426,6 +431,12 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 			}
 		}
 		ag := model.Aggregated{Unit: model.Units[key], Rounds: len(vals)}
+		for _, rd := range rounds {
+			if mt, ok := rd.Metrics[key]; ok && mt.Unit != "" {
+				ag.Unit = mt.Unit
+				break
+			}
+		}
 		if len(vals) > 0 {
 			sm := stats.Summarize(vals)
 			ag.Available, ag.Source, ag.Summary = true, source, &sm

@@ -249,7 +249,9 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
 	if len(explicit) == 0 {
 		explicit = []string{"-"}
 	}
-	keep := st.with(func(s *state) { s.Conns, s.Level, s.Impl, s.Endpoint, s.Metric = rep.Connections, rep.Level, explicit, ep.Endpoint, metric.Key })
+	keep := st.with(func(s *state) {
+		s.Conns, s.Level, s.Impl, s.Endpoint, s.Metric = rep.Connections, rep.Level, explicit, ep.Endpoint, metric.Key
+	})
 
 	toggle := func(id string) string {
 		var next []string
@@ -410,8 +412,12 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
 		}
 		lat = append(lat, g)
 	}
+	latencyNote := "Coordinated-omission-corrected, at the same offered load for every implementation. Lower is better."
+	if suite == "orm" {
+		latencyNote = "Direct Store operations, measured from scheduled start to completion at the same offered operations/s; includes queueing and lightweight result checks. No per-operation HTTP. Lower is better."
+	}
 	latencyBox := ChartBox{ID: "c-latency", Kind: "grouped", Wide: len(sel) < 2, Title: "Latency percentiles · " + ep.Name,
-		Note: "Coordinated-omission-corrected, at the same offered load for every implementation. Lower is better.",
+		Note: latencyNote,
 		Data: payload(map[string]any{"metric": "Latency", "unit": "ms", "higher": false, "series": series, "groups": lat})}
 
 	// 4. profile: every metric scaled so the best of the selection is 100

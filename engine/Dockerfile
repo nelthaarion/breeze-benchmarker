@@ -41,14 +41,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -o /out/benchd ./cmd/benchd
 
 # ---------------------------------------------------------
-# Zrk v3.0.1
+# Zrk v3.0.5
 # The Zig toolchain is downloaded from ziglang.org and verified against its published SHA-256.
 # ---------------------------------------------------------
 
 FROM ${DEBIAN_IMAGE} AS zrk
 
 ARG TARGETARCH
-ARG ZRK_REF=v3.0.1
+ARG ZRK_REF=v3.0.5
 ARG ZIG_VERSION=0.17.1
 # SHA-256 of zig-<arch>-linux-${ZIG_VERSION}.tar.xz from https://ziglang.org/download/index.json (change together with ZIG_VERSION)
 ARG ZIG_SHA256_AMD64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a

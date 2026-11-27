@@ -11,10 +11,9 @@ RUN --mount=type=cache,target=/root/.npm \
  && mkdir -p /etc/bench \
  && node --version > /etc/bench/runtime.txt \
  && (npm ls --depth=0 > /etc/bench/deps.txt 2>&1 || true)
-# platform files last: they always win over anything in app/. The launcher starts the harness once per
-# CPU (cluster) and splits DB_POOL_SIZE between the workers, so the total number of connections is the
-# same for every ORM in every language.
-COPY platform/harness.js platform/server.js ./
+# Platform files last: one process owns the complete fixed pool. The direct driver
+# schedules asynchronous Store calls up to the declared ORM concurrency.
+COPY platform/harness.js platform/server.js platform/direct.js ./
 COPY platform/launcher.js ./zz_launcher.js
 COPY queries.json ./queries.json
 USER node

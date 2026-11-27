@@ -26,7 +26,7 @@ type Coverage struct {
 // InspectCoverage reads the canonical snapshot and checks every endpoint/connection pair requested.
 // It intentionally does not trust results.json for reuse: that file is a dashboard projection and
 // does not contain the build fingerprint required to prove a measurement still belongs to this code.
-func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, connections []int, levels []float64) ([]Coverage, error) {
+func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, connections []int, levels []float64, ormConcurrency ...int) ([]Coverage, error) {
 	if st == nil || reg == nil {
 		return nil, fmt.Errorf("coverage inspection requires a store and registry")
 	}
@@ -50,12 +50,16 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
 		coverage := Coverage{Kind: impl.Kind, ID: impl.ID}
 		ir := stored[impl.Kind+"/"+impl.ID]
 		endpoints := spec.BySuite(impl.Kind, nil)
+		cs := model.RunConfig{Connections: connections}
+		if len(ormConcurrency) > 0 {
+			cs.ORMConcurrency = ormConcurrency[0]
+		}
 		for _, ep := range endpoints {
-			for _, conn := range connections {
+			for _, conn := range cs.ConnectionsFor(impl.Kind) {
 				coverage.Total++
 				er := findEndpoint(ir, ep.ID, conn)
 				label := ep.ID + "@" + strconv.Itoa(conn)
-				if ir == nil || ir.Status != "ok" || er == nil || !settled(er, levels) {
+				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, levels) {
 					coverage.Missing = append(coverage.Missing, label)
 					continue
 				}

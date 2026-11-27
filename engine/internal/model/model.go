@@ -93,6 +93,7 @@ type RunConfig struct {
 	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
 	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
 	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
+	ORMConcurrency int       `json:"orm_concurrency,omitempty"`  // direct operations in flight, default 10; never an HTTP sweep
 	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [128, 256, 512])
 	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
 	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 5-second warm-up (default 10)
@@ -144,6 +145,12 @@ func (c *RunConfig) Normalize() error {
 		if s != SuiteFramework && s != SuiteORM {
 			return fmt.Errorf("unknown suite %q (want %q or %q)", s, SuiteFramework, SuiteORM)
 		}
+	}
+	if c.ORMConcurrency == 0 {
+		c.ORMConcurrency = 10
+	}
+	if c.ORMConcurrency < 1 || c.ORMConcurrency > 1024 {
+		return fmt.Errorf("orm_concurrency must be 1..1024")
 	}
 	if len(c.Connections) == 0 {
 		c.Connections = []int{128, 256, 512}
@@ -302,8 +309,11 @@ func (e *Environment) Signature(withDB bool) string {
 		return ""
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
-		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+	if !withDB {
+		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+	} else {
+		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v1", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
+	}
 	if withDB {
 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
 	}
@@ -430,4 +440,20 @@ type RoundResult struct {
 	LoadgenRateRatio        float64 `json:"loadgen_rate_ratio,omitempty"`
 	LoadgenMaxScheduleLagUS float64 `json:"loadgen_max_schedule_lag_us,omitempty"`
 	LoadgenWorkloadShare    float64 `json:"loadgen_workload_share,omitempty"`
+}
+
+// ConnectionsFor returns HTTP connection counts for frameworks, but exactly one operation
+// concurrency for ORMs. Connections remains the legacy result field; it is not a DB pool size.
+func (c RunConfig) ConnectionsFor(kind string) []int {
+	if kind == SuiteORM {
+		n := c.ORMConcurrency
+		if n == 0 {
+			n = 10
+		}
+		return []int{n}
+	}
+	if len(c.Connections) == 0 {
+		return []int{128, 256, 512}
+	}
+	return c.Connections
 }

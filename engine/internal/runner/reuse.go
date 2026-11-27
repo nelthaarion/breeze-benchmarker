@@ -44,7 +44,7 @@ import (
 // Invalidate old fingerprints so partial mode cannot retain results without p90.
 const (
 	frameworkMethodVersion = 6
-	ormMethodVersion       = 7
+	ormMethodVersion       = 8
 )
 
 // methodVersionOf is the method version of a suite's results.
@@ -62,6 +62,10 @@ func methodVersionOf(kind string) int {
 func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 	h := sha256.New()
 	cooldown, probe := 0, 0
+	threads := cfg.Threads
+	if kind == config.KindORM {
+		threads = 0
+	}
 	if cfg.CooldownSec != nil {
 		cooldown = *cfg.CooldownSec
 	}
@@ -69,10 +73,10 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 		probe = *cfg.ProbeRate
 	}
 	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
-		cfg.Threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
+		threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
 		cfg.PayloadValues, cfg.MaxErrorRate, probe, cfg.AuditCases)
 	if kind == config.KindORM {
-		fmt.Fprintf(h, "|sql=%s", sqlMode)
+		fmt.Fprintf(h, "|sql=%s|driver=orm-direct-v1|concurrency=%d", sqlMode, cfg.ConnectionsFor(kind)[0])
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
@@ -162,7 +166,7 @@ func reusable(cfg model.RunConfig, impl *config.Implementation, fresh, prev *mod
 func missingCount(ir *model.IntegrationResult, cfg model.RunConfig, impl *config.Implementation) int {
 	n := 0
 	for _, ep := range spec.BySuite(impl.Kind, cfg.Endpoints) {
-		for _, conns := range cfg.Connections {
+		for _, conns := range cfg.ConnectionsFor(impl.Kind) {
 			if findEndpoint(ir, ep.ID, conns) == nil {
 				n++
 			}
@@ -207,7 +211,7 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
 			continue
 		}
-		if !containsInt(cfg.Connections, er.Connections) || !settled(er, cfg.LoadLevels) {
+		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.LoadLevels) {
 			continue
 		}
 		kept = append(kept, er)

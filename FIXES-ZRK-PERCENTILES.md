@@ -1,3 +1,5 @@
+> Historical audit: the checks below were performed on v3.0.1. The current runtime pin is v3.0.5; see FIXES-ZRK-3.0.5.md.
+
 # Zrk percentile audit and fix
 
 ## Answer

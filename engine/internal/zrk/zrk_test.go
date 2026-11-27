@@ -10,7 +10,7 @@ import (
 )
 
 const sampleSummary = `{
-  "zrk_version":"3.0.1",
+  "zrk_version":"3.0.5",
   "config":{"closed":false,"connections":64,"duration_s":20,"target_rate":1200},
   "duration_s":20.002,
   "requests":23990,
