@@ -50,6 +50,8 @@ func (a *app) page(view string, build func(ctx *breeze.Context) (any, error)) fu
 				err = ctx.JSON(map[string]string{"error": "the page could not be rendered"})
 			}
 		}()
+		// Results may change between navigations; do not cache route fragments in Breeze.
+		ctx.SetHeader("Cache-Control", "no-store")
 		data, berr := build(ctx)
 		if berr != nil {
 			log.Printf("%s: %v", view, berr)

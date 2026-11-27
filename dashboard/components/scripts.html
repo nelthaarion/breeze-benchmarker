@@ -336,23 +336,59 @@
     if (t && t.hasAttribute && t.hasAttribute('data-filter')) { applyFilter(t); }
   });
 
-  /* Every same-site link is a normal page load. Filters, tabs and pickers change the URL (and the server renders
-     the answer), so a full load keeps query strings intact and runs these scripts afresh on the new page: no state
-     can get out of sync with what the server rendered. Ctrl/Cmd/Shift-click and target=_blank still work. */
+  // Dashboard widgets own generated SVGs and data-ready flags; replace the route's children
+  // instead of morphing old widget state into a different route. This remains a partial SPA swap.
+  window.__BREEZE_NO_PATCH__ = true;
+
+  /* SPA navigation: Breeze injects a runtime that swaps #breeze-app from X-Breeze-Partial responses.
+     Intercept plain left-clicks on same-origin links here (capture phase) so modifiers, new tabs,
+     downloads, hash links and explicit opt-outs keep their normal browser behaviour. The previous
+     handler called location.assign(), which forced a full document reload on every click. */
   window.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null, href, u, keep;
-    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
-    if ((a.target && a.target !== '_self') || a.hasAttribute('download')) { return; }
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null, href, u, keep, dest;
+    if (!a) { return; }
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { e.stopPropagation(); return; }
+    if ((a.target && a.target !== '_self') || a.hasAttribute('download') || a.hasAttribute('data-no-spa') || a.getAttribute('data-spa') === 'false') { e.stopPropagation(); return; }
     href = a.getAttribute('href');
-    if (!href || href.charAt(0) === '#') { return; }
+    if (!href || href.charAt(0) === '#') { e.stopPropagation(); return; }
     try { u = new URL(a.href, window.location.href); } catch (err) { return; }
-    if (u.origin !== window.location.origin) { return; }
+    if (u.origin !== window.location.origin || (u.protocol !== 'http:' && u.protocol !== 'https:')) { return; }
+    dest = u.pathname + u.search + u.hash;
+    if (u.pathname + u.search === window.location.pathname + window.location.search) {
+      // Keep native in-page anchor scrolling, but never reload an identical route.
+      e.stopImmediatePropagation();
+      if (!u.hash || u.hash === window.location.hash) { e.preventDefault(); }
+      return;
+    }
     keep = a.closest('.combo');
     try { sessionStorage.setItem('combo-open', keep && a.closest('.opt') ? '1' : ''); } catch (err2) { /* optional */ }
     e.preventDefault();
     e.stopImmediatePropagation();
-    window.location.assign(u.href);
+    // The public navigate() method does not save the leaving route's scroll position.
+    try { history.replaceState(Object.assign({}, history.state || {}, { scrollY: window.scrollY }), '', window.location.href); } catch (err3) { /* optional */ }
+    if (window.breeze && typeof window.breeze.navigate === 'function') { window.breeze.navigate(dest); }
+    else { window.location.assign(u.href); }
   }, true);
+
+  /* Partial responses do not include <head>; keep the document title in sync with the swapped page. */
+  function syncTitle() {
+    try {
+      var d = window.breeze && window.breeze.data && window.breeze.data();
+      if (d && d.Title) { document.title = d.Title + ' · Benchmarks'; }
+    } catch (err) { /* title is cosmetic */ }
+  }
+  window.addEventListener('breeze:navigate', function () {
+    window.requestAnimationFrame(function () {
+      var n = document.querySelector('.navbar'), b;
+      syncTitle();
+      init();
+      if (n) {
+        n.classList.remove('open');
+        b = n.querySelector('.burger');
+        if (b) { b.setAttribute('aria-expanded', 'false'); }
+      }
+    });
+  });
 
   /* ---------- sortable tables: click a column to sort by it; the state lives in the URL hash (#sort=3:-1) ---------- */
   function cellNumber(row, col, attr) {
