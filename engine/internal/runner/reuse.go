@@ -39,9 +39,12 @@ import (
 //	Frameworks 5  replaced rate-capped capacity probing with Zrk --closed capacity runs, fixed-rate -R latency
 //	             measurements, explicit unsampled warm-up, native JSON/Hdr parsing and Zrk loadgen diagnostics.
 //	ORMs 6        same measurement replacement plus the SQL audit window semantics from method version 5.
+//
+// Frameworks 6 / ORMs 7: persist native p90 alongside p50/p99 for every measured round.
+// Invalidate old fingerprints so partial mode cannot retain results without p90.
 const (
-	frameworkMethodVersion = 5
-	ormMethodVersion       = 6
+	frameworkMethodVersion = 6
+	ormMethodVersion       = 7
 )
 
 // methodVersionOf is the method version of a suite's results.

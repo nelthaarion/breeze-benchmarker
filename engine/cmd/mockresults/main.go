@@ -175,6 +175,7 @@ func main() {
 					p50 := 0.18 + 1.6*util*util + 8/(cp/1000)
 					a[model.MLatAvg] = agg(model.MLatAvg, "mock", three(r, p50*1.4, 0.06)...)
 					a[model.MLatP50] = agg(model.MLatP50, "mock", three(r, p50, 0.06)...)
+					a[model.MLatP90] = agg(model.MLatP90, "mock", three(r, p50*2.4, 0.08)...)
 					a[model.MLatP95] = agg(model.MLatP95, "mock", three(r, p50*3.2, 0.1)...)
 					a[model.MLatP99] = agg(model.MLatP99, "mock", three(r, p50*6.5*(1+2*util*util), 0.15)...)
 					cores := math.Max(im.cores*util*(0.85+0.3*r.Float64()), 0.05)

@@ -95,7 +95,8 @@ func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
 	if err != nil {
 		return Result{Raw: string(data) + "\n" + console.String()}, start, end, err
 	}
-	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
+	hdr, hdrErr := os.ReadFile(hdrPath)
+	if hdrErr == nil {
 		res.P95 = ParseHDRP95(hdr)
 	}
 	res.CPUSeconds = cpu
@@ -107,7 +108,7 @@ func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
 		raw.Write(series)
 	}
 	raw.WriteString("\n=== ZRK HDRHISTOGRAM PERCENTILE FILE ===\n")
-	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
+	if hdrErr == nil {
 		raw.Write(hdr)
 	}
 	raw.WriteString("\n=== ZRK CONSOLE ===\n")

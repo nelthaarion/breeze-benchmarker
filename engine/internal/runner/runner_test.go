@@ -25,7 +25,7 @@ func synthetic() roundInput {
 		smp.allocBytes.add(at, secs*2_000_000)
 	}
 	return roundInput{
-		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P95: 2500, P99: 4000, Corrected: true},
+		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P90: 2000, P95: 2500, P99: 4000, Corrected: true},
 		t0:  t0.Add(10 * time.Second), t1: t0.Add(30 * time.Second), smp: smp, rapl: true,
 	}
 }
@@ -163,5 +163,48 @@ func TestJudgeInvalidatesCheatsAndErrors(t *testing.T) {
 	judge(errs, cfg, nil, true)
 	if errs.Valid {
 		t.Fatal("error rate above the limit must invalidate")
+	}
+}
+
+func TestOneZrkResultStoresAllPercentilesTogether(t *testing.T) {
+	rr, _, _ := buildRound(synthetic())
+	for key, want := range map[string]float64{model.MLatP50: 1, model.MLatP90: 2, model.MLatP95: 2.5, model.MLatP99: 4} {
+		m := rr.Metrics[key]
+		if !m.Available || m.Value == nil || !near(*m.Value, want, 1e-9) || m.Unit != "ms" {
+			t.Fatalf("%s: %+v, want %g ms", key, m, want)
+		}
+	}
+	level := levelOf("fixed", .5, 2000, []model.RoundResult{rr})
+	for _, key := range []string{model.MLatP50, model.MLatP90, model.MLatP99} {
+		a := level.Aggregate[key]
+		if !a.Available || a.Summary == nil || a.Rounds != 1 {
+			t.Fatalf("%s aggregate missing: %+v", key, a)
+		}
+	}
+}
+
+func TestClosedRoundDoesNotMislabelAnyPercentileAsCorrected(t *testing.T) {
+	in := synthetic()
+	in.res.Corrected = false
+	rr, _, _ := buildRound(in)
+	for _, key := range []string{model.MLatP50, model.MLatP90, model.MLatP99} {
+		m := rr.Metrics[key]
+		if m.Available || m.Value != nil || m.Reason == "" {
+			t.Fatalf("%s must be unavailable: %+v", key, m)
+		}
+	}
+}
+
+func TestMissingP90IsNotInventedFromOtherPercentiles(t *testing.T) {
+	in := synthetic()
+	in.res.P90 = 0
+	rr, _, _ := buildRound(in)
+	if m := rr.Metrics[model.MLatP90]; m.Available || m.Value != nil {
+		t.Fatalf("invented p90: %+v", m)
+	}
+	for _, key := range []string{model.MLatP50, model.MLatP99} {
+		if !rr.Metrics[key].Available {
+			t.Fatalf("%s should remain available", key)
+		}
 	}
 }

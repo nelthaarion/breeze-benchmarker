@@ -28,3 +28,21 @@ func TestWinnersCarryTheImplementationID(t *testing.T) {
 		t.Fatalf("winner: %+v", ws)
 	}
 }
+
+func TestPercentilesAvailableTogetherInBothSuites(t *testing.T) {
+	for _, suite := range []string{"framework", "orm"} {
+		counts := map[string]int{}
+		for _, m := range tableCols(suite) {
+			counts[m.Key]++
+		}
+		for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p99_ms"} {
+			if counts[key] != 1 {
+				t.Fatalf("%s: %s appears %d times", suite, key, counts[key])
+			}
+			m := metricByKey(suite, key)
+			if m.Unit != "ms" || m.Higher {
+				t.Fatalf("invalid latency metric: %+v", m)
+			}
+		}
+	}
+}

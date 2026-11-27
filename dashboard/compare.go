@@ -397,7 +397,7 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
 
 	// 3. latency percentiles on the chosen endpoint
 	var lat []chartGroup
-	for _, key := range []string{"latency_p50_ms", "latency_p95_ms", "latency_p99_ms"} {
+	for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p95_ms", "latency_p99_ms"} {
 		m := metricByKey(suite, key)
 		g := chartGroup{Label: m.Short}
 		for i, r := range rowsAt {

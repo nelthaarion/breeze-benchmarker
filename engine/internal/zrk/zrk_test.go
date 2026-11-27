@@ -42,7 +42,7 @@ func TestParseSummary(t *testing.T) {
 	if !near(r.ErrorRate, 0.0005) || !r.HasErrorRate || !near(r.WorkloadShare, 0.0049) {
 		t.Fatalf("error/workload: %+v", r)
 	}
-	if !near(r.P50, 251) || !near(r.P99, 1913) || !near(r.MaxScheduleLagUS, 84) || !r.Corrected {
+	if !near(r.P50, 251) || !near(r.P90, 471) || !near(r.P99, 1913) || !near(r.MaxScheduleLagUS, 84) || !r.Corrected {
 		t.Fatalf("latency/diagnostics: %+v", r)
 	}
 }
@@ -120,5 +120,48 @@ printf '%s\n' 'Value Percentile TotalCount 1/(1-Percentile)' '3.500 0.950000 190
 	}
 	if !near(r.P95, 3500) || r.Requests != 23990 || !strings.Contains(r.Raw, "ZRK TIME SERIES NDJSON") || !strings.Contains(r.Raw, "achieved_rate") {
 		t.Fatalf("missing parsed data/raw artifacts: %+v raw=%s", r, r.Raw)
+	}
+}
+
+func TestRunCollectsP50P90P99WithOneProcess(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-zrk")
+	calls := filepath.Join(dir, "calls")
+	script := `#!/bin/sh
+printf 'run\n' >> '` + calls + `'
+report=""
+while [ "$#" -gt 0 ]; do
+ case "$1" in --output) report="$2"; shift 2 ;; *) shift ;; esac
+done
+cat > "$report" <<'JSON'
+` + sampleSummary + `
+JSON
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, err := Run(context.Background(), Spec{Bin: bin, URL: "http://sut:8080", Threads: 1, Connections: 1, DurationSec: 1, Rate: 100, TimeoutSec: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "run\n" {
+		t.Fatalf("unexpected duplicate invocations: %q", b)
+	}
+	if !near(r.P50, 251) || !near(r.P90, 471) || !near(r.P99, 1913) {
+		t.Fatalf("all native percentiles required without an HDR file: %+v", r)
+	}
+}
+
+func TestHDRP95UsesClosestCheckpointRegardlessOfRowOrder(t *testing.T) {
+	hdr := []byte("Value Percentile TotalCount 1/(1-Percentile)\n9.000 0.990000 99 100\n3.000 0.950000 95 20\n7.000 0.970000 97 33\n")
+	if got := ParseHDRP95(hdr); !near(got, 3000) {
+		t.Fatalf("p95=%g; want 3000us", got)
+	}
+	if got := ParseHDRP95([]byte("NaN 0.95\n+Inf 0.95\n1.0 1.1\n")); got != 0 {
+		t.Fatalf("invalid histogram must not produce p95: %g", got)
 	}
 }

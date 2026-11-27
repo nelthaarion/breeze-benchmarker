@@ -132,19 +132,27 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
 	} else {
 		m[model.MErrorRate] = model.Unavailable(model.MErrorRate, "Zrk did not report an error rate")
 	}
-	if res.Corrected && clientRateLimited {
-		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99},
-			fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100))
-	} else if res.Corrected {
-		for key, us := range map[string]float64{model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP95: res.P95, model.MLatP99: res.P99} {
-			if us > 0 {
-				m[key] = model.Measured(key, us/1000, srcZrk)
-			} else {
-				m[key] = model.Unavailable(key, "not present in Zrk's machine-readable histogram output")
-			}
+	// All percentiles belong to this one Zrk result, not to separate invocations.
+	// In particular p90 was already parsed from JSON but previously discarded here.
+	latencyUS := map[string]float64{
+		model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP90: res.P90,
+		model.MLatP95: res.P95, model.MLatP99: res.P99,
+	}
+	latencyReason := ""
+	if !res.Corrected {
+		latencyReason = "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency"
+	} else if clientRateLimited {
+		latencyReason = fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100)
+	}
+	for key, us := range latencyUS {
+		switch {
+		case latencyReason != "":
+			m[key] = model.Unavailable(key, latencyReason)
+		case us > 0 && !math.IsNaN(us) && !math.IsInf(us, 0):
+			m[key] = model.Measured(key, us/1000, srcZrk)
+		default:
+			m[key] = model.Unavailable(key, "not present in Zrk's machine-readable histogram output")
 		}
-	} else {
-		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99}, "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency")
 	}
 
 	// requests the SUT served inside the window = Zrk's completed requests + integrity probes

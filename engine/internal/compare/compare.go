@@ -266,7 +266,7 @@ func OverallRanking(run *model.Run, suite string, conns int, languages []string)
 
 // ---------------------------------------------------------------- dashboard report
 
-var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
+var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
 	model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes, model.MPower, model.MEnergyPerReq, model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp, model.MDBCalls, model.MErrorRate}
 
 type Cell struct {

@@ -455,6 +455,7 @@ type metricCol struct {
 var allMetrics = []metricCol{
 	{"throughput_rps", "Capacity", "Capacity", "req/s", true},
 	{"latency_p50_ms", "Latency p50", "p50", "ms", false},
+	{"latency_p90_ms", "Latency p90", "p90", "ms", false},
 	{"latency_p95_ms", "Latency p95", "p95", "ms", false},
 	{"latency_p99_ms", "Latency p99", "p99", "ms", false},
 	{"cpu_time_per_request_us", "CPU time per request", "CPU / request", "µs", false},

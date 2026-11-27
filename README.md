@@ -241,7 +241,7 @@ invocation, then cuts every series to that Zrk process window by interpolation.
 | Metric | Source | Unavailable when |
 |---|---|---|
 | `throughput_rps` (capacity), `error_rate` | Zrk native JSON summary | - |
-| `latency_avg/p50/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
+| `latency_avg/p50/p90/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
 | `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
 | `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
 | `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
@@ -406,7 +406,7 @@ theme (toggle in the header; the system setting applies until you choose).
   inline SVG sprite, reused by every cell): rank 1, 2 and 3 of the implementations *currently shown* on that column, so
   filtering by language recalculates them. Hover a medal for the place and the column. A row's name shows its medal counts.
   An optional **Heat map** button shades the cells, off by default.
-* **Metric selector** above the capacity table: requests/s, p50/p95/p99 latency, CPU, memory, ... The **load** tabs change
+* **Metric selector** above the capacity table: requests/s, p50/p90/p95/p99 latency, CPU, memory, ... The **load** tabs change
   every load-dependent metric (capacity itself does not depend on the load level); the line under each value shows the
   other headline number (p99 under requests/s, requests/s under the others). Each row shows the implementation's version.
 * Filter and tab links are normal page loads (not client-side swaps), so URLs with filters always render what they say.

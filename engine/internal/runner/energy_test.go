@@ -67,7 +67,7 @@ func TestFixedRateClientBackpressureInvalidatesLatency(t *testing.T) {
 	if !rr.LoadgenBound {
 		t.Fatal("a fixed-rate client that delivered less than 97% of its schedule must be flagged")
 	}
-	for _, key := range []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99} {
+	for _, key := range []string{model.MLatAvg, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99} {
 		if metric := rr.Metrics[key]; metric.Available || metric.Value != nil || metric.Reason == "" {
 			t.Errorf("%s must be unavailable when Zrk misses the offered rate: %+v", key, metric)
 		}

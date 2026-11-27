@@ -24,6 +24,7 @@ const (
 	MThroughput       = "throughput_rps"
 	MLatAvg           = "latency_avg_ms"
 	MLatP50           = "latency_p50_ms"
+	MLatP90           = "latency_p90_ms"
 	MLatP95           = "latency_p95_ms"
 	MLatP99           = "latency_p99_ms"
 	MCPUPercent       = "cpu_percent"
@@ -41,11 +42,11 @@ const (
 	MErrorRate        = "error_rate"
 )
 
-var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP95, MLatP99, MCPUPercent, MCPUCores,
+var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MCPUPercent, MCPUCores,
 	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq, MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
 
 var Units = map[string]string{
-	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP95: "ms", MLatP99: "ms",
+	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms",
 	MCPUPercent: "% (100 = one core)", MCPUCores: "cores", MCPUPerReq: "µs/request",
 	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
 	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",

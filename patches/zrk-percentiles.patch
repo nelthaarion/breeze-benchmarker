@@ -1,0 +1,597 @@
+diff --git a/FIXES-ZRK-PERCENTILES.md b/FIXES-ZRK-PERCENTILES.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2efd9878677cf9f2e3dad7b4222ad48b00331daf
+--- /dev/null
++++ b/FIXES-ZRK-PERCENTILES.md
+@@ -0,0 +1,86 @@
++# Zrk percentile audit and fix
++
++## Answer
++
++**Yes: one Zrk v3.0.1 invocation emits p50, p90 and p99 together.** They are queries of the same final latency histogram, not separate load tests.
++
++Audited upstream tag: `v3.0.1`, commit `518e5d2f2a2da91d148100312722d9ee6ce76667`, matching the benchmark engine's pinned release. No Zrk upgrade is required.
++
++### Primary-source evidence
++
++- [Pinned JSON writer, src/report.zig lines 245–253](https://github.com/zoxy-io/zrk/blob/518e5d2f2a2da91d148100312722d9ee6ce76667/src/report.zig#L245-L253): emits `latency_us.p50`, `p75`, `p90`, `p99`, `p99_9`, `p99_99` by calling `valueAtPercentile()` on the same `h` histogram.
++- [Pinned timeseries writer](https://github.com/zoxy-io/zrk/blob/518e5d2f2a2da91d148100312722d9ee6ce76667/src/report.zig#L395): each interval also contains p50/p90/p99 together. Interval percentiles must not be averaged to manufacture a whole-run percentile; use the final summary.
++- [Pinned HDR-file writer](https://github.com/zoxy-io/zrk/blob/518e5d2f2a2da91d148100312722d9ee6ce76667/src/main.zig#L346-L354): scales microseconds to milliseconds for the `.hgrm` text artifact.
++- [Public documentation](https://zoxy.io/zrk/) also shows all three fields in a single JSON response.
++
++The final summary is conceptually:
++
++```json
++{"latency_us":{"p50":251,"p90":471,"p99":1913}}
++```
++
++Those sample numbers become 0.251, 0.471 and 1.913 ms in the benchmark's stored metric maps. They are documentation/test fixture values, not new measurements made during this repair.
++
++## What the benchmarker was actually doing
++
++Trace:
++
++1. `engine/internal/zrk/zrk.go`: executes one process per warm-up or measured run, requesting summary JSON, timeseries and HDR output together.
++2. `engine/internal/zrk/parse.go`: **already parsed all three** into `Result.P50`, `.P90` and `.P99`.
++3. `engine/internal/runner/measure.go`: persisted p50, p95 and p99, but **dropped parsed p90**.
++4. `model.MetricOrder`, comparison reports and the dashboard had no p90 metric, so it could not appear in aggregation, CSV or published tables/charts.
++
++**No per-percentile duplicate load tests were found.** In particular:
++
++- `cfg.LoadLevels = [0.5, 0.9]` means offered rates of **50% and 90% of reference throughput**, not p50 and p90 latency.
++- `runner.phaseB` loops over these load levels and rounds, not latency percentiles. Every round already yields a full distribution at that specific load.
++- The warm-up invocation intentionally precedes a distinct measured invocation. Removing it would change the measurement protocol; it is not a duplicate p50/p90 test.
++
++Consequently the fix retains both offered-load scenarios and the warm-up; it does not destroy useful measurements based on a numeric naming coincidence. For example at a reference capacity of 10,000 req/s, one scenario measures all percentiles at 5,000 req/s and the other measures all percentiles at 9,000 req/s.
++
++## Changes
++
++- Added `latency_p90_ms` to the metric model, units and ordered export list.
++- One centralized latency conversion loop writes p50/p90/p99 **from the same `zrk.Result` into the same round**. Average and the existing p95 remain supported. The conversion from microseconds to milliseconds happens once per metric.
++- Removed duplicated latency-key lists across the corrected/backpressured/closed-mode branches. All latency metrics now share the same validity checks, including non-finite values.
++- Added p90 to round aggregation (via `MetricOrder`), JSON data, CSV, published comparison report cells, dashboard metric selection, endpoint tables and the combined percentile chart. Both framework and ORM suites are covered.
++- The chart shows p50, p90, p95 and p99 together. Retaining p95 avoids breaking existing users/data; it does not require another Zrk invocation.
++- Preserved CO-correction safeguards: closed-loop capacity latencies are not advertised as corrected/comparable fixed-rate metrics; missed offered-load schedules mark all relevant latencies unavailable. Missing p90 is unavailable, never synthesized from p50/p99.
++- Removed an actual redundant operation: the HDR artifact was read from disk twice, once for p95 and again for raw archival. It is now read once and reused. Native p50/p90/p99 come directly from JSON and work without the HDR file.
++- Fixed p95 checkpoint selection to track the closest qualifying percentile rather than depend on row order; invalid/non-finite HDR rows are rejected. This remains extraction from the rendered HDR checkpoint distribution, not a new percentile load test or reconstruction of Zrk's native histogram.
++- Bumped fingerprint method versions to frameworks 6 / ORMs 7. Existing saved runs lack the new p90 data; partial mode must not silently reuse them as if p90 had been collected. Old results are not retroactively filled with invented numbers. Fresh runs provide the complete dataset. The public JSON schema remains compatible: the metric is an additive map entry.
++- Mock data generator now includes p90, explicitly synthetic as before.
++
++## Tests performed
++
++- Engine: `go vet ./...`; `go test -p 1 -count=1 ./...` passed.
++- Dashboard: `go vet ./...`; `go test -count=1 ./...`; build passed.
++- A fake-Zrk process regression test counts **exactly one invocation** and verifies p50/p90/p99 all arrive together, even without an HDR artifact.
++- Runner tests verify p50/p90/p99 are stored together in ms, aggregate together, remain unavailable in closed/client-backpressured cases, and do not invent missing p90.
++- Pipeline regression test traces one round through run JSON round-trip, aggregate, published views and CSV for **both suites**, checking values and absence of duplicate CSV columns.
++- Chromium tests passed for desktop/mobile and both suites: p50/p90/p99 table columns and the combined p50/p90/p95/p99 chart.
++- Existing SPA regression suite passed all four desktop/mobile, light/dark profiles against the updated dashboard.
++- Patch clean-apply checks are performed before delivery.
++
++**Limit:** these checks use upstream source, Go tests, a fake executable for process-contract testing, and synthetic dashboard data. No real Zrk performance run or Docker/database benchmark is claimed.
++
++## Patch files
++
++- `zrk-percentiles.patch`: incremental patch on top of the previous SPA/version fixes from this conversation.
++- `breeze-benchmarker-fixes-v2.patch`: combined previous repairs + this percentile fix, based on original repository commit `b615dc2`. Use this instead of applying both patches to a clean checkout.
++
++For an already-patched checkout:
++
++```sh
++git apply --check /path/to/zrk-percentiles.patch
++git apply /path/to/zrk-percentiles.patch
++```
++
++For an original checkout at `b615dc2`:
++
++```sh
++git apply --check /path/to/breeze-benchmarker-fixes-v2.patch
++git apply /path/to/breeze-benchmarker-fixes-v2.patch
++```
++
++Then run your normal verification/benchmark workflow. Rebuild runner and dashboard images; the next partial benchmark remeasures results whose method fingerprints are obsolete. Merely re-exporting old aggregates cannot recover p90 that was never persisted there (although old native raw summary artifacts may contain it).
+diff --git a/README.md b/README.md
+index b35b358490541ed90f1b48bd1a8c6565175ed407..1affeb06b00f1b75f9cde3a391b26974223de0de 100644
+--- a/README.md
++++ b/README.md
+@@ -241,7 +241,7 @@ invocation, then cuts every series to that Zrk process window by interpolation.
+ | Metric | Source | Unavailable when |
+ |---|---|---|
+ | `throughput_rps` (capacity), `error_rate` | Zrk native JSON summary | - |
+-| `latency_avg/p50/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
++| `latency_avg/p50/p90/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
+ | `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
+ | `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
+ | `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
+@@ -406,7 +406,7 @@ theme (toggle in the header; the system setting applies until you choose).
+   inline SVG sprite, reused by every cell): rank 1, 2 and 3 of the implementations *currently shown* on that column, so
+   filtering by language recalculates them. Hover a medal for the place and the column. A row's name shows its medal counts.
+   An optional **Heat map** button shades the cells, off by default.
+-* **Metric selector** above the capacity table: requests/s, p50/p95/p99 latency, CPU, memory, ... The **load** tabs change
++* **Metric selector** above the capacity table: requests/s, p50/p90/p95/p99 latency, CPU, memory, ... The **load** tabs change
+   every load-dependent metric (capacity itself does not depend on the load level); the line under each value shows the
+   other headline number (p99 under requests/s, requests/s under the others). Each row shows the implementation's version.
+ * Filter and tab links are normal page loads (not client-side swaps), so URLs with filters always render what they say.
+diff --git a/dashboard/compare.go b/dashboard/compare.go
+index 13dd96c2b89574da0d426761935faf1c1c0ef6cc..19376df1c5da0b104d5f4c048e7e9f2d37e3aea0 100644
+--- a/dashboard/compare.go
++++ b/dashboard/compare.go
+@@ -397,7 +397,7 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
+ 
+ 	// 3. latency percentiles on the chosen endpoint
+ 	var lat []chartGroup
+-	for _, key := range []string{"latency_p50_ms", "latency_p95_ms", "latency_p99_ms"} {
++	for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p95_ms", "latency_p99_ms"} {
+ 		m := metricByKey(suite, key)
+ 		g := chartGroup{Label: m.Short}
+ 		for i, r := range rowsAt {
+diff --git a/dashboard/tests/percentiles_test.py b/dashboard/tests/percentiles_test.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7706d6db28e2b59121a473d81b3dc6440f626dd5
+--- /dev/null
++++ b/dashboard/tests/percentiles_test.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++"""Run against a dashboard serving engine/cmd/mockresults output (synthetic data only)."""
++import json
++import os
++import urllib.parse
++from playwright.sync_api import sync_playwright
++
++base = os.getenv('BASE_URL', 'http://127.0.0.1:3000').rstrip('/')
++with sync_playwright() as p:
++    browser = p.chromium.launch()
++    for width in (1440, 390):
++        page = browser.new_page(viewport={'width': width, 'height': 900})
++        errors = []
++        page.on('pageerror', lambda e: errors.append(str(e)))
++        for suite, endpoint in [('frameworks', 'plaintext'), ('orms', 'orm_single')]:
++            page.goto(f'{base}/{suite}/{endpoint}', wait_until='domcontentloaded')
++            page.wait_for_timeout(100)
++            headings = page.locator('thead').inner_text().lower()
++            for percentile in ('p50', 'p90', 'p99'):
++                assert percentile in headings, (suite, percentile, headings)
++            page.goto(f'{base}/compare/{suite}', wait_until='domcontentloaded')
++            page.wait_for_timeout(100)
++            raw = page.locator('#c-latency').get_attribute('data-payload')
++            data = json.loads(urllib.parse.unquote(raw))
++            labels = [group['label'] for group in data['groups']]
++            assert labels == ['p50', 'p90', 'p95', 'p99'], labels
++            assert not errors, errors
++            print('PASS', width, suite, 'p50/p90/p99 table and combined percentile chart')
++        page.close()
++    browser.close()
+diff --git a/dashboard/viewmodels.go b/dashboard/viewmodels.go
+index f957c2fd6675de6924e87921f19462544109b652..b1dcc9b2986c1596a80979d0b7441e2eaa9a22bf 100644
+--- a/dashboard/viewmodels.go
++++ b/dashboard/viewmodels.go
+@@ -455,6 +455,7 @@ type metricCol struct {
+ var allMetrics = []metricCol{
+ 	{"throughput_rps", "Capacity", "Capacity", "req/s", true},
+ 	{"latency_p50_ms", "Latency p50", "p50", "ms", false},
++	{"latency_p90_ms", "Latency p90", "p90", "ms", false},
+ 	{"latency_p95_ms", "Latency p95", "p95", "ms", false},
+ 	{"latency_p99_ms", "Latency p99", "p99", "ms", false},
+ 	{"cpu_time_per_request_us", "CPU time per request", "CPU / request", "µs", false},
+diff --git a/dashboard/viewmodels_test.go b/dashboard/viewmodels_test.go
+index 8bef04e477f7d47f3890b8530601f85bb77daba3..a3966259c84059e0337172eae88292c14d564ce1 100644
+--- a/dashboard/viewmodels_test.go
++++ b/dashboard/viewmodels_test.go
+@@ -28,3 +28,21 @@ func TestWinnersCarryTheImplementationID(t *testing.T) {
+ 		t.Fatalf("winner: %+v", ws)
+ 	}
+ }
++
++func TestPercentilesAvailableTogetherInBothSuites(t *testing.T) {
++	for _, suite := range []string{"framework", "orm"} {
++		counts := map[string]int{}
++		for _, m := range tableCols(suite) {
++			counts[m.Key]++
++		}
++		for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p99_ms"} {
++			if counts[key] != 1 {
++				t.Fatalf("%s: %s appears %d times", suite, key, counts[key])
++			}
++			m := metricByKey(suite, key)
++			if m.Unit != "ms" || m.Higher {
++				t.Fatalf("invalid latency metric: %+v", m)
++			}
++		}
++	}
++}
+diff --git a/engine/cmd/mockresults/main.go b/engine/cmd/mockresults/main.go
+index 8070947c0383f6fa17d54f916b832e0e35e35265..00b2dcecafeed1d6f2e5b3c888857176620476d9 100644
+--- a/engine/cmd/mockresults/main.go
++++ b/engine/cmd/mockresults/main.go
+@@ -175,6 +175,7 @@ func main() {
+ 					p50 := 0.18 + 1.6*util*util + 8/(cp/1000)
+ 					a[model.MLatAvg] = agg(model.MLatAvg, "mock", three(r, p50*1.4, 0.06)...)
+ 					a[model.MLatP50] = agg(model.MLatP50, "mock", three(r, p50, 0.06)...)
++					a[model.MLatP90] = agg(model.MLatP90, "mock", three(r, p50*2.4, 0.08)...)
+ 					a[model.MLatP95] = agg(model.MLatP95, "mock", three(r, p50*3.2, 0.1)...)
+ 					a[model.MLatP99] = agg(model.MLatP99, "mock", three(r, p50*6.5*(1+2*util*util), 0.15)...)
+ 					cores := math.Max(im.cores*util*(0.85+0.3*r.Float64()), 0.05)
+diff --git a/engine/internal/compare/compare.go b/engine/internal/compare/compare.go
+index ecfe492412caeeb98c80f1a4c3f8fd354dfc8a1c..d5c60b644232fddf02adc98b938e950cdcf270c3 100644
+--- a/engine/internal/compare/compare.go
++++ b/engine/internal/compare/compare.go
+@@ -266,7 +266,7 @@ func OverallRanking(run *model.Run, suite string, conns int, languages []string)
+ 
+ // ---------------------------------------------------------------- dashboard report
+ 
+-var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
++var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
+ 	model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes, model.MPower, model.MEnergyPerReq, model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp, model.MDBCalls, model.MErrorRate}
+ 
+ type Cell struct {
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index eb30d9058a1239bac366d95e5b2ececae613da9c..451f06f6df4bde796a297d54a8c2432908a811c6 100644
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -24,6 +24,7 @@ const (
+ 	MThroughput       = "throughput_rps"
+ 	MLatAvg           = "latency_avg_ms"
+ 	MLatP50           = "latency_p50_ms"
++	MLatP90           = "latency_p90_ms"
+ 	MLatP95           = "latency_p95_ms"
+ 	MLatP99           = "latency_p99_ms"
+ 	MCPUPercent       = "cpu_percent"
+@@ -41,11 +42,11 @@ const (
+ 	MErrorRate        = "error_rate"
+ )
+ 
+-var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP95, MLatP99, MCPUPercent, MCPUCores,
++var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MCPUPercent, MCPUCores,
+ 	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq, MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
+ 
+ var Units = map[string]string{
+-	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP95: "ms", MLatP99: "ms",
++	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms",
+ 	MCPUPercent: "% (100 = one core)", MCPUCores: "cores", MCPUPerReq: "µs/request",
+ 	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
+ 	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
+diff --git a/engine/internal/runner/energy_test.go b/engine/internal/runner/energy_test.go
+index 9c1f572ef8f7484b6e14c1123d50965792ef8d98..abfe408840acbbe5b1cff9826466777497f00e42 100644
+--- a/engine/internal/runner/energy_test.go
++++ b/engine/internal/runner/energy_test.go
+@@ -67,7 +67,7 @@ func TestFixedRateClientBackpressureInvalidatesLatency(t *testing.T) {
+ 	if !rr.LoadgenBound {
+ 		t.Fatal("a fixed-rate client that delivered less than 97% of its schedule must be flagged")
+ 	}
+-	for _, key := range []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99} {
++	for _, key := range []string{model.MLatAvg, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99} {
+ 		if metric := rr.Metrics[key]; metric.Available || metric.Value != nil || metric.Reason == "" {
+ 			t.Errorf("%s must be unavailable when Zrk misses the offered rate: %+v", key, metric)
+ 		}
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index fd7f1fa8060bde6b673fef233c0136224eeec050..c2f351b1ca1cc0b2afb81614e9d5c846f56c07a8 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -132,19 +132,27 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
+ 	} else {
+ 		m[model.MErrorRate] = model.Unavailable(model.MErrorRate, "Zrk did not report an error rate")
+ 	}
+-	if res.Corrected && clientRateLimited {
+-		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99},
+-			fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100))
+-	} else if res.Corrected {
+-		for key, us := range map[string]float64{model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP95: res.P95, model.MLatP99: res.P99} {
+-			if us > 0 {
+-				m[key] = model.Measured(key, us/1000, srcZrk)
+-			} else {
+-				m[key] = model.Unavailable(key, "not present in Zrk's machine-readable histogram output")
+-			}
++	// All percentiles belong to this one Zrk result, not to separate invocations.
++	// In particular p90 was already parsed from JSON but previously discarded here.
++	latencyUS := map[string]float64{
++		model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP90: res.P90,
++		model.MLatP95: res.P95, model.MLatP99: res.P99,
++	}
++	latencyReason := ""
++	if !res.Corrected {
++		latencyReason = "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency"
++	} else if clientRateLimited {
++		latencyReason = fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100)
++	}
++	for key, us := range latencyUS {
++		switch {
++		case latencyReason != "":
++			m[key] = model.Unavailable(key, latencyReason)
++		case us > 0 && !math.IsNaN(us) && !math.IsInf(us, 0):
++			m[key] = model.Measured(key, us/1000, srcZrk)
++		default:
++			m[key] = model.Unavailable(key, "not present in Zrk's machine-readable histogram output")
+ 		}
+-	} else {
+-		markUnavailable(m, []string{model.MLatAvg, model.MLatP50, model.MLatP95, model.MLatP99}, "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency")
+ 	}
+ 
+ 	// requests the SUT served inside the window = Zrk's completed requests + integrity probes
+diff --git a/engine/internal/runner/percentiles_test.go b/engine/internal/runner/percentiles_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..92b7522de6993e5c49f8dfa047cc0f1f1eb77974
+--- /dev/null
++++ b/engine/internal/runner/percentiles_test.go
+@@ -0,0 +1,96 @@
++package runner
++
++import (
++	"bytes"
++	"encoding/csv"
++	"encoding/json"
++	"strconv"
++	"testing"
++
++	"benchplatform/internal/export"
++	"benchplatform/internal/model"
++	"benchplatform/internal/publish"
++)
++
++// Trace one native summary through the same round -> aggregate -> publication/CSV
++// path as a real run, for both suites. No run per percentile is necessary.
++func TestPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
++	for _, suite := range []string{model.SuiteFramework, model.SuiteORM} {
++		t.Run(suite, func(t *testing.T) {
++			rr, _, _ := buildRound(synthetic())
++			rr.Round = 1
++			endpoint := "json"
++			if suite == model.SuiteORM {
++				endpoint = "orm_single"
++			}
++			run := &model.Run{ID: "percentiles", Status: "completed", Environment: &model.Environment{},
++				Integrations: []*model.IntegrationResult{{Kind: suite, ID: "go-example", Name: "Example", Language: "go", Status: "ok",
++					Endpoints: []*model.EndpointResult{{Endpoint: endpoint, Connections: 64, Valid: true,
++						Levels: []*model.LevelResult{levelOf("capacity", 0, 2000, []model.RoundResult{rr}), levelOf("fixed", .5, 2000, []model.RoundResult{rr})}}}}}}
++			want := map[string]float64{model.MLatP50: 1, model.MLatP90: 2, model.MLatP99: 4}
++			// Run/store payload remains round-trippable with all metrics in the same round.
++			data, err := json.Marshal(run)
++			if err != nil {
++				t.Fatal(err)
++			}
++			var copy model.Run
++			if err = json.Unmarshal(data, &copy); err != nil {
++				t.Fatal(err)
++			}
++			round := copy.Integrations[0].Endpoints[0].Levels[1].Rounds[0]
++			for key, v := range want {
++				m := round.Metrics[key]
++				if m.Value == nil || *m.Value != v {
++					t.Fatalf("JSON %s: %+v", key, m)
++				}
++			}
++			bundle, err := publish.Build(run, nil)
++			if err != nil {
++				t.Fatal(err)
++			}
++			views := bundle.Suites[suite].Views
++			if len(views) == 0 {
++				t.Fatal("no published views")
++			}
++			for _, view := range views {
++				for _, ep := range view.Report.Endpoints {
++					for _, row := range ep.Rows {
++						for key, v := range want {
++							c := row.Cells[key]
++							if c.Value == nil || *c.Value != v {
++								t.Fatalf("published %s: %+v", key, c)
++							}
++						}
++					}
++				}
++			}
++			var buf bytes.Buffer
++			if err = export.WriteCSV(&buf, run, suite); err != nil {
++				t.Fatal(err)
++			}
++			rows, err := csv.NewReader(&buf).ReadAll()
++			if err != nil {
++				t.Fatal(err)
++			}
++			col := map[string]int{}
++			for n, key := range rows[0] {
++				if _, ok := col[key]; ok {
++					t.Fatalf("duplicate CSV column %s", key)
++				}
++				col[key] = n
++			}
++			for key, v := range want {
++				n, ok := col[key]
++				if !ok {
++					t.Fatalf("missing CSV column %s", key)
++				}
++				for _, row := range rows[1:] {
++					got, err := strconv.ParseFloat(row[n], 64)
++					if err != nil || got != v {
++						t.Fatalf("CSV %s: %s (%v)", key, row[n], err)
++					}
++				}
++			}
++		})
++	}
++}
+diff --git a/engine/internal/runner/reuse.go b/engine/internal/runner/reuse.go
+index dafbff4aa03634eabdb7dad7a601ad763e3af111..3d2db0b85585e98b636dac0279276324bb7250f9 100644
+--- a/engine/internal/runner/reuse.go
++++ b/engine/internal/runner/reuse.go
+@@ -39,9 +39,12 @@ import (
+ //	Frameworks 5  replaced rate-capped capacity probing with Zrk --closed capacity runs, fixed-rate -R latency
+ //	             measurements, explicit unsampled warm-up, native JSON/Hdr parsing and Zrk loadgen diagnostics.
+ //	ORMs 6        same measurement replacement plus the SQL audit window semantics from method version 5.
++//
++// Frameworks 6 / ORMs 7: persist native p90 alongside p50/p99 for every measured round.
++// Invalidate old fingerprints so partial mode cannot retain results without p90.
+ const (
+-	frameworkMethodVersion = 5
+-	ormMethodVersion       = 6
++	frameworkMethodVersion = 6
++	ormMethodVersion       = 7
+ )
+ 
+ // methodVersionOf is the method version of a suite's results.
+diff --git a/engine/internal/runner/runner_test.go b/engine/internal/runner/runner_test.go
+index 71f4dc07dfe415f27470b0f78ec41644757b47d5..f5f3d12483923c8b0f6512bb9331797725291c51 100644
+--- a/engine/internal/runner/runner_test.go
++++ b/engine/internal/runner/runner_test.go
+@@ -25,7 +25,7 @@ func synthetic() roundInput {
+ 		smp.allocBytes.add(at, secs*2_000_000)
+ 	}
+ 	return roundInput{
+-		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P95: 2500, P99: 4000, Corrected: true},
++		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P90: 2000, P95: 2500, P99: 4000, Corrected: true},
+ 		t0:  t0.Add(10 * time.Second), t1: t0.Add(30 * time.Second), smp: smp, rapl: true,
+ 	}
+ }
+@@ -165,3 +165,46 @@ func TestJudgeInvalidatesCheatsAndErrors(t *testing.T) {
+ 		t.Fatal("error rate above the limit must invalidate")
+ 	}
+ }
++
++func TestOneZrkResultStoresAllPercentilesTogether(t *testing.T) {
++	rr, _, _ := buildRound(synthetic())
++	for key, want := range map[string]float64{model.MLatP50: 1, model.MLatP90: 2, model.MLatP95: 2.5, model.MLatP99: 4} {
++		m := rr.Metrics[key]
++		if !m.Available || m.Value == nil || !near(*m.Value, want, 1e-9) || m.Unit != "ms" {
++			t.Fatalf("%s: %+v, want %g ms", key, m, want)
++		}
++	}
++	level := levelOf("fixed", .5, 2000, []model.RoundResult{rr})
++	for _, key := range []string{model.MLatP50, model.MLatP90, model.MLatP99} {
++		a := level.Aggregate[key]
++		if !a.Available || a.Summary == nil || a.Rounds != 1 {
++			t.Fatalf("%s aggregate missing: %+v", key, a)
++		}
++	}
++}
++
++func TestClosedRoundDoesNotMislabelAnyPercentileAsCorrected(t *testing.T) {
++	in := synthetic()
++	in.res.Corrected = false
++	rr, _, _ := buildRound(in)
++	for _, key := range []string{model.MLatP50, model.MLatP90, model.MLatP99} {
++		m := rr.Metrics[key]
++		if m.Available || m.Value != nil || m.Reason == "" {
++			t.Fatalf("%s must be unavailable: %+v", key, m)
++		}
++	}
++}
++
++func TestMissingP90IsNotInventedFromOtherPercentiles(t *testing.T) {
++	in := synthetic()
++	in.res.P90 = 0
++	rr, _, _ := buildRound(in)
++	if m := rr.Metrics[model.MLatP90]; m.Available || m.Value != nil {
++		t.Fatalf("invented p90: %+v", m)
++	}
++	for _, key := range []string{model.MLatP50, model.MLatP99} {
++		if !rr.Metrics[key].Available {
++			t.Fatalf("%s should remain available", key)
++		}
++	}
++}
+diff --git a/engine/internal/zrk/parse.go b/engine/internal/zrk/parse.go
+index a58bc0c631c078f30ec8a8a38645a1c4673698e3..7ec8a2396bd307c44b31ea2dc2bb062ce1225b39 100644
+--- a/engine/internal/zrk/parse.go
++++ b/engine/internal/zrk/parse.go
+@@ -135,7 +135,7 @@ func ParseSummary(data []byte, corrected bool) (Result, error) {
+ // ParseHDRP95 extracts p95 from Zrk's --hdr file. Zrk documents this file as the classic
+ // HdrHistogram percentile distribution, with values expressed in milliseconds.
+ func ParseHDRP95(data []byte) float64 {
+-	var p95 float64
++	bestPct, p95 := math.Inf(1), 0.0
+ 	for _, line := range strings.Split(string(data), "\n") {
+ 		f := strings.Fields(line)
+ 		if len(f) < 2 {
+@@ -143,8 +143,8 @@ func ParseHDRP95(data []byte) float64 {
+ 		}
+ 		valueMS, e1 := strconv.ParseFloat(strings.TrimSuffix(f[0], ","), 64)
+ 		pct, e2 := strconv.ParseFloat(strings.TrimSuffix(f[1], ","), 64)
+-		if e1 == nil && e2 == nil && pct >= 0.95 && (p95 == 0 || pct < 0.9500001) {
+-			p95 = valueMS * 1000
++		if e1 == nil && e2 == nil && valueMS >= 0 && !math.IsInf(valueMS, 0) && pct >= 0.95 && pct <= 1 && pct < bestPct {
++			bestPct, p95 = pct, valueMS*1000
+ 		}
+ 	}
+ 	return p95
+diff --git a/engine/internal/zrk/zrk.go b/engine/internal/zrk/zrk.go
+index ff398a70840e2633907596f5f17afa6221c711f2..f0cd5ce5417cb2372178ecf4eb66810f244be155 100644
+--- a/engine/internal/zrk/zrk.go
++++ b/engine/internal/zrk/zrk.go
+@@ -95,7 +95,8 @@ func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
+ 	if err != nil {
+ 		return Result{Raw: string(data) + "\n" + console.String()}, start, end, err
+ 	}
+-	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
++	hdr, hdrErr := os.ReadFile(hdrPath)
++	if hdrErr == nil {
+ 		res.P95 = ParseHDRP95(hdr)
+ 	}
+ 	res.CPUSeconds = cpu
+@@ -107,7 +108,7 @@ func Run(ctx context.Context, s Spec) (Result, time.Time, time.Time, error) {
+ 		raw.Write(series)
+ 	}
+ 	raw.WriteString("\n=== ZRK HDRHISTOGRAM PERCENTILE FILE ===\n")
+-	if hdr, readErr := os.ReadFile(hdrPath); readErr == nil {
++	if hdrErr == nil {
+ 		raw.Write(hdr)
+ 	}
+ 	raw.WriteString("\n=== ZRK CONSOLE ===\n")
+diff --git a/engine/internal/zrk/zrk_test.go b/engine/internal/zrk/zrk_test.go
+index 24611f087f25d3c5b958c0fee988abbe5c6905f3..6d369d119575af9d4404b09f0326cfb123f59390 100644
+--- a/engine/internal/zrk/zrk_test.go
++++ b/engine/internal/zrk/zrk_test.go
+@@ -42,7 +42,7 @@ func TestParseSummary(t *testing.T) {
+ 	if !near(r.ErrorRate, 0.0005) || !r.HasErrorRate || !near(r.WorkloadShare, 0.0049) {
+ 		t.Fatalf("error/workload: %+v", r)
+ 	}
+-	if !near(r.P50, 251) || !near(r.P99, 1913) || !near(r.MaxScheduleLagUS, 84) || !r.Corrected {
++	if !near(r.P50, 251) || !near(r.P90, 471) || !near(r.P99, 1913) || !near(r.MaxScheduleLagUS, 84) || !r.Corrected {
+ 		t.Fatalf("latency/diagnostics: %+v", r)
+ 	}
+ }
+@@ -122,3 +122,46 @@ printf '%s\n' 'Value Percentile TotalCount 1/(1-Percentile)' '3.500 0.950000 190
+ 		t.Fatalf("missing parsed data/raw artifacts: %+v raw=%s", r, r.Raw)
+ 	}
+ }
++
++func TestRunCollectsP50P90P99WithOneProcess(t *testing.T) {
++	dir := t.TempDir()
++	bin := filepath.Join(dir, "fake-zrk")
++	calls := filepath.Join(dir, "calls")
++	script := `#!/bin/sh
++printf 'run\n' >> '` + calls + `'
++report=""
++while [ "$#" -gt 0 ]; do
++ case "$1" in --output) report="$2"; shift 2 ;; *) shift ;; esac
++done
++cat > "$report" <<'JSON'
++` + sampleSummary + `
++JSON
++`
++	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
++		t.Fatal(err)
++	}
++	r, _, _, err := Run(context.Background(), Spec{Bin: bin, URL: "http://sut:8080", Threads: 1, Connections: 1, DurationSec: 1, Rate: 100, TimeoutSec: 2})
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := os.ReadFile(calls)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(b) != "run\n" {
++		t.Fatalf("unexpected duplicate invocations: %q", b)
++	}
++	if !near(r.P50, 251) || !near(r.P90, 471) || !near(r.P99, 1913) {
++		t.Fatalf("all native percentiles required without an HDR file: %+v", r)
++	}
++}
++
++func TestHDRP95UsesClosestCheckpointRegardlessOfRowOrder(t *testing.T) {
++	hdr := []byte("Value Percentile TotalCount 1/(1-Percentile)\n9.000 0.990000 99 100\n3.000 0.950000 95 20\n7.000 0.970000 97 33\n")
++	if got := ParseHDRP95(hdr); !near(got, 3000) {
++		t.Fatalf("p95=%g; want 3000us", got)
++	}
++	if got := ParseHDRP95([]byte("NaN 0.95\n+Inf 0.95\n1.0 1.1\n")); got != 0 {
++		t.Fatalf("invalid histogram must not produce p95: %g", got)
++	}
++}

@@ -135,7 +135,7 @@ func ParseSummary(data []byte, corrected bool) (Result, error) {
 // ParseHDRP95 extracts p95 from Zrk's --hdr file. Zrk documents this file as the classic
 // HdrHistogram percentile distribution, with values expressed in milliseconds.
 func ParseHDRP95(data []byte) float64 {
-	var p95 float64
+	bestPct, p95 := math.Inf(1), 0.0
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
@@ -143,8 +143,8 @@ func ParseHDRP95(data []byte) float64 {
 		}
 		valueMS, e1 := strconv.ParseFloat(strings.TrimSuffix(f[0], ","), 64)
 		pct, e2 := strconv.ParseFloat(strings.TrimSuffix(f[1], ","), 64)
-		if e1 == nil && e2 == nil && pct >= 0.95 && (p95 == 0 || pct < 0.9500001) {
-			p95 = valueMS * 1000
+		if e1 == nil && e2 == nil && valueMS >= 0 && !math.IsInf(valueMS, 0) && pct >= 0.95 && pct <= 1 && pct < bestPct {
+			bestPct, p95 = pct, valueMS*1000
 		}
 	}
 	return p95
