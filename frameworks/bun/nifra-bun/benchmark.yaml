@@ -1,5 +1,5 @@
 schema_version: 1
 name: "Nifra (Bun)"
-version: "5.14"
+version: "5.17"
 website: https://www.npmjs.com/package/@nifrajs/core
 description: "@nifrajs/core server on Bun (route handlers with ctx.text); workers bind with reusePort."

@@ -13,6 +13,18 @@ func TestNormalizeDefaultsToPartialModeAndScalesThreads(t *testing.T) {
 	if c.Threads < 2 || c.Threads > 16 {
 		t.Fatalf("threads = %d, want 2..16", c.Threads)
 	}
+	if c.DurationSec != 10 {
+		t.Fatalf("default duration = %d, want 10", c.DurationSec)
+	}
+	wantConnections := []int{128, 256, 512}
+	if len(c.Connections) != len(wantConnections) {
+		t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
+	}
+	for i := range wantConnections {
+		if c.Connections[i] != wantConnections[i] {
+			t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
+		}
+	}
 	full := RunConfig{Mode: ModeFull}
 	if err := full.Normalize(); err != nil || full.Mode != ModeFull {
 		t.Fatalf("full mode: %v %q", err, full.Mode)
@@ -38,11 +50,15 @@ func TestZrkThreadsAreIndependentFromConnectionCount(t *testing.T) {
 }
 
 func TestDurationIsBounded(t *testing.T) {
-	for _, d := range []int{5, 601} {
+	for _, d := range []int{9, 601} {
 		c := RunConfig{DurationSec: d}
 		if c.Normalize() == nil {
 			t.Errorf("duration %d must be rejected", d)
 		}
+	}
+	minimum := RunConfig{DurationSec: 10}
+	if err := minimum.Normalize(); err != nil {
+		t.Fatalf("10-second measurement duration must be accepted: %v", err)
 	}
 }
 

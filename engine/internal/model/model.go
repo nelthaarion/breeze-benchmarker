@@ -92,9 +92,9 @@ type RunConfig struct {
 	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
 	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
 	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
-	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [64])
+	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [128, 256, 512])
 	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
-	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 10-second warm-up (default 15)
+	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 5-second warm-up (default 10)
 	Rounds         int       `json:"rounds,omitempty"`           // independent rounds per fixed-rate level
 	CapacityRounds int       `json:"capacity_rounds,omitempty"`  // overload runs used to find the max throughput
 	LoadLevels     []float64 `json:"load_levels,omitempty"`      // fixed-rate levels, fractions of the reference capacity
@@ -145,7 +145,7 @@ func (c *RunConfig) Normalize() error {
 		}
 	}
 	if len(c.Connections) == 0 {
-		c.Connections = []int{64}
+		c.Connections = []int{128, 256, 512}
 	}
 	if c.Threads == 0 {
 		c.Threads = AutoThreads()
@@ -159,10 +159,10 @@ func (c *RunConfig) Normalize() error {
 		}
 	}
 	if c.DurationSec == 0 {
-		c.DurationSec = 15
+		c.DurationSec = 10
 	}
-	if c.DurationSec < 12 || c.DurationSec > 600 {
-		return fmt.Errorf("duration_seconds must be 12..600 (each measured Zrk run has a separate 10-second warm-up)")
+	if c.DurationSec < 10 || c.DurationSec > 600 {
+		return fmt.Errorf("duration_seconds must be 10..600 (each measured Zrk run has a separate 5-second warm-up)")
 	}
 	if c.Rounds == 0 {
 		c.Rounds = 2

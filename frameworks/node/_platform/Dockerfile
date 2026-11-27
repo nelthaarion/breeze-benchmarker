@@ -1,6 +1,6 @@
 # PLATFORM-OWNED. Builds ANY Node.js framework identically; contributors cannot supply their own Dockerfile.
 # Build context (assembled by the engine): platform/ = this directory, app/ = the framework's files.
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG NODE_IMAGE=node:24-trixie-slim
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
 # Use glibc to match the prebuilt uWebSockets.js native add-ons.
@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/root/.npm \
       npm install --omit=dev --ignore-scripts --no-audit --no-fund; \
     fi \
  && mkdir -p /etc/bench \
- && node --version > /etc/bench/runtime.txt \
+ && { node --version; printf 'node_abi=%s\n' "$(node -p 'process.versions.modules')"; getconf GNU_LIBC_VERSION; } > /etc/bench/runtime.txt \
  && (npm ls --depth=0 > /etc/bench/deps.txt 2>&1 || true)
 # Platform file last: it always wins over anything in app/. It starts server.js once per CPU (cluster),
 # so Node.js can use the whole machine like every other language does.

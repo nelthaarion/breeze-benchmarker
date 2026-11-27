@@ -1,5 +1,5 @@
 schema_version: 1
 name: "MoroJS engine"
-version: "1.1"
+version: "1.1.21"
 website: https://www.npmjs.com/package/@morojs/engine
 description: "Raw @morojs/engine (no framework on top): requests arrive as (id, method, path, query, headers, body) and are answered with engine.respond."

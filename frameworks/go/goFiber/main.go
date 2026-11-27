@@ -3,11 +3,9 @@ package main
 import (
 	"log"
 	"os"
-	"runtime"
 	"strconv"
-	"strings"
 
-	"github.com/nelthaarion/breeze/v2"
+	"github.com/gofiber/fiber/v3"
 )
 
 type createJSONInput struct {
@@ -16,72 +14,71 @@ type createJSONInput struct {
 }
 
 func main() {
-	router := breeze.NewRouter()
+	app := fiber.New()
 
-	router.Handle(breeze.GET, "/plaintext", func(ctx *breeze.Context) error {
-		return ctx.WriteString("Hello, World!")
+	app.Get("/plaintext", func(c fiber.Ctx) error {
+		return c.SendString("Hello, World!")
 	})
 
-	router.Handle(breeze.GET, "/json", func(ctx *breeze.Context) error {
-		return ctx.JSON(map[string]any{"message": "Hello, World!"})
+	app.Get("/json", func(c fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"message": "Hello, World!",
+		})
 	})
 
-	router.Handle(breeze.GET, "/query", func(ctx *breeze.Context) error {
-		age, _ := strconv.Atoi(ctx.Query("age"))
-		return ctx.JSON(map[string]any{
-			"name": ctx.Query("name"),
+	app.Get("/query", func(c fiber.Ctx) error {
+		age, _ := strconv.Atoi(c.Query("age"))
+
+		return c.JSON(fiber.Map{
+			"name": c.Query("name"),
 			"age":  age,
 		})
 	})
 
-	router.Handle(breeze.GET, "/route/:id", func(ctx *breeze.Context) error {
-		id, _ := strconv.Atoi(ctx.Param("id"))
-		return ctx.JSON(map[string]any{"id": id})
+	app.Get("/route/:id", func(c fiber.Ctx) error {
+		id, _ := strconv.Atoi(c.Params("id"))
+
+		return c.JSON(fiber.Map{
+			"id": id,
+		})
 	})
 
-	router.Handle(breeze.POST, "/json", func(ctx *breeze.Context) error {
+	app.Post("/json", func(c fiber.Ctx) error {
 		var in createJSONInput
-		if err := ctx.Bind(&in); err != nil {
-			// Breeze.Bind has already written the 400/422 response.
-			return nil
+
+		if err := c.Bind().Body(&in); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": err.Error(),
+			})
 		}
 
 		sum := 0
 		for _, v := range in.Values {
 			sum += v
 		}
-		return ctx.JSON(map[string]any{
+
+		return c.JSON(fiber.Map{
 			"name":  in.Name,
 			"count": len(in.Values),
 			"sum":   sum,
 		})
 	})
 
-	router.Handle(breeze.GET, "/headers", func(ctx *breeze.Context) error {
-		// Breeze stores parsed request header names in lowercase.
-		// Clone the value because SetZeroCopyHeaders makes request-header
-		// strings valid only until this handler returns.
-		id := strings.Clone(ctx.Req.Header["x-bench-id"])
-		name := ctx.Req.Header["x-bench-name"]
+	app.Get("/headers", func(c fiber.Ctx) error {
+		id := c.Get("X-Bench-Id")
+		name := c.Get("X-Bench-Name")
 
-		if err := ctx.JSON(map[string]any{"id": id, "name": name}); err != nil {
-			return err
-		}
-		// Set after JSON so the header is added to the response already built
-		// by Context.JSON.
-		ctx.SetHeader("X-Echo-Id", id)
-		return nil
+		// Set response header before sending the response.
+		c.Set("X-Echo-Id", id)
+
+		return c.JSON(fiber.Map{
+			"id":   id,
+			"name": name,
+		})
 	})
 
-
-	pool := breeze.NewEventLoopWorkerPool(runtime.NumCPU())
-	app := breeze.New(router, pool)
-
-	// Requested performance settings. Configure both before Run.
-	app.SetZeroCopyHeaders(true)
-	app.SetPollYield(breeze.PollYieldNever)
-
 	port := 8080
+
 	if raw := os.Getenv("PORT"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 || parsed > 65535 {
@@ -90,7 +87,7 @@ func main() {
 		port = parsed
 	}
 
-	if err := app.Run(port, true); err != nil {
-		log.Fatalf("Breeze server: %v", err)
+	if err := app.Listen(":" + strconv.Itoa(port)); err != nil {
+		log.Fatalf("Fiber server: %v", err)
 	}
 }

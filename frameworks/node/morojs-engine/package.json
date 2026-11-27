@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@morojs/engine": "^1.1.10"
+    "@morojs/engine": "1.1.21"
   }
 }

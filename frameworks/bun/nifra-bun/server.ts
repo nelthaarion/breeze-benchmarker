@@ -3,7 +3,7 @@ import { server } from '@nifrajs/core/server';
 const num = (v: unknown) => Number.parseInt(String(v), 10) || 0;
 const JSON_INIT = { headers: { 'content-type': 'application/json' } };
 
-const app = server({ port: Number(process.env.PORT || 8080), hostname: '0.0.0.0', reusePort: true });
+const app = server();
 
 app.get('/plaintext', (c: any) => c.text('Hello, World!', { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
 app.get('/json', (c: any) => c.text(JSON.stringify({ message: 'Hello, World!' }), JSON_INIT));
@@ -25,4 +25,4 @@ app.get('/headers', (c: any) => {
   });
 });
 
-app.listen();
+app.listen(Number(process.env.PORT || 8080), { reusePort: true });

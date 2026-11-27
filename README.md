@@ -75,8 +75,8 @@ make export-file               # results/results.json, to serve on a dashboard o
 
 ## Measurement defaults
 
-* **2 rounds** per fixed-rate load level (`rounds`, was 3) and **15 s** of measured load per run (`duration_seconds`, was 20; each run
-  still has its own 10 s warm-up). Both can still be overridden per run (`-rounds`, `-duration`); they are part of the result
+* **128, 256 and 512 connections** per implementation by default, **2 rounds** per fixed-rate load level (`rounds`, was 3),
+  and **10 s** of measured load per run (`duration_seconds`; each run has its own separate 5 s warm-up). Both can still be overridden per run (`-rounds`, `-duration`); they are part of the result
   fingerprint, so a partial run measures everything again once after this change.
 * The framework contract has **6 routes**: `/plaintext`, `/json` (GET and POST), `/query`, `/route/:id`, `/headers`.
   The former `/concurrent` and `/large-json` routes were removed from the engine (spec, Zrk scripts, `large_items` setting), the contract and every implementation.
@@ -88,7 +88,7 @@ make export-file               # results/results.json, to serve on a dashboard o
 | language | kit (`frameworks/<id>/_platform`) | frameworks |
 |---|---|---|
 | go | static binary on `chainguard/static` | gin, nethttp, breeze, goFiber, fasthttp, web |
-| node | `node:24-bookworm-slim` + one worker per CPU | express, fastify, fulmine-js, morojs, morojs-engine, uwebsockets, sifrr, spliffy |
+| node | `node:24-trixie-slim` + one worker per CPU | express, fastify, fulmine-js, morojs, morojs-engine, uwebsockets, sifrr, spliffy |
 | bun | `oven/bun:alpine` + one worker per CPU (`reusePort`) | elysia-bun, nifra-bun |
 | rust | `rust:alpine` build, `chainguard/static` run | actix, hyper, warp, ohkami-tokio, ohkami-nio, may-minihttp, khttp, tako, micro-web, argan, hyperlane, ruvel |
 | nim | `alpine` + pinned Nimble | caprese, powpow, httpbeast (Hashi disabled: Nimony-based, not a Nimble Nim package) |
@@ -234,7 +234,7 @@ Per suite, in two phases, so **every implementation is compared at the same offe
 4. **Phase B** (fresh container again; skipped for implementations whose stored levels match the reference): constant-rate runs at fractions of the reference (default 50 % and 90 %), several
    rounds each. Latency, CPU time per request, memory, allocations, energy and DB statements are compared **at these loads**.
 
-Every Zrk invocation is preceded by a separate 10 s unsampled warm-up. The engine starts probes and samples the container's
+Every Zrk invocation is preceded by a separate 5 s unsampled warm-up. The engine starts probes and samples the container's
 cgroup (250 ms), host energy counters, runtime allocation counters and `pg_stat_statements` (1 s) only for the measured
 invocation, then cuts every series to that Zrk process window by interpolation.
 
@@ -290,7 +290,7 @@ attributed energy = (window energy - idle power x window length) x CPU share
 CPU share         = CPU time of the SUT container / CPU time all host CPUs spent working   (capped at 1)
 ```
 
-* The **window** is the measured Zrk process window. Its separate 10 s warm-up is not sampled and is not included.
+* The **window** is the measured Zrk process window. Its separate 5 s warm-up is not sampled and is not included.
 * **Idle power** is the package power over 6 s with the implementation's container up and idle, measured during its audit and
   stored with it.
 * **Host working time** is user + nice + system + irq + softirq + steal from `/proc/stat` (idle and iowait are not work).
@@ -484,7 +484,7 @@ RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py  
   contributions remains part of the process.
 * `docker.sock` is mounted into the runner (root-equivalent). That is why the runner is local, one-shot and unreachable, and why
   the dashboard and the API are separate things: keep it that way, and keep the API on 127.0.0.1.
-* Go is pinned to 1.27.4; Node frameworks track the Node 24 line (`node:24-bookworm-slim`); a partial run notices a moved tag because it compares the runtime and
+* Go is pinned to 1.27.4; Node frameworks track the Node 24 line (`node:24-trixie-slim`). Trixie's glibc satisfies the current uWebSockets.js/Fulmine native binary requirement (glibc >= 2.38); a partial run notices a moved tag because it compares the runtime and
   dependency versions of the rebuilt image, but pin images and commit lockfiles for archival runs.
 
 ## Why ORM runs could be slow (and what was fixed)

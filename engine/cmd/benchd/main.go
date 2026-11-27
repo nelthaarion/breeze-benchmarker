@@ -56,7 +56,7 @@ usage:
 run flags:
   -mode partial|full       partial (default) measures only what changed; full measures everything
   -suites framework,orm    -frameworks go-gin,...   -orms go-gorm,...   -languages go,node   -endpoints json,query
-  -connections 64,256      -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
+  -connections 128,256,512  -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
   -load-levels 0.5,0.9     -cooldown SECONDS   -probe-rate N   -audit-cases N   -sql-audit enforce|report|off
   -seed N                  -config FILE.json (a run configuration; flags override it)
   -no-publish              keep the results with the run, but do not update results.json
@@ -603,7 +603,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	kind := fs.String("kind", "", "framework or orm; empty means both")
 	id := fs.String("id", "", "implementation id, e.g. go-breeze")
-	conns := fs.String("connections", "64", "comma-separated connection counts to inspect")
+	conns := fs.String("connections", "128,256,512", "comma-separated connection counts to inspect")
 	levels := fs.String("load-levels", "0.5,0.9", "fixed-rate levels that must be present")
 	if err := fs.Parse(args); err != nil {
 		return 2

@@ -11,7 +11,7 @@ import (
 
 func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
 
-// A synthetic 20 s Zrk measurement. The 10 s warm-up is a separate, unsampled invocation.
+// A synthetic 20 s Zrk measurement. The preceding warm-up is outside the sampled measurement window.
 func synthetic() roundInput {
 	t0 := time.Unix(5000, 0)
 	smp := &sampler{}

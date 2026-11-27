@@ -23,7 +23,7 @@ const (
 	srcAttr    = "MODEL, not a per-process meter: RAPL package energy minus the idle baseline, times the CPU-time share of the implementation (plus PostgreSQL for ORMs) in the host's busy CPU time"
 
 	probeReserve = 20000 // scratch ids reserved for integrity probes (DELETE)
-	warmupSec    = 10
+	warmupSec    = 5
 )
 
 type allocStats struct {
@@ -269,7 +269,7 @@ func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns
 	return r.invokeOnce(ctx, s, ep, conns, rate)
 }
 
-// invokeOnce performs an unsampled 10-second warm-up, then measures one Zrk run with integrity probes and
+// invokeOnce performs an unsampled 5-second warm-up, then measures one Zrk run with integrity probes and
 // independent sampling running only during the recorded measurement window.
 func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
 	cfg := s.run.Config

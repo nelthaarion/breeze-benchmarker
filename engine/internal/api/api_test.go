@@ -144,7 +144,7 @@ func TestRunRequestValidation(t *testing.T) {
 	srv, _, _ := newServer(t, "")
 	for name, body := range map[string]string{
 		"unknown framework": `{"frameworks":["nope"]}`, "unknown field": `{"bogus":1}`, "bad suite": `{"suites":["all"]}`,
-		"too short": `{"duration_seconds":5}`,
+		"too short": `{"duration_seconds":9}`,
 	} {
 		if code, _, _ := do(t, "POST", srv.URL+"/api/v1/runs", body, ""); code != 400 {
 			t.Errorf("%s: got %d, want 400", name, code)

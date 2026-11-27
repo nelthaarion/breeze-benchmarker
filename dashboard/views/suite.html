@@ -20,7 +20,7 @@
   <div id="scope">
     <div class="sec-head"><div><p class="eyebrow"><i></i>Ranking</p><h2>Overall ranking</h2>
       <p>Each implementation's capacity relative to the best on every endpoint, combined with a geometric mean. 100% would mean fastest everywhere.</p></div></div>
-    <div class="panel-box">{{component "lanes" (map "rows" .Data.Overall "empty" "No implementation was valid on every endpoint.")}}</div>
+    <div class="panel-box overall-ranking">{{component "lanes" (map "rows" .Data.Overall "empty" "No implementation was valid on every endpoint.")}}</div>
 
     <div class="sec-head"><div><p class="eyebrow"><i></i>Breakdown</p><h2>{{.Data.MetricLabel}} by endpoint</h2>
       <p>{{.Data.MetricNote}}</p></div>
