@@ -4,7 +4,7 @@
     <p class="crumbs"><a href="/">Overview</a> / Compare</p>
     <div class="row">
       <div><p class="eyebrow"><i></i>Side by side</p><h1>Compare {{.Data.Label}}</h1>
-        <p class="sub">Pick up to {{.Data.Max}}, choose an endpoint and a metric, and see them side by side. Everything is drawn from the published measurements, at {{.Data.Level}} of the reference load.</p></div>
+        <p class="sub">Pick up to {{.Data.Max}}, choose an endpoint and a metric, and see them side by side. Everything is drawn from the published measurements, during the {{.Data.Level}} linear rate ramp.</p></div>
       <div class="tabs"><a class="tab {{if eq .Data.Label "Frameworks"}}on{{end}}" href="/compare/frameworks">Frameworks</a><a class="tab {{if eq .Data.Label "ORMs"}}on{{end}}" href="/compare/orms">ORMs</a></div>
     </div>
   </div>

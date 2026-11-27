@@ -4,7 +4,7 @@
     <p class="crumbs"><a href="/">Overview</a> / <a href="{{.Data.Path}}">{{.Data.Label}}</a> / {{.Data.Name}}</p>
     <div class="row">
       <div><p class="eyebrow"><i></i>{{.Data.Label}} · endpoint</p><h1>{{.Data.Name}}</h1>
-        <p class="sub"><span class="method">{{.Data.Method}}</span> <code>{{.Data.ReqPath}}</code> &middot; compared at {{.Data.Level}} of the reference load.</p></div>
+        <p class="sub"><span class="method">{{.Data.Method}}</span> <code>{{.Data.ReqPath}}</code> &middot; measured during the {{.Data.Level}} linear rate ramp.</p></div>
       {{if .Data.CompareLink}}<a class="btn" href="{{.Data.CompareLink}}">Compare in charts &rarr;</a>{{end}}
     </div>
   </div>

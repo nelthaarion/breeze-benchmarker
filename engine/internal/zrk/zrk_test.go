@@ -20,6 +20,7 @@ const sampleSummary = `{
   "rate_ratio":0.9998,
   "error_rate":0.0005,
   "max_schedule_lag_us":84,
+  "latency_histogram":"HISTFAKEBASE64",
   "latency_us":{"min":106,"mean":422.0,"stdev":1222.9,"max":13991,"p50":251,"p75":337,"p90":471,"p99":1913,"p99_9":13364,"p99_99":13988},
   "status_codes":{"1xx":0,"2xx":23990,"3xx":0,"4xx":0,"5xx":0},
   "errors":{"connect":1,"read":2,"write":0,"timeout":3,"deadline":4,"non_2xx_3xx":5},
@@ -88,6 +89,16 @@ func TestArgsDistinguishClosedFromFixedRateAndUseScriptLongFlag(t *testing.T) {
 	joined = strings.Join(args, " ")
 	if !strings.Contains(joined, "-R 1234") || strings.Contains(joined, "--closed") {
 		t.Fatalf("wrong fixed-rate args: %s", joined)
+	}
+	ramp := base
+	ramp.Rate, ramp.RateEnd = 100, 5000
+	args, err = ramp.Args("s.lua", "summary.json", "series.ndjson", "latency.hgrm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(args, " ")
+	if !strings.Contains(joined, "-R 100:5000") || !strings.Contains(joined, "--latency --hdr latency.hgrm") {
+		t.Fatalf("one ramp invocation must produce the whole native histogram: %s", joined)
 	}
 }
 

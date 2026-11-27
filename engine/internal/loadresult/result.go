@@ -25,6 +25,9 @@ type Result struct {
 	MeanUS                               float64
 	StdevUS                              float64
 	P50, P75, P90, P95, P99, P999, P9999 float64
+	LatencyHistogram                     string
+	LatencyHistogramFormat               string
+	LatencySamples                       int64
 	Corrected                            bool
 	CPUSeconds                           float64
 }

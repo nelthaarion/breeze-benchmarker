@@ -1,15 +1,11 @@
 // Package runner orchestrates benchmark runs. It does not depend on the HTTP API: the API only
 // starts runs through Manager and reads results from the store.
 //
-// Per suite the run has two phases, so that every implementation is compared at the *same offered
-// load* (which is what makes latency, CPU time and energy comparable):
-//
-//	phase A  per implementation: lint -> build from the platform kit -> start sandboxed container
-//	         -> integrity audits (unknown routes, randomised conformance, SQL audit for ORMs)
-//	         -> capacity: Zrk --closed, measured throughput is the maximum achieved rate
-//	phase B  reference capacity = slowest valid implementation per endpoint; every implementation is
-//	         then driven at constant fractions of it (e.g. 50 % and 90 %) for several rounds, while
-//	         integrity probes run next to the load and CPU/memory/energy/DB are sampled from outside.
+// Per suite the run has two phases. Phase A measures closed-loop capacity independently for each
+// implementation. Phase B then applies the same configured linear offered-rate ramp to every
+// implementation and connection count, with the configured number of complete repetitions. One
+// invocation returns all latency percentiles; the measured-round histograms are merged for pooled
+// percentiles. ORM runs use the dedicated direct Store driver and never invoke Zrk.
 package runner
 
 import (
@@ -83,9 +79,9 @@ func (r *Runner) isolated() bool { return r.DUT != nil && r.DUT.Isolated() }
 
 // measuredSeconds is the length of one measured window.
 //
-// Matched fixed-rate levels are the energy-efficiency comparison, and energy needs a longer window
+// The configured rate ramp is the measured comparison, and energy needs a longer window
 // than latency does: the counters are coarse and the idle baseline has to be re-established around
-// every workload. So when energy is being collected, fixed-rate runs use the energy window length.
+// every workload. So when energy is being collected, rate-ramp runs use the energy window length.
 // Capacity runs keep the normal duration: finding the throughput ceiling is a different question and
 // a separate energy category.
 func (r *Runner) measuredSeconds(cfg model.RunConfig, rate int) int {
@@ -95,9 +91,10 @@ func (r *Runner) measuredSeconds(cfg model.RunConfig, rate int) int {
 	return cfg.DurationSec
 }
 
-// fixedRounds is how many repetitions each fixed-rate level gets. Energy averages out over
-// repetitions, so an energy run takes more of them.
-func (r *Runner) fixedRounds(cfg model.RunConfig) int {
+// rampRounds is how many repetitions each rate-ramp scenario gets. Keep the configured
+// repetitions: every invocation already returns the complete latency summary, so latency is
+// collected from these same rounds rather than by running separate P50/P90/P99 benchmarks.
+func (r *Runner) rampRounds(cfg model.RunConfig) int {
 	if r.energyAvailable() {
 		return cfg.EnergyRoundCount()
 	}
@@ -217,7 +214,7 @@ func (r *Runner) resolve(cfg model.RunConfig) ([]*config.Implementation, error) 
 
 func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int {
 	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.ConnectionsFor(impl.Kind))
-	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*r.fixedRounds(cfg)) // build + audit + Zrk runs
+	return 2 + eps*(cfg.CapacityRounds+r.rampRounds(cfg)) // build + audit + capacity + ramp rounds
 }
 
 func (r *Runner) newResult(impl *config.Implementation) *model.IntegrationResult {
@@ -366,7 +363,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 		if old := prev[b.impl.Kind+"/"+b.impl.ID]; reusable(run.Config, b.impl, b.ir, old) {
 			if ru := reuseOf(old, run.Config); ru != nil {
 				b.ir, b.reused = ru, true
-				// the audit and the capacity runs of the kept endpoints are done; the fixed-rate runs are
+				// the audit and the capacity runs of the kept endpoints are done; the rate-ramp runs are
 				// credited as they are kept or repeated
 				run.Progress.Done += 1 + len(ru.Endpoints)*run.Config.CapacityRounds
 				r.Log.Info("unchanged: keeping stored results", "impl", b.impl.ID, "endpoints_kept", len(ru.Endpoints),
@@ -413,7 +410,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 			}
 			r.save(run)
 		}
-		// The fixed-rate target is part of the comparison, not a moving side effect of a
+		// The configured rate ramp is part of the comparison, not a moving side effect of a
 		// filtered run. When compatible saved suite capacities exist, keep those reference rates
 		// stable and benchmark only the selected target(s) against them. Otherwise a faster/slower
 		// single target would silently change the load of every retained implementation. For an
@@ -446,7 +443,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 				refs[key] = rate
 			}
 		}
-		// phase B: fixed-rate levels at identical offered load
+		// phase B: one linear rate ramp per endpoint/connection, repeated by configured rounds
 		for _, b := range group {
 			if ctx.Err() != nil {
 				return
@@ -455,7 +452,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 				continue
 			}
 			if b.reused && !needsPhaseB(run.Config, b.ir, refs) {
-				run.Progress.Done += len(b.ir.Endpoints) * len(run.Config.LoadLevels) * run.Config.Rounds
+				run.Progress.Done += len(b.ir.Endpoints) * r.rampRounds(run.Config)
 				continue
 			}
 			err := r.withSession(ctx, run, b.impl, b.ir, b.tag, func(ctx context.Context, s *session) { r.phaseB(ctx, s, refs) })
@@ -799,7 +796,7 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 		r.audit(ctx, s, eps)
 	}
 	cooldown := time.Duration(*cfg.CooldownSec) * time.Second
-	perEndpoint := cfg.CapacityRounds + len(cfg.LoadLevels)*r.fixedRounds(cfg)
+	perEndpoint := cfg.CapacityRounds + r.rampRounds(cfg)
 	for _, ep := range eps {
 		for _, conns := range cfg.ConnectionsFor(s.suite) {
 			if findEndpoint(s.ir, ep.ID, conns) != nil {
@@ -825,7 +822,7 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 			for i := 1; i <= cfg.CapacityRounds && ctx.Err() == nil; i++ {
 				s.run.Progress.Current = fmt.Sprintf("%s: %s closed-loop capacity @ c=%d (%d/%d)", s.impl.ID, ep.ID, conns, i, cfg.CapacityRounds)
 				r.save(s.run)
-				rr, err := r.invoke(ctx, s, ep, conns, 0) // rate=0 selects Zrk --closed; no offered rate is invented
+				rr, err := r.invoke(ctx, s, ep, conns, 0, 0) // both rate endpoints zero select Zrk --closed
 				s.run.Progress.Done++
 				if err != nil {
 					er.Valid, er.InvalidReason = false, err.Error()
@@ -889,46 +886,50 @@ func (r *Runner) phaseB(ctx context.Context, s *session, refs map[string]float64
 			continue
 		}
 		ep, _ := epByID(er.Endpoint)
-		ref := refs[er.Endpoint+"|"+strconv.Itoa(er.Connections)]
-		if ref <= 0 {
+		// Capacity remains a prerequisite: it proves the endpoint passed the capacity phase.
+		// The measured ramp itself is identical across implementations and no longer depends
+		// on a reference-capacity fraction.
+		if refs[er.Endpoint+"|"+strconv.Itoa(er.Connections)] <= 0 {
 			er.Valid, er.InvalidReason = false, errNoCapacity.Error()
 			continue
 		}
 		if s.ir.Reused {
-			if ratesMatch(er, ref, cfg.LoadLevels) {
-				s.run.Progress.Done += len(cfg.LoadLevels) * r.fixedRounds(cfg) // kept: measured at exactly this offered load
+			if rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, r.rampRounds(cfg)) {
+				s.run.Progress.Done += r.rampRounds(cfg)
 				continue
 			}
-			er.Levels = capacityOnly(er.Levels) // measured at another offered load: stale, measure again
+			er.Levels = capacityOnly(er.Levels)
 		}
-		rounds := r.fixedRounds(cfg)
-		for _, f := range cfg.LoadLevels {
-			if ctx.Err() != nil || !er.Valid {
+		rounds := r.rampRounds(cfg)
+		var measured []model.RoundResult
+		for i := 1; i <= rounds && ctx.Err() == nil && er.Valid; i++ {
+			s.run.Progress.Current = fmt.Sprintf("%s: %s @ %d→%d ops/s rate ramp (c=%d) round %d/%d",
+				s.impl.ID, er.Endpoint, cfg.RateRampStart, cfg.RateRampEnd, er.Connections, i, rounds)
+			r.save(s.run)
+			rr, err := r.invoke(ctx, s, ep, er.Connections, cfg.RateRampStart, cfg.RateRampEnd)
+			s.run.Progress.Done++
+			if err != nil {
+				er.Valid, er.InvalidReason = false, err.Error()
 				break
 			}
-			rate := targetRate(f, ref)
-			var measured []model.RoundResult
-			for i := 1; i <= rounds && ctx.Err() == nil; i++ {
-				s.run.Progress.Current = fmt.Sprintf("%s: %s @ %d req/s (%.0f%% of reference) round %d/%d", s.impl.ID, er.Endpoint, rate, f*100, i, rounds)
-				r.save(s.run)
-				rr, err := r.invoke(ctx, s, ep, er.Connections, rate)
-				s.run.Progress.Done++
-				if err != nil {
-					er.Valid, er.InvalidReason = false, err.Error()
-					break
-				}
-				rr.Round = i
-				measured = append(measured, rr)
-				if rr.Probes.Failed > 0 {
-					break
-				}
-				sleepCtx(ctx, cooldown)
+			rr.Round = i
+			measured = append(measured, rr)
+			if rr.Probes.Failed > 0 {
+				break
 			}
-			if len(measured) > 0 {
-				er.Levels = append(er.Levels, levelOf("fixed", f, float64(rate), measured))
-			}
-			judge(er, cfg, s.sqlProblems[er.Endpoint], s.enforce())
+			sleepCtx(ctx, cooldown)
 		}
+		if len(measured) > 0 {
+			avgRate := float64(cfg.RateRampStart+cfg.RateRampEnd) / 2
+			l := levelOf("ramp", 0, avgRate, measured)
+			l.RateRampStart, l.RateRampEnd = cfg.RateRampStart, cfg.RateRampEnd
+			er.Levels = append(er.Levels, l)
+		}
+		if len(measured) != rounds && er.Valid {
+			er.Valid = false
+			er.InvalidReason = fmt.Sprintf("rate ramp incomplete: completed %d of %d rounds", len(measured), rounds)
+		}
+		judge(er, cfg, s.sqlProblems[er.Endpoint], s.enforce())
 		r.save(s.run)
 	}
 }

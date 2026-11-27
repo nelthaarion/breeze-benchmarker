@@ -40,6 +40,7 @@ const (
 	MLatP90     = "latency_p90_ms"
 	MLatP95     = "latency_p95_ms"
 	MLatP99     = "latency_p99_ms"
+	MLatP999    = "latency_p99_9_ms"
 	MCPUPercent = "cpu_percent"
 	MCPUCores   = "cpu_cores"
 	MCPUPerReq  = "cpu_time_per_request_us"
@@ -49,9 +50,9 @@ const (
 	MAllocBytes = "alloc_bytes_per_request"
 
 	// raw hardware counters of the DUT's CPU packages
-	MPower        = "avg_power_w"       // = package power, kept under its historical key
-	MEnergyJ      = "total_energy_j"    // = package energy, kept under its historical key
-	MEnergyWh     = "total_energy_wh"   //
+	MPower        = "avg_power_w"     // = package power, kept under its historical key
+	MEnergyJ      = "total_energy_j"  // = package energy, kept under its historical key
+	MEnergyWh     = "total_energy_wh" //
 	MEnergyPerReq = "energy_per_request_j"
 	MPackageJ     = "package_energy_j"
 	MPackageW     = "package_power_w"
@@ -73,7 +74,7 @@ const (
 	MErrorRate = "error_rate"
 )
 
-var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MCPUPercent, MCPUCores,
+var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MLatP999, MCPUPercent, MCPUCores,
 	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes,
 	MPackageJ, MPackageW, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq,
 	MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
@@ -81,7 +82,7 @@ var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLat
 	MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
 
 var Units = map[string]string{
-	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms",
+	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms", MLatP999: "ms",
 	MCPUPercent: "% (100 = one core)", MCPUCores: "cores", MCPUPerReq: "µs/request",
 	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
 	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
@@ -158,22 +159,26 @@ func Unavailable(key, reason string) Metric {
 }
 
 type Aggregated struct {
-	Unit      string         `json:"unit"`
-	Available bool           `json:"available"`
-	Source    string         `json:"source,omitempty"`
-	Reason    string         `json:"reason,omitempty"`
-	Rounds    int            `json:"rounds_available"`
-	Summary   *stats.Summary `json:"summary,omitempty"`
-	Kind      string         `json:"kind,omitempty"`
-	Quality   string         `json:"quality,omitempty"`
+	Unit           string         `json:"unit"`
+	Available      bool           `json:"available"`
+	Source         string         `json:"source,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+	Rounds         int            `json:"rounds_available"`
+	Summary        *stats.Summary `json:"summary,omitempty"`
+	Kind           string         `json:"kind,omitempty"`
+	Quality        string         `json:"quality,omitempty"`
+	PooledValue    *float64       `json:"pooled_value,omitempty"`
+	PooledSamples  int64          `json:"pooled_samples,omitempty"`
+	PooledRequired bool           `json:"pooled_required,omitempty"`
+	PooledReason   string         `json:"pooled_reason,omitempty"`
 }
 
 // ---------------------------------------------------------------- energy record
 
 // Energy measurement scopes.
 const (
-	ScopeDUTPackage  = "dut_cpu_package"              // the RAPL package domains of the measured machine
-	ScopeWholeServer = "whole_server_external_meter"  // only with a real AC meter attached
+	ScopeDUTPackage  = "dut_cpu_package"             // the RAPL package domains of the measured machine
+	ScopeWholeServer = "whole_server_external_meter" // only with a real AC meter attached
 	ScopeNone        = ""
 )
 
@@ -186,16 +191,16 @@ const (
 // CgroupDiagnostics is the cgroup v2 accounting of one measured window. It explains where the CPU
 // time went; it is NOT used as an energy measurement, because equal CPU time is not equal energy.
 type CgroupDiagnostics struct {
-	Available       bool    `json:"available"`
-	Reason          string  `json:"reason,omitempty"`
-	SUTCPUSeconds   float64 `json:"sut_cpu_seconds"`
-	SUTUserSeconds  float64 `json:"sut_user_cpu_seconds,omitempty"`
-	SUTSysSeconds   float64 `json:"sut_system_cpu_seconds,omitempty"`
-	SUTCores        float64 `json:"sut_cpu_cores"`
-	SUTMemPeakMB    float64 `json:"sut_memory_peak_mb,omitempty"`
-	SUTProcs        int     `json:"sut_procs,omitempty"`
-	DBCPUSeconds    float64 `json:"db_cpu_seconds,omitempty"`
-	DBCores         float64 `json:"db_cpu_cores,omitempty"`
+	Available         bool    `json:"available"`
+	Reason            string  `json:"reason,omitempty"`
+	SUTCPUSeconds     float64 `json:"sut_cpu_seconds"`
+	SUTUserSeconds    float64 `json:"sut_user_cpu_seconds,omitempty"`
+	SUTSysSeconds     float64 `json:"sut_system_cpu_seconds,omitempty"`
+	SUTCores          float64 `json:"sut_cpu_cores"`
+	SUTMemPeakMB      float64 `json:"sut_memory_peak_mb,omitempty"`
+	SUTProcs          int     `json:"sut_procs,omitempty"`
+	DBCPUSeconds      float64 `json:"db_cpu_seconds,omitempty"`
+	DBCores           float64 `json:"db_cpu_cores,omitempty"`
 	HostBusySeconds   float64 `json:"host_busy_cpu_seconds"`
 	HostBusyCores     float64 `json:"host_busy_cpu_cores"`
 	HostBusyAvailable bool    `json:"host_busy_available"`
@@ -237,11 +242,11 @@ type WallEnergy struct {
 // a reader needs to judge the number is here: where it came from, what it covers, what the machine
 // was, how the baseline behaved, which checks passed, and why it is missing when it is.
 type EnergyMeasurement struct {
-	Methodology string          `json:"methodology"`          // e.g. "breeze-energy/3"
-	Quality     energy.Quality  `json:"quality"`              // isolated_dut_hardware | shared_host_estimate | unavailable
-	Scope       string          `json:"scope"`                // what the number physically covers
-	Source      string          `json:"source"`               // rapl_powercap | none
-	Unavailable string          `json:"unavailable_reason,omitempty"`
+	Methodology string         `json:"methodology"` // e.g. "breeze-energy/3"
+	Quality     energy.Quality `json:"quality"`     // isolated_dut_hardware | shared_host_estimate | unavailable
+	Scope       string         `json:"scope"`       // what the number physically covers
+	Source      string         `json:"source"`      // rapl_powercap | none
+	Unavailable string         `json:"unavailable_reason,omitempty"`
 
 	// identity of the machines
 	DUTHost        string   `json:"dut_host,omitempty"`
@@ -292,11 +297,13 @@ type RunConfig struct {
 	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
 	ORMConcurrency int       `json:"orm_concurrency,omitempty"`  // direct operations in flight, default 10; never an HTTP sweep
 	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [128, 256, 512])
+	RateRampStart  int       `json:"rate_ramp_start,omitempty"`  // offered ops/s at the start of every measured ramp (default 100)
+	RateRampEnd    int       `json:"rate_ramp_end,omitempty"`    // offered ops/s at the end of every measured ramp (default 5000)
 	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
 	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 5-second warm-up (default 10)
-	Rounds         int       `json:"rounds,omitempty"`           // independent rounds per fixed-rate level
+	Rounds         int       `json:"rounds,omitempty"`           // independent repetitions of the complete rate ramp (default 2)
 	CapacityRounds int       `json:"capacity_rounds,omitempty"`  // overload runs used to find the max throughput
-	LoadLevels     []float64 `json:"load_levels,omitempty"`      // fixed-rate levels, fractions of the reference capacity
+	LoadLevels     []float64 `json:"load_levels,omitempty"`      // deprecated: replaced by one rate ramp per round
 	CooldownSec    *int      `json:"cooldown_seconds,omitempty"`
 	PayloadValues  int       `json:"payload_values,omitempty"` // numbers in the POST /json body
 	MaxErrorRate   float64   `json:"max_error_rate,omitempty"`
@@ -307,11 +314,10 @@ type RunConfig struct {
 	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
 	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
 
-	// Energy-specific measurement settings. Energy needs longer windows and more repetitions than
-	// latency does, because the counters are coarse and the idle baseline has to be re-established
-	// around every workload. All of them are part of the result fingerprint.
-	EnergyDurationSec int     `json:"energy_duration_seconds,omitempty"` // measured seconds of a fixed-rate energy window (default 30, 0 = use duration_seconds)
-	EnergyRounds      int     `json:"energy_rounds,omitempty"`           // fixed-rate rounds when energy is being measured (default: rounds)
+	// Energy-specific measurement settings. Energy uses a longer window because counters are coarse
+	// and the idle baseline is re-established around every workload. EnergyRounds defaults to Rounds.
+	EnergyDurationSec int     `json:"energy_duration_seconds,omitempty"` // measured seconds of a rate-ramp energy window (default 30, 0 = use duration_seconds)
+	EnergyRounds      int     `json:"energy_rounds,omitempty"`           // measured rate-ramp rounds when energy is available (default: rounds)
 	IdleWindows       int     `json:"idle_windows,omitempty"`            // idle windows measured on EACH side of a workload (default 2)
 	IdleWindowSec     int     `json:"idle_window_seconds,omitempty"`     // length of one idle window (default 8)
 	IdleMaxSpread     float64 `json:"idle_max_spread,omitempty"`         // tolerated (max-min)/mean across the idle windows (default 0.10)
@@ -326,7 +332,7 @@ func (c RunConfig) EnergyDuration() int {
 	return c.DurationSec
 }
 
-// EnergyRoundCount is the number of fixed-rate rounds taken when energy is being collected.
+// EnergyRoundCount is the number of rate-ramp rounds taken when energy is being collected.
 func (c RunConfig) EnergyRoundCount() int {
 	if c.EnergyRounds > 0 {
 		return c.EnergyRounds
@@ -419,13 +425,17 @@ func (c *RunConfig) Normalize() error {
 	if c.Rounds < 1 || c.Rounds > 50 || c.CapacityRounds < 1 || c.CapacityRounds > 10 {
 		return fmt.Errorf("rounds must be 1..50 and capacity_rounds 1..10")
 	}
-	if len(c.LoadLevels) == 0 {
-		c.LoadLevels = []float64{0.5, 0.9}
+	// Keep accepting legacy JSON configs carrying load_levels; the old fractions are
+	// intentionally ignored because Phase B is now one complete rate ramp per round.
+	c.LoadLevels = nil
+	if c.RateRampStart == 0 {
+		c.RateRampStart = 100
 	}
-	for _, f := range c.LoadLevels {
-		if f <= 0 || f > 1.5 {
-			return fmt.Errorf("load level %v must be in (0, 1.5]", f)
-		}
+	if c.RateRampEnd == 0 {
+		c.RateRampEnd = 5000
+	}
+	if c.RateRampStart < 1 || c.RateRampStart > 10000000 || c.RateRampEnd < 1 || c.RateRampEnd > 10000000 {
+		return fmt.Errorf("rate ramp endpoints must be between 1 and 10000000 ops/s")
 	}
 	if c.CooldownSec == nil {
 		c.CooldownSec = intp(3)
@@ -473,7 +483,7 @@ func (c *RunConfig) Normalize() error {
 		return fmt.Errorf("energy_duration_seconds must be 10..1800")
 	}
 	if c.EnergyRounds == 0 {
-		c.EnergyRounds = max(c.Rounds, 3)
+		c.EnergyRounds = c.Rounds
 	}
 	if c.EnergyRounds < 1 || c.EnergyRounds > 50 {
 		return fmt.Errorf("energy_rounds must be 1..50")
@@ -608,7 +618,7 @@ func (e *Environment) Signature(withDB bool) string {
 	if !withDB {
 		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
 	} else {
-		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v1", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
+		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v3", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
 	}
 	if withDB {
 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
@@ -713,20 +723,22 @@ type EndpointResult struct {
 	Levels        []*LevelResult `json:"levels"`
 }
 
-// LevelResult is one load level of one endpoint: the overload run that finds the capacity
-// (kind=capacity) or a constant-rate run at a fraction of the reference capacity (kind=fixed).
+// LevelResult is one measurement mode of one endpoint: overload capacity (kind=capacity) or one
+// complete linear rate-ramp scenario (kind=ramp).
 type LevelResult struct {
-	Kind         string                `json:"kind"` // capacity | fixed
-	Fraction     float64               `json:"fraction,omitempty"`
-	TargetRPS    float64               `json:"target_rps"`
-	Saturated    bool                  `json:"saturated,omitempty"`     // achieved < 97% of the target rate
-	LoadgenBound bool                  `json:"loadgen_bound,omitempty"` // Zrk used (nearly) all of its worker threads in at least one round
-	Rounds       []RoundResult         `json:"rounds"`
-	Aggregate    map[string]Aggregated `json:"aggregate"`
+	Kind          string                `json:"kind"` // capacity | ramp
+	Fraction      float64               `json:"fraction,omitempty"`
+	TargetRPS     float64               `json:"target_rps"`
+	RateRampStart int                   `json:"rate_ramp_start,omitempty"`
+	RateRampEnd   int                   `json:"rate_ramp_end,omitempty"`
+	Saturated     bool                  `json:"saturated,omitempty"`     // achieved < 97% of the target rate
+	LoadgenBound  bool                  `json:"loadgen_bound,omitempty"` // Zrk used (nearly) all of its worker threads in at least one round
+	Rounds        []RoundResult         `json:"rounds"`
+	Aggregate     map[string]Aggregated `json:"aggregate"`
 
-	// EnergyCategory keeps the two energy experiments apart. Matched fixed-rate levels are the
-	// energy-efficiency comparison; the overload capacity run is a separate category and its energy
-	// is the cost of running flat out, which is not the same question.
+	// EnergyCategory keeps the two energy experiments apart. The configured rate-ramp is the
+	// comparable workload; the overload capacity run is separate because its energy is the cost
+	// of running flat out.
 	EnergyCategory string         `json:"energy_category,omitempty"` // fixed_rate_matched | capacity
 	EnergyQuality  energy.Quality `json:"energy_quality,omitempty"`  // worst quality of the rounds in this level
 }
@@ -738,22 +750,25 @@ const (
 )
 
 type RoundResult struct {
-	Round       int               `json:"round"`
-	DurationSec float64           `json:"duration_seconds"` // measured Zrk window
-	Requests    int64             `json:"requests"`
-	Errors      int64             `json:"errors"` // non-2xx + socket errors
-	Timeouts    int64             `json:"timeouts"`
-	BytesRead   int64             `json:"bytes_read"`
-	Probes      ProbeStats        `json:"probes"`
-	Metrics     map[string]Metric `json:"metrics"`
-	RawFile     string            `json:"raw_file,omitempty"` // Zrk JSON summary, NDJSON series and console output + sampler series
+	Round                  int               `json:"round"`
+	DurationSec            float64           `json:"duration_seconds"` // measured Zrk window
+	Requests               int64             `json:"requests"`
+	Errors                 int64             `json:"errors"` // non-2xx + socket errors
+	Timeouts               int64             `json:"timeouts"`
+	BytesRead              int64             `json:"bytes_read"`
+	Probes                 ProbeStats        `json:"probes"`
+	Metrics                map[string]Metric `json:"metrics"`
+	RawFile                string            `json:"raw_file,omitempty"` // Zrk JSON summary, NDJSON series and console output + sampler series
+	LatencyHistogram       string            `json:"latency_histogram,omitempty"`
+	LatencyHistogramFormat string            `json:"latency_histogram_format,omitempty"`
+	LatencySamples         int64             `json:"latency_samples,omitempty"`
 
 	// Energy is the complete, self-describing energy record of this round: source, scope, machine,
 	// RAPL domains, raw counters, paired idle baseline, derived figures, validity and quality.
 	Energy *EnergyMeasurement `json:"energy,omitempty"`
 
-	// LoadgenCores is the CPU Zrk itself used (cores). LoadgenBound also covers a fixed-rate delivery shortfall
-	// (rate_ratio < 0.97), in which case the achieved throughput is only a lower bound and latency is not comparable.
+	// LoadgenCores is the CPU Zrk itself used (cores). LoadgenBound means the framework load generator
+	// was the limiting factor; LoadgenRateRatio records delivery of the offered rate schedule.
 	LoadgenCores            float64 `json:"loadgen_cores,omitempty"`
 	LoadgenBound            bool    `json:"loadgen_bound,omitempty"`
 	LoadgenRateRatio        float64 `json:"loadgen_rate_ratio,omitempty"`

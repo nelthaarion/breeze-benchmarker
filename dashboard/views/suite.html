@@ -4,7 +4,7 @@
     <p class="crumbs"><a href="/">Overview</a> / {{.Data.Label}}</p>
     <div class="row">
       <div><p class="eyebrow"><i></i>{{.Data.Total}} implementations</p><h1>{{.Data.Label}}</h1>
-        <p class="sub">{{.Data.Connections}} connections. Load-dependent numbers are measured at {{.Data.Level}} of the reference load.{{if .Data.Updated}} Last measured {{.Data.Updated}}.{{end}}</p></div>
+        <p class="sub">{{.Data.Connections}} connections. Load-dependent numbers are measured during a linear rate ramp of {{.Data.Level}}.{{if .Data.Updated}} Last measured {{.Data.Updated}}.{{end}}</p></div>
       {{if .Data.CompareLink}}<a class="btn" href="{{.Data.CompareLink}}">Compare the top 4 &rarr;</a>{{end}}
     </div>
   </div>

@@ -22,6 +22,7 @@ type summary struct {
 	ErrorRate        *float64         `json:"error_rate"`
 	MaxScheduleLagUS float64          `json:"max_schedule_lag_us"`
 	LatencyUS        latencySummary   `json:"latency_us"`
+	LatencyHistogram string           `json:"latency_histogram"`
 	StatusCodes      map[string]int64 `json:"status_codes"`
 	Errors           errorSummary     `json:"errors"`
 	Workload         *workloadSummary `json:"workload,omitempty"`
@@ -69,6 +70,7 @@ func ParseSummary(data []byte, corrected bool) (Result, error) {
 		MinUS: doc.LatencyUS.Min, MaxUS: doc.LatencyUS.Max, MeanUS: doc.LatencyUS.Mean,
 		StdevUS: doc.LatencyUS.Stdev, P50: doc.LatencyUS.P50, P75: doc.LatencyUS.P75,
 		P90: doc.LatencyUS.P90, P99: doc.LatencyUS.P99, P999: doc.LatencyUS.P999, P9999: doc.LatencyUS.P9999,
+		LatencyHistogram: doc.LatencyHistogram, LatencyHistogramFormat: "hdr-v2-base64", LatencySamples: doc.Requests,
 	}
 	if doc.ErrorRate != nil {
 		res.ErrorRate, res.HasErrorRate = *doc.ErrorRate, true
@@ -94,6 +96,9 @@ func ParseSummary(data []byte, corrected bool) (Result, error) {
 	}
 	if res.RPS <= 0 {
 		return res, fmt.Errorf("zrk summary has no positive achieved_rate")
+	}
+	if res.LatencyHistogram == "" {
+		return res, fmt.Errorf("zrk JSON summary has no latency_histogram; lossless multi-round percentile aggregation is unavailable")
 	}
 	if corrected && res.P50 <= 0 {
 		return res, fmt.Errorf("zrk JSON summary has no corrected latency distribution")

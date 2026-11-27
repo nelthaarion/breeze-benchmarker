@@ -1,10 +1,12 @@
 package harness
 
 // The direct driver is a control-plane endpoint, not a per-operation HTTP benchmark.
-// It invokes Store methods in-process with a fixed number of workers. Input generation,
-// histogram accounting and control-response serialization are outside operation latency.
+// It invokes Store methods in-process with a fixed number of workers. Input generation runs before
+// the scheduled send, like ZRK's request() hook; latency is scheduled-send-to-completion.
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -23,33 +25,38 @@ type directCommand struct {
 	DurationMS  int    `json:"duration_ms"`
 	Concurrency int    `json:"concurrency"`
 	Rate        int    `json:"rate"`
+	RateEnd     int    `json:"rate_end"`
 	Seed        uint32 `json:"seed"`
 	Nonce       string `json:"nonce"`
 	ScratchRows int    `json:"scratch_rows"`
 }
 
 type directSummary struct {
-	Driver     string  `json:"driver"`
-	StartNS    int64   `json:"start_ns"`
-	EndNS      int64   `json:"end_ns"`
-	DurationUS int64   `json:"duration_us"`
-	Operations int64   `json:"operations"`
-	Errors     int64   `json:"errors"`
-	MeanUS     float64 `json:"mean_us"`
-	P50        float64 `json:"p50_us"`
-	P90        float64 `json:"p90_us"`
-	P95        float64 `json:"p95_us"`
-	P99        float64 `json:"p99_us"`
-	RateRatio  float64 `json:"rate_ratio"`
-	MaxLagUS   float64 `json:"max_lag_us"`
-	FirstError string  `json:"first_error,omitempty"`
+	Driver                 string  `json:"driver"`
+	StartNS                int64   `json:"start_ns"`
+	EndNS                  int64   `json:"end_ns"`
+	DurationUS             int64   `json:"duration_us"`
+	Operations             int64   `json:"operations"`
+	Errors                 int64   `json:"errors"`
+	MeanUS                 float64 `json:"mean_us"`
+	P50                    float64 `json:"p50_us"`
+	P90                    float64 `json:"p90_us"`
+	P95                    float64 `json:"p95_us"`
+	P99                    float64 `json:"p99_us"`
+	P999                   float64 `json:"p99_9_us"`
+	LatencySamples         int64   `json:"latency_samples"`
+	LatencyHistogram       string  `json:"latency_histogram"`
+	LatencyHistogramFormat string  `json:"latency_histogram_format"`
+	RateRatio              float64 `json:"rate_ratio"`
+	MaxLagUS               float64 `json:"max_lag_us"`
+	FirstError             string  `json:"first_error,omitempty"`
 }
 
 type directCounts struct {
-	hist        [histogramBuckets]int64
-	ops, errors int64
-	sum, lag    float64
-	first       string
+	hist                 [histogramBuckets]int64
+	ops, errors, samples int64
+	sum, lag             float64
+	first                string
 }
 
 func (h *directCounts) record(us float64) {
@@ -61,10 +68,11 @@ func (h *directCounts) record(us float64) {
 		b = histogramBuckets - 1
 	}
 	h.hist[b]++
+	h.samples++
 	h.sum += us
 }
 func (h *directCounts) percentile(p float64) float64 {
-	n := h.ops - h.errors
+	n := h.samples
 	if n <= 0 {
 		return 0
 	}
@@ -183,8 +191,27 @@ func directOperation(st Store, c directCommand, seq int64) (func(context.Context
 	return nil, fmt.Errorf("unknown direct endpoint %q", c.Endpoint)
 }
 
+func scheduledOffset(seq int64, duration time.Duration, rateStart, rateEnd int) time.Duration {
+	if rateStart <= 0 || seq <= 0 {
+		return 0
+	}
+	if rateEnd <= 0 {
+		rateEnd = rateStart
+	}
+	seconds := duration.Seconds()
+	delta := float64(rateEnd - rateStart)
+	if math.Abs(delta) < 1e-9 {
+		return time.Duration(float64(seq) / float64(rateStart) * float64(time.Second))
+	}
+	disc := float64(rateStart*rateStart) + 2*delta*float64(seq)/seconds
+	if disc <= 0 {
+		return duration
+	}
+	return time.Duration((2 * float64(seq) / (float64(rateStart) + math.Sqrt(disc))) * float64(time.Second))
+}
+
 func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, error) {
-	if c.DurationMS < 1 || c.DurationMS > 600000 || c.Concurrency < 1 || c.Concurrency > 1024 || c.Rate < 0 || c.Rate > 10000000 || len(c.Nonce) > 100 {
+	if c.DurationMS < 1 || c.DurationMS > 600000 || c.Concurrency < 1 || c.Concurrency > 1024 || c.Rate < 0 || c.Rate > 10000000 || c.RateEnd < 0 || c.RateEnd > 10000000 || (c.Rate == 0 && c.RateEnd != 0) || len(c.Nonce) > 100 {
 		return directSummary{}, fmt.Errorf("invalid direct benchmark settings")
 	}
 	if _, e := directOperation(st, c, 0); e != nil {
@@ -204,9 +231,20 @@ func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, e
 					return
 				}
 				seq := ticket.Add(1) - 1
+				// Prepare the operation before its scheduled send, matching ZRK's Lua request()
+				// hook. The measured latency begins at the due time and ends after Store completion.
+				op, e := directOperation(st, c, seq)
+				if e != nil {
+					h.ops++
+					h.errors++
+					if h.first == "" {
+						h.first = e.Error()
+					}
+					return
+				}
 				due := time.Now()
 				if c.Rate > 0 {
-					due = start.Add(time.Duration(float64(seq) * 1e9 / float64(c.Rate)))
+					due = start.Add(scheduledOffset(seq, time.Duration(c.DurationMS)*time.Millisecond, c.Rate, c.RateEnd))
 					if !due.Before(deadline) {
 						return
 					}
@@ -223,30 +261,20 @@ func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, e
 				if !time.Now().Before(deadline) {
 					return
 				}
-				op, e := directOperation(st, c, seq)
-				if e != nil {
-					h.ops++
-					h.errors++
-					if h.first == "" {
-						h.first = e.Error()
-					}
-					return
-				}
-				t := time.Now()
+				opStart := time.Now()
 				if c.Rate == 0 {
-					due = t
+					due = opStart
 				}
-				h.lag = math.Max(h.lag, float64(t.Sub(due).Nanoseconds())/1000)
+				h.lag = math.Max(h.lag, float64(opStart.Sub(due).Nanoseconds())/1000)
 				e = op(ctx)
 				us := float64(time.Since(due).Nanoseconds()) / 1000
 				h.ops++
+				h.record(us)
 				if e != nil {
 					h.errors++
 					if h.first == "" {
 						h.first = e.Error()
 					}
-				} else {
-					h.record(us)
 				}
 			}
 		}(&workers[worker])
@@ -260,6 +288,7 @@ func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, e
 	for _, h := range workers {
 		total.ops += h.ops
 		total.errors += h.errors
+		total.samples += h.samples
 		total.sum += h.sum
 		total.lag = math.Max(total.lag, h.lag)
 		if total.first == "" {
@@ -269,18 +298,31 @@ func runDirect(ctx context.Context, st Store, c directCommand) (directSummary, e
 			total.hist[b] += n
 		}
 	}
-	r := directSummary{Driver: "orm-direct-v1", StartNS: start.UnixNano(), EndNS: end.UnixNano(), DurationUS: end.Sub(start).Microseconds(), Operations: total.ops, Errors: total.errors, MaxLagUS: total.lag, FirstError: total.first}
-	if n := total.ops - total.errors; n > 0 {
-		r.MeanUS = total.sum / float64(n)
+	r := directSummary{Driver: "orm-direct-v3", StartNS: start.UnixNano(), EndNS: end.UnixNano(), DurationUS: end.Sub(start).Microseconds(), Operations: total.ops, Errors: total.errors, MaxLagUS: total.lag, FirstError: total.first}
+	r.LatencySamples = total.samples
+	if total.samples > 0 {
+		r.MeanUS = total.sum / float64(total.samples)
 	}
 	r.P50 = total.percentile(.5)
 	r.P90 = total.percentile(.9)
 	r.P95 = total.percentile(.95)
 	r.P99 = total.percentile(.99)
+	r.P999 = total.percentile(.999)
 	r.RateRatio = 1
 	if c.Rate > 0 {
-		r.RateRatio = float64(total.ops) / (float64(c.Rate) * float64(c.DurationMS) / 1000)
+		endRate := c.RateEnd
+		if endRate <= 0 {
+			endRate = c.Rate
+		}
+		averageRate := (float64(c.Rate) + float64(endRate)) / 2
+		r.RateRatio = float64(total.ops) / (averageRate * float64(c.DurationMS) / 1000)
 	}
+	encoded := make([]byte, histogramBuckets*8)
+	for i, count := range total.hist {
+		binary.LittleEndian.PutUint64(encoded[i*8:], uint64(count))
+	}
+	r.LatencyHistogram = base64.StdEncoding.EncodeToString(encoded)
+	r.LatencyHistogramFormat = "orm-geometric-1pct-v1"
 	return r, nil
 }
 

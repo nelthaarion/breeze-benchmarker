@@ -165,7 +165,8 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
 	rr := model.RoundResult{DurationSec: dur, Requests: res.Requests, Errors: res.Errors(), Timeouts: res.Timeout,
 		BytesRead: res.Bytes, Probes: in.probes, Metrics: map[string]model.Metric{},
 		LoadgenRateRatio: res.RateRatio, LoadgenMaxScheduleLagUS: res.MaxScheduleLagUS,
-		LoadgenWorkloadShare: res.WorkloadShare}
+		LoadgenWorkloadShare: res.WorkloadShare, LatencyHistogram: res.LatencyHistogram,
+		LatencyHistogramFormat: res.LatencyHistogramFormat, LatencySamples: res.LatencySamples}
 	m := rr.Metrics
 	clientRateLimited := res.Corrected && res.RateRatio < 0.97
 	if span := in.t1.Sub(in.t0).Seconds(); span > 0 && in.res.CPUSeconds > 0 {
@@ -191,11 +192,11 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
 	// In particular p90 was already parsed from JSON but previously discarded here.
 	latencyUS := map[string]float64{
 		model.MLatAvg: res.MeanUS, model.MLatP50: res.P50, model.MLatP90: res.P90,
-		model.MLatP95: res.P95, model.MLatP99: res.P99,
+		model.MLatP95: res.P95, model.MLatP99: res.P99, model.MLatP999: res.P999,
 	}
 	latencyReason := ""
 	if !res.Corrected {
-		latencyReason = "Zrk --closed reports uncorrected round-trip latency; only fixed-rate runs provide CO-corrected latency"
+		latencyReason = "Zrk --closed reports uncorrected round-trip latency; only scheduled rate-ramp runs provide CO-corrected latency"
 	} else if clientRateLimited {
 		latencyReason = fmt.Sprintf("Zrk delivered only %.1f%% of the fixed offered rate; latency is affected by client backpressure and is not comparable", res.RateRatio*100)
 	}
@@ -379,11 +380,11 @@ func buildEnergy(in roundInput, w0, w1 time.Time, dur float64, success int64, lo
 		WindowSeconds: dur, ReportedSeconds: dur, SampleSeconds: delta.Seconds,
 		Successes: success, Requests: in.res.Requests, Errors: in.res.Errors(), Timeouts: in.res.Timeout,
 		MaxErrorRate: in.maxErrorRate, Baseline: in.baseline,
-		CgroupSamplesValid: func() bool { _, _, ok := in.smp.throttleDelta(w0, w1); return ok }(),
-		CgroupSamplesReason: "SUT and/or PostgreSQL cgroup samples do not enclose the complete measured window",
-		HostBusySamplesValid: cg.HostBusyAvailable,
+		CgroupSamplesValid:    func() bool { _, _, ok := in.smp.throttleDelta(w0, w1); return ok }(),
+		CgroupSamplesReason:   "SUT and/or PostgreSQL cgroup samples do not enclose the complete measured window",
+		HostBusySamplesValid:  cg.HostBusyAvailable,
 		HostBusySamplesReason: "DUT host CPU-busy samples are missing or do not enclose the complete measured window",
-		HostBusyCores: cg.HostBusyCores, SUTCPUCores: cg.SUTCores, DBCPUCores: cg.DBCores,
+		HostBusyCores:         cg.HostBusyCores, SUTCPUCores: cg.SUTCores, DBCPUCores: cg.DBCores,
 		ThrottledUsec: uint64(cg.ThrottledSeconds * 1e6), ThrottledEvents: cg.ThrottledPeriods,
 		LoadgenBound: loadgenBound, LoadgenDetail: loadgenDetail,
 	})
@@ -571,29 +572,29 @@ func (r *Runner) roundInput(s *session, res loadresult.Result, t0, t1 time.Time,
 
 // invoke runs one round. Zrk failures are surfaced directly; malformed or missing machine-readable
 // artifacts fail the round rather than being parsed from human-readable output.
-func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
+func (r *Runner) invoke(ctx context.Context, s *session, ep spec.Endpoint, conns, rateStart, rateEnd int) (model.RoundResult, error) {
 	if s.suite == model.SuiteORM {
-		return r.invokeDirectORM(ctx, s, ep, conns, rate)
+		return r.invokeDirectORM(ctx, s, ep, conns, rateStart, rateEnd)
 	}
-	return r.invokeOnce(ctx, s, ep, conns, rate)
+	return r.invokeOnce(ctx, s, ep, conns, rateStart, rateEnd)
 }
 
 // invokeOnce performs an unsampled 5-second warm-up, then measures one Zrk run with integrity probes and
 // independent sampling running only during the recorded measurement window.
-func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, conns, rate int) (model.RoundResult, error) {
+func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, conns, rateStart, rateEnd int) (model.RoundResult, error) {
 	cfg := s.run.Config
 	s.n++
 	nonce := s.run.ID + "-" + strconv.Itoa(s.n)
-	closed := rate <= 0
-	// Matched fixed-rate levels carry the energy comparison and therefore use the energy window length.
-	durationSec := r.measuredSeconds(cfg, rate)
+	closed := rateStart <= 0
+	// Measured rate-ramp rounds use the energy window when hardware energy is available.
+	durationSec := r.measuredSeconds(cfg, rateStart)
 
 	// A closed-loop ORM DELETE has no requested rate. Size its scratch range against the
 	// conservative ORM capacity envelope and include warm-up, measured time and headroom.
 	deletePer, deleteBase := 0, 0
 	resetScratch := 0
 	if s.suite == model.SuiteORM && ep.ID == "orm_delete" {
-		budgetRate := rate
+		budgetRate := rateEnd
 		if budgetRate <= 0 {
 			budgetRate = 50_000
 		}
@@ -617,7 +618,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	warmupScript := baseScript
 	warmupScript.Nonce = nonce + "-warmup"
 	_, _, _, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
-		Threads: cfg.Threads, Connections: conns, DurationSec: warmupSec, Rate: rate, TimeoutSec: 5,
+		Threads: cfg.Threads, Connections: conns, DurationSec: warmupSec, Rate: rateStart, RateEnd: rateEnd, TimeoutSec: 5,
 		Closed: closed, Script: warmupScript})
 	if err != nil {
 		return model.RoundResult{}, fmt.Errorf("Zrk warm-up failed: %w", err)
@@ -652,7 +653,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	measureScript := baseScript
 	measureScript.Nonce = nonce
 	res, t0, t1, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
-		Threads: cfg.Threads, Connections: conns, DurationSec: durationSec, Rate: rate, TimeoutSec: 5,
+		Threads: cfg.Threads, Connections: conns, DurationSec: durationSec, Rate: rateStart, RateEnd: rateEnd, TimeoutSec: 5,
 		Closed: closed, Script: measureScript})
 	stopProbes()
 	<-pdone
@@ -672,7 +673,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 		func(in *roundInput) {
 			in.probes, in.probeTimes, in.threads = ps, times, cfg.Threads
 		}))
-	rr.RawFile = r.saveRaw(s, ep, conns, rate, res.Raw, smp)
+	rr.RawFile = r.saveRaw(s, ep, conns, rateStart, rateEnd, res.Raw, smp)
 
 	// Database-side check of the measured window.
 	if s.suite == model.SuiteORM && s.sqlMode != "off" {
@@ -703,8 +704,8 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 }
 
 // saveRaw keeps the native driver summary (and framework Zrk series/histogram/console output).
-func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw string, smp *sampler) string {
-	rel := fmt.Sprintf("%s/%s/%s_c%d_r%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rate, s.n)
+func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rateStart, rateEnd int, raw string, smp *sampler) string {
+	rel := fmt.Sprintf("%s/%s/%s_c%d_rate%d-%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rateStart, rateEnd, s.n)
 	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: dut=%d cpu=%d mem=%d alloc=%d db=%d; dut errors: %s\n",
 		len(smp.raw), len(smp.cpu), len(smp.mem), len(smp.allocs), len(smp.db), strings.Join(smp.errors, " | "))))
 	if err != nil {
@@ -727,6 +728,7 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 	}
 	l.EnergyQuality = energy.QualityIsolatedDUT
 	sameEnergyQuality := len(rounds) > 0
+	_ = sameEnergyQuality
 	var firstEnergyQuality energy.Quality
 	for i, rd := range rounds {
 		l.LoadgenBound = l.LoadgenBound || rd.LoadgenBound
@@ -784,29 +786,42 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 		}
 		l.Aggregate[key] = ag
 	}
-	if ag := l.Aggregate[model.MThroughput]; ag.Summary != nil && target > 0 && !l.LoadgenBound {
-		l.Saturated = ag.Summary.Median < 0.97*target
-	}
-	// A load-generator-limited level is not a valid capacity or energy-efficiency result: withhold
-	// the efficiency figures and say why, rather than publishing a number that measures Zrk.
-	if l.LoadgenBound {
-		l.EnergyQuality = energy.QualityUnavailable
-		for _, key := range []string{model.MEnergyPerSuccess, model.MEnergyPer1M, model.MAttrEnergyPerReq, model.MAttrPower} {
-			ag := l.Aggregate[key]
-			ag.Available, ag.Summary, ag.Quality = false, nil, string(energy.QualityUnavailable)
-			ag.Reason = "the load generator, not the system under test, limited this level: energy per request would measure the load generator"
-			l.Aggregate[key] = ag
+	if kind == "ramp" {
+		// RateRatio is the delivery check for the scheduled ramp. Do not infer this from
+		// successful throughput: application errors reduce successful RPS without proving
+		// that the load generator missed its schedule. For direct ORM runs there is no
+		// separate external load-generator CPU budget, so a shortfall is Saturated rather
+		// than LoadgenBound; its latency must still be withheld.
+		underDelivered := false
+		for _, rd := range rounds {
+			if rd.LoadgenRateRatio > 0 && rd.LoadgenRateRatio < 0.97 {
+				underDelivered = true
+			}
 		}
-	}
-	// Every energy aggregate inherits the worst round's quality, including rounds whose metric was unavailable.
-	// Never pool isolated-DUT, shared-host and unavailable rounds into one number: their contamination
-	// and validity conditions differ, so even assigning the worst label would not make their values comparable.
-	for key, ag := range l.Aggregate {
-		if model.IsEnergyMetric(key) {
-			ag.Quality = string(l.EnergyQuality)
-			if !sameEnergyQuality {
-				ag.Available, ag.Summary = false, nil
-				ag.Reason = "energy rounds have different measurement qualities; rerun the level with one consistent topology"
+		l.Saturated = underDelivered && !l.LoadgenBound
+		var pooled map[string]float64
+		var samples int64
+		var pooledErr error
+		if !l.LoadgenBound && !underDelivered {
+			pooled, samples, pooledErr = pooledLatency(rounds)
+		}
+		for _, key := range pooledLatencyKeys {
+			ag := l.Aggregate[key]
+			ag.PooledRequired = true
+			switch {
+			case l.LoadgenBound:
+				ag.PooledReason = "one or more rounds were limited by the framework load generator; pooled latency is not comparable"
+			case underDelivered:
+				ag.PooledReason = "the direct workload driver did not deliver the complete offered rate schedule; pooled latency is not comparable"
+			case pooledErr != nil:
+				ag.PooledReason = pooledErr.Error()
+			default:
+				value, ok := pooled[key]
+				if !ok || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+					ag.PooledReason = "merged latency histogram has no valid percentile"
+				} else {
+					ag.PooledValue, ag.PooledSamples = &value, samples
+				}
 			}
 			l.Aggregate[key] = ag
 		}
@@ -854,12 +869,12 @@ func judge(er *model.EndpointResult, cfg model.RunConfig, sqlProblems []string, 
 		return
 	}
 	for _, l := range er.Levels {
-		if l.Kind != "fixed" {
+		if l.Kind != "ramp" {
 			continue
 		}
 		for _, rd := range l.Rounds {
 			if ag, ok := rd.Metrics[model.MErrorRate]; ok && ag.Value != nil && *ag.Value > cfg.MaxErrorRate {
-				fail("error rate %.2f%% at %.0f req/s exceeds the %.2f%% limit", 100**ag.Value, l.TargetRPS, 100*cfg.MaxErrorRate)
+				fail("error rate %.2f%% during the configured ramp (%.0f average ops/s) exceeds the %.2f%% limit", 100**ag.Value, l.TargetRPS, 100*cfg.MaxErrorRate)
 				return
 			}
 		}

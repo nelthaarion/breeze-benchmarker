@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeStore struct {
@@ -44,12 +45,12 @@ func TestDirectOperations(t *testing.T) {
 	for _, ep := range []string{"orm_single", "orm_multiple", "orm_complex", "orm_relations", "orm_insert", "orm_bulk_insert", "orm_update", "orm_delete"} {
 		t.Run(ep, func(t *testing.T) {
 			f := &fakeStore{ids: map[int]bool{}}
-			c := directCommand{Endpoint: ep, DurationMS: 60, Concurrency: 4, Rate: 200, Seed: 42, Nonce: "test", ScratchRows: 100}
+			c := directCommand{Endpoint: ep, DurationMS: 60, Concurrency: 4, Rate: 100, RateEnd: 5000, Seed: 42, Nonce: "test", ScratchRows: 1000}
 			r, e := runDirect(context.Background(), f, c)
 			if e != nil {
 				t.Fatal(e)
 			}
-			if r.Errors != 0 || r.Operations < 5 || r.P50 <= 0 || r.P90 < r.P50 || r.P95 < r.P90 || r.P99 < r.P95 {
+			if r.Errors != 0 || r.Operations < 5 || r.LatencySamples != r.Operations || r.P50 <= 0 || r.P90 < r.P50 || r.P95 < r.P90 || r.P99 < r.P95 || r.P999 < r.P99 || r.LatencyHistogram == "" {
 				t.Fatalf("bad result: %+v", r)
 			}
 		})
@@ -78,5 +79,18 @@ func TestRandomVector(t *testing.T) {
 		if got := r(10000); got != w {
 			t.Fatalf("got %d want %d", got, w)
 		}
+	}
+}
+
+func TestScheduledOffsetLinearRamp(t *testing.T) {
+	d := time.Minute
+	if got := scheduledOffset(0, d, 100, 5000); got != 0 {
+		t.Fatalf("first request offset=%s", got)
+	}
+	if got := scheduledOffset(1000, d, 100, 5000); got <= 0 || got >= d {
+		t.Fatalf("ramp offset out of range: %s", got)
+	}
+	if got := scheduledOffset(1000, d, 100, 100); got != 10*time.Second {
+		t.Fatalf("constant-rate compatibility: %s", got)
 	}
 }

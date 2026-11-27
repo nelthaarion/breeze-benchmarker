@@ -16,33 +16,38 @@ import (
 	"benchplatform/internal/sqlaudit"
 )
 
-const srcORM = "orm-direct-v1: in-process Store operations; fixed-rate schedule-to-completion latency; geometric histogram <=1% bucket error; no per-operation HTTP/JSON"
+const srcORM = "orm-direct-v3: shared in-process Store harness; linear rate ramp; scheduled-send-to-completion latency (coordinated-omission corrected); geometric histogram <=1% bucket error; no per-operation HTTP/JSON"
 
 type ormCommand struct {
 	Endpoint    string `json:"endpoint"`
 	DurationMS  int    `json:"duration_ms"`
 	Concurrency int    `json:"concurrency"`
 	Rate        int    `json:"rate"`
+	RateEnd     int    `json:"rate_end"`
 	Seed        uint32 `json:"seed"`
 	Nonce       string `json:"nonce"`
 	ScratchRows int    `json:"scratch_rows"`
 }
 
 type ormSummary struct {
-	Driver     string  `json:"driver"`
-	StartNS    int64   `json:"start_ns"`
-	EndNS      int64   `json:"end_ns"`
-	DurationUS int64   `json:"duration_us"`
-	Operations int64   `json:"operations"`
-	Errors     int64   `json:"errors"`
-	MeanUS     float64 `json:"mean_us"`
-	P50        float64 `json:"p50_us"`
-	P90        float64 `json:"p90_us"`
-	P95        float64 `json:"p95_us"`
-	P99        float64 `json:"p99_us"`
-	RateRatio  float64 `json:"rate_ratio"`
-	MaxLagUS   float64 `json:"max_lag_us"`
-	FirstError string  `json:"first_error"`
+	Driver                 string  `json:"driver"`
+	StartNS                int64   `json:"start_ns"`
+	EndNS                  int64   `json:"end_ns"`
+	DurationUS             int64   `json:"duration_us"`
+	Operations             int64   `json:"operations"`
+	Errors                 int64   `json:"errors"`
+	MeanUS                 float64 `json:"mean_us"`
+	P50                    float64 `json:"p50_us"`
+	P90                    float64 `json:"p90_us"`
+	P95                    float64 `json:"p95_us"`
+	P99                    float64 `json:"p99_us"`
+	P999                   float64 `json:"p99_9_us"`
+	LatencySamples         int64   `json:"latency_samples"`
+	LatencyHistogram       string  `json:"latency_histogram"`
+	LatencyHistogramFormat string  `json:"latency_histogram_format"`
+	RateRatio              float64 `json:"rate_ratio"`
+	MaxLagUS               float64 `json:"max_lag_us"`
+	FirstError             string  `json:"first_error"`
 }
 
 func requestORM(ctx context.Context, addr string, c ormCommand) (ormSummary, []byte, error) {
@@ -80,14 +85,17 @@ func requestORM(ctx context.Context, addr string, c ormCommand) (ormSummary, []b
 }
 
 func validateORMSummary(s ormSummary, c ormCommand) error {
-	if s.Driver != "orm-direct-v1" || s.StartNS <= 0 || s.EndNS <= s.StartNS || s.DurationUS <= 0 || s.Operations <= 0 || s.Errors < 0 || s.Errors > s.Operations {
+	if s.Driver != "orm-direct-v3" || s.StartNS <= 0 || s.EndNS <= s.StartNS || s.DurationUS <= 0 || s.Operations <= 0 || s.Errors < 0 || s.Errors > s.Operations || s.LatencySamples <= 0 || s.LatencySamples > s.Operations {
 		return fmt.Errorf("invalid direct ORM result: %+v", s)
 	}
 	if span := float64(s.EndNS-s.StartNS) / 1000; span < float64(s.DurationUS)*.99 || span > float64(s.DurationUS)*1.01 {
 		return fmt.Errorf("ORM summary duration disagrees with measurement window")
 	}
-	if s.Errors < s.Operations && (s.P50 <= 0 || s.P90 < s.P50 || s.P95 < s.P90 || s.P99 < s.P95) {
+	if s.LatencySamples > 0 && (s.P50 <= 0 || s.P90 < s.P50 || s.P95 < s.P90 || s.P99 < s.P95 || s.P999 < s.P99) {
 		return fmt.Errorf("invalid ORM percentile distribution")
+	}
+	if s.LatencyHistogram == "" || s.LatencyHistogramFormat != ormHistogramFormat {
+		return fmt.Errorf("ORM driver did not return the required pooled-latency histogram format")
 	}
 	return nil
 }
@@ -95,13 +103,13 @@ func validateORMSummary(s ormSummary, c ormCommand) error {
 // invokeDirectORM does not execute Zrk. HTTP carries just the start command and final
 // aggregate, outside the in-process operation loop. The command waits for in-flight work
 // to drain before returning; exact SQL snapshots bracket that entire measured invocation.
-func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoint, concurrency, rate int) (model.RoundResult, error) {
+func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoint, concurrency, rateStart, rateEnd int) (model.RoundResult, error) {
 	cfg := s.run.Config
 	s.n++
-	durationSec := r.measuredSeconds(cfg, rate)
-	c := ormCommand{Endpoint: ep.ID, Concurrency: concurrency, Rate: rate, Seed: uint32(cfg.Seed), Nonce: fmt.Sprintf("%s-%d", s.run.ID, s.n)}
+	durationSec := r.measuredSeconds(cfg, rateStart)
+	c := ormCommand{Endpoint: ep.ID, Concurrency: concurrency, Rate: rateStart, RateEnd: rateEnd, Seed: uint32(cfg.Seed), Nonce: fmt.Sprintf("%s-%d", s.run.ID, s.n)}
 	if ep.ID == "orm_delete" {
-		budget := rate
+		budget := rateEnd
 		if budget <= 0 {
 			budget = 50000
 		}
@@ -169,10 +177,11 @@ func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoi
 	start := time.Unix(0, result.StartNS)
 	// Reuse resource-metric conversion, not the Zrk executable or HTTP workload path.
 	native := loadresult.Result{Requests: result.Operations, NonOK: result.Errors, DurationUS: result.DurationUS,
-		MeanUS: result.MeanUS, P50: result.P50, P90: result.P90, P95: result.P95, P99: result.P99,
-		RateRatio: result.RateRatio, MaxScheduleLagUS: result.MaxLagUS, Corrected: rate > 0}
+		MeanUS: result.MeanUS, P50: result.P50, P90: result.P90, P95: result.P95, P99: result.P99, P999: result.P999,
+		RateRatio: result.RateRatio, MaxScheduleLagUS: result.MaxLagUS, Corrected: rateStart > 0,
+		LatencyHistogram: result.LatencyHistogram, LatencyHistogramFormat: result.LatencyHistogramFormat, LatencySamples: result.LatencySamples}
 	rr, _, _ := buildRound(r.roundInput(s, native, start, end, smp, idleBefore, idleAfter, nil))
-	rr.RawFile = r.saveRaw(s, ep, concurrency, rate, string(raw), smp)
+	rr.RawFile = r.saveRaw(s, ep, concurrency, rateStart, rateEnd, string(raw), smp)
 	for key, m := range rr.Metrics {
 		m.Unit = strings.ReplaceAll(m.Unit, "request", "operation")
 		if key == model.MThroughput {
@@ -182,14 +191,16 @@ func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoi
 			m.Source = srcORM
 		}
 		m.Reason = strings.ReplaceAll(m.Reason, "Zrk", "direct ORM driver")
-		if rate <= 0 && (key == model.MLatAvg || key == model.MLatP50 || key == model.MLatP90 || key == model.MLatP95 || key == model.MLatP99) {
-			m.Reason = "closed-loop direct operation latency is not schedule-corrected; use fixed-rate ORM levels"
+		if rateStart <= 0 && (key == model.MLatAvg || key == model.MLatP50 || key == model.MLatP90 || key == model.MLatP95 || key == model.MLatP99 || key == model.MLatP999) {
+			m.Reason = "closed-loop direct operation latency is not schedule-corrected; use the scheduled ORM rate ramp"
 		}
 		rr.Metrics[key] = m
 	}
-	// Schedule under-delivery in an in-process driver cannot identify CPU as the bottleneck.
-	// Keep the failed-schedule latency guard, but don't present it as an external-Zrk CPU verdict.
-	rr.LoadgenBound = rate > 0 && result.RateRatio < .97
+	// The direct ORM driver is part of the measured process; it has no separate external
+	// load-generator CPU budget that can be used to distinguish client saturation from SUT
+	// saturation. Under-delivery is therefore reported as a saturated rate-ramp level, while
+	// each completed operation's schedule-to-completion latency remains in its histogram.
+	rr.LoadgenBound = false
 	if result.Errors > 0 {
 		rr.Probes = model.ProbeStats{Total: result.Operations, Failed: result.Errors, Examples: []string{result.FirstError}}
 	}

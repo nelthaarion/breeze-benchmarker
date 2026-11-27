@@ -189,94 +189,94 @@ func main() {
 					model.MThroughput: agg(model.MThroughput, "mock", three(r, cp, 0.03)...)}}
 				capLv.LoadgenBound = im.loadgenBound
 				er.Levels = append(er.Levels, capLv)
-				for _, frac := range []float64{0.5, 0.9} {
-					target := ref[ep.ID] * frac
-					util := math.Min(target/cp, 0.98)
-					lv := &model.LevelResult{Kind: "fixed", Fraction: frac, TargetRPS: target, Rounds: []model.RoundResult{}, Aggregate: map[string]model.Aggregated{}}
-					a := lv.Aggregate
-					p50 := 0.18 + 1.6*util*util + 8/(cp/1000)
-					a[model.MLatAvg] = agg(model.MLatAvg, "mock", three(r, p50*1.4, 0.06)...)
-					a[model.MLatP50] = agg(model.MLatP50, "mock", three(r, p50, 0.06)...)
-					a[model.MLatP90] = agg(model.MLatP90, "mock", three(r, p50*2.4, 0.08)...)
-					a[model.MLatP95] = agg(model.MLatP95, "mock", three(r, p50*3.2, 0.1)...)
-					a[model.MLatP99] = agg(model.MLatP99, "mock", three(r, p50*6.5*(1+2*util*util), 0.15)...)
-					cores := math.Max(im.cores*util*(0.85+0.3*r.Float64()), 0.05)
-					a[model.MCPUCores] = agg(model.MCPUCores, "mock", three(r, cores, 0.04)...)
-					a[model.MCPUPercent] = agg(model.MCPUPercent, "mock", three(r, cores*100, 0.04)...)
-					a[model.MCPUPerReq] = agg(model.MCPUPerReq, "mock", three(r, cores/target*1e6, 0.05)...)
-					mem := map[string]float64{"go": 38, "rust": 21, "node": 210, "python": 330, "java": 520}[im.lang]
-					a[model.MMemAvg] = agg(model.MMemAvg, "mock", three(r, mem, 0.05)...)
-					a[model.MMemPeak] = agg(model.MMemPeak, "mock", three(r, mem*1.3, 0.05)...)
-					if im.lang == "go" {
-						a[model.MAllocs] = agg(model.MAllocs, "mock", three(r, 4+r.Float64()*10, 0.05)...)
-						a[model.MAllocBytes] = agg(model.MAllocBytes, "mock", three(r, 400+r.Float64()*3000, 0.05)...)
-					} else {
-						a[model.MAllocs] = model.Aggregated{Unit: model.Units[model.MAllocs], Reason: "this runtime exposes no allocation counters"}
-						a[model.MAllocBytes] = model.Aggregated{Unit: model.Units[model.MAllocBytes], Reason: "this runtime exposes no allocation counters"}
+				target := float64(100+5000) / 2
+				util := math.Min(target/cp, 0.98)
+				lv := &model.LevelResult{Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, TargetRPS: target, Rounds: []model.RoundResult{}, Aggregate: map[string]model.Aggregated{}}
+				a := lv.Aggregate
+				p50 := 0.18 + 1.6*util*util + 8/(cp/1000)
+				a[model.MLatAvg] = agg(model.MLatAvg, "mock", three(r, p50*1.4, 0.06)...)
+				a[model.MLatP50] = agg(model.MLatP50, "mock", three(r, p50, 0.06)...)
+				a[model.MLatP90] = agg(model.MLatP90, "mock", three(r, p50*2.4, 0.08)...)
+				a[model.MLatP95] = agg(model.MLatP95, "mock", three(r, p50*3.2, 0.1)...)
+				a[model.MLatP99] = agg(model.MLatP99, "mock", three(r, p50*6.5*(1+2*util*util), 0.15)...)
+				a[model.MLatP999] = agg(model.MLatP999, "mock", three(r, p50*12*(1+3*util*util), 0.2)...)
+				a[model.MLatP999] = agg(model.MLatP999, "mock", three(r, p50*12*(1+3*util*util), 0.2)...)
+				cores := math.Max(im.cores*util*(0.85+0.3*r.Float64()), 0.05)
+				a[model.MCPUCores] = agg(model.MCPUCores, "mock", three(r, cores, 0.04)...)
+				a[model.MCPUPercent] = agg(model.MCPUPercent, "mock", three(r, cores*100, 0.04)...)
+				a[model.MCPUPerReq] = agg(model.MCPUPerReq, "mock", three(r, cores/target*1e6, 0.05)...)
+				mem := map[string]float64{"go": 38, "rust": 21, "node": 210, "python": 330, "java": 520}[im.lang]
+				a[model.MMemAvg] = agg(model.MMemAvg, "mock", three(r, mem, 0.05)...)
+				a[model.MMemPeak] = agg(model.MMemPeak, "mock", three(r, mem*1.3, 0.05)...)
+				if im.lang == "go" {
+					a[model.MAllocs] = agg(model.MAllocs, "mock", three(r, 4+r.Float64()*10, 0.05)...)
+					a[model.MAllocBytes] = agg(model.MAllocBytes, "mock", three(r, 400+r.Float64()*3000, 0.05)...)
+				} else {
+					a[model.MAllocs] = model.Aggregated{Unit: model.Units[model.MAllocs], Reason: "this runtime exposes no allocation counters"}
+					a[model.MAllocBytes] = model.Aggregated{Unit: model.Units[model.MAllocBytes], Reason: "this runtime exposes no allocation counters"}
+				}
+				stmts := 1.0
+				if ep.ID == "orm_relations" || ep.ID == "orm_complex" {
+					stmts = 2.0
+				}
+				if im.kind == "orm" {
+					a[model.MDBCalls] = agg(model.MDBCalls, "mock", stmts, stmts, stmts)
+				} else {
+					a[model.MDBCalls] = model.Aggregated{Unit: model.Units[model.MDBCalls], Reason: "framework suite has no database"}
+				}
+				a[model.MErrorRate] = agg(model.MErrorRate, "mock", 0, 0, 0)
+				energyKeys := []string{model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh,
+					model.MEnergyPerReq, model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
+					model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+					model.MWallEnergyJ, model.MWallPowerW,
+					model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp}
+				if *power {
+					const idleW, window = 22.0, 20.0
+					pw := idleW + 55*util*(cores/8)
+					dynW := pw - idleW
+					share := 0.5 + 0.4*r.Float64()
+					attr := dynW * share
+					energyAgg := func(key string, v, spread float64) model.Aggregated {
+						x := agg(key, "mock", three(r, v, spread)...)
+						x.Quality = string(quality)
+						x.Kind = model.KindOf(key)
+						return x
 					}
-					stmts := 1.0
-					if ep.ID == "orm_relations" || ep.ID == "orm_complex" {
-						stmts = 2.0
+					a[model.MPackageJ] = energyAgg(model.MPackageJ, pw*window, 0.03)
+					a[model.MPackageW] = energyAgg(model.MPackageW, pw, 0.03)
+					a[model.MPower] = energyAgg(model.MPower, pw, 0.03)
+					a[model.MEnergyJ] = energyAgg(model.MEnergyJ, pw*window, 0.03)
+					a[model.MEnergyWh] = energyAgg(model.MEnergyWh, pw*window/3600, 0.03)
+					a[model.MEnergyPerReq] = energyAgg(model.MEnergyPerReq, pw/target, 0.04)
+					a[model.MIdlePowerBeforeW] = energyAgg(model.MIdlePowerBeforeW, idleW, 0.01)
+					a[model.MIdlePowerAfterW] = energyAgg(model.MIdlePowerAfterW, idleW, 0.01)
+					a[model.MIdleEnergyJ] = energyAgg(model.MIdleEnergyJ, idleW*window, 0.01)
+					a[model.MDynPackageJ] = energyAgg(model.MDynPackageJ, dynW*window, 0.04)
+					a[model.MDynPackageW] = energyAgg(model.MDynPackageW, dynW, 0.04)
+					a[model.MEnergyPerSuccess] = energyAgg(model.MEnergyPerSuccess, dynW/target, 0.04)
+					a[model.MEnergyPer1M] = energyAgg(model.MEnergyPer1M, dynW/target*1e6, 0.04)
+					a[model.MAttrPower] = energyAgg(model.MAttrPower, attr, 0.05)
+					a[model.MAttrEnergyPerReq] = energyAgg(model.MAttrEnergyPerReq, attr/target, 0.05)
+					for _, k := range []string{model.MWallEnergyJ, model.MWallPowerW} {
+						a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k),
+							Reason: "no external AC power meter is attached; whole-server energy is never derived from CPU counters"}
 					}
 					if im.kind == "orm" {
-						a[model.MDBCalls] = agg(model.MDBCalls, "mock", stmts, stmts, stmts)
+						// the engine divides the per-request energy by the statements per request
+						a[model.MAttrEnergyPerOp] = energyAgg(model.MAttrEnergyPerOp, attr/target/stmts, 0.05)
 					} else {
-						a[model.MDBCalls] = model.Aggregated{Unit: model.Units[model.MDBCalls], Reason: "framework suite has no database"}
+						a[model.MAttrEnergyPerOp] = model.Aggregated{Unit: model.Units[model.MAttrEnergyPerOp],
+							Kind: model.KindOf(model.MAttrEnergyPerOp), Reason: "framework suite has no database operations"}
 					}
-					a[model.MErrorRate] = agg(model.MErrorRate, "mock", 0, 0, 0)
-					energyKeys := []string{model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh,
-						model.MEnergyPerReq, model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
-						model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
-						model.MWallEnergyJ, model.MWallPowerW,
-						model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp}
-					if *power {
-						const idleW, window = 22.0, 20.0
-						pw := idleW + 55*util*(cores/8)
-						dynW := pw - idleW
-						share := 0.5 + 0.4*r.Float64()
-						attr := dynW * share
-						energyAgg := func(key string, v, spread float64) model.Aggregated {
-							x := agg(key, "mock", three(r, v, spread)...)
-							x.Quality = string(quality)
-							x.Kind = model.KindOf(key)
-							return x
-						}
-						a[model.MPackageJ] = energyAgg(model.MPackageJ, pw*window, 0.03)
-						a[model.MPackageW] = energyAgg(model.MPackageW, pw, 0.03)
-						a[model.MPower] = energyAgg(model.MPower, pw, 0.03)
-						a[model.MEnergyJ] = energyAgg(model.MEnergyJ, pw*window, 0.03)
-						a[model.MEnergyWh] = energyAgg(model.MEnergyWh, pw*window/3600, 0.03)
-						a[model.MEnergyPerReq] = energyAgg(model.MEnergyPerReq, pw/target, 0.04)
-						a[model.MIdlePowerBeforeW] = energyAgg(model.MIdlePowerBeforeW, idleW, 0.01)
-						a[model.MIdlePowerAfterW] = energyAgg(model.MIdlePowerAfterW, idleW, 0.01)
-						a[model.MIdleEnergyJ] = energyAgg(model.MIdleEnergyJ, idleW*window, 0.01)
-						a[model.MDynPackageJ] = energyAgg(model.MDynPackageJ, dynW*window, 0.04)
-						a[model.MDynPackageW] = energyAgg(model.MDynPackageW, dynW, 0.04)
-						a[model.MEnergyPerSuccess] = energyAgg(model.MEnergyPerSuccess, dynW/target, 0.04)
-						a[model.MEnergyPer1M] = energyAgg(model.MEnergyPer1M, dynW/target*1e6, 0.04)
-						a[model.MAttrPower] = energyAgg(model.MAttrPower, attr, 0.05)
-						a[model.MAttrEnergyPerReq] = energyAgg(model.MAttrEnergyPerReq, attr/target, 0.05)
-						for _, k := range []string{model.MWallEnergyJ, model.MWallPowerW} {
-							a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k),
-								Reason: "no external AC power meter is attached; whole-server energy is never derived from CPU counters"}
-						}
-						if im.kind == "orm" {
-							// the engine divides the per-request energy by the statements per request
-							a[model.MAttrEnergyPerOp] = energyAgg(model.MAttrEnergyPerOp, attr/target/stmts, 0.05)
-						} else {
-							a[model.MAttrEnergyPerOp] = model.Aggregated{Unit: model.Units[model.MAttrEnergyPerOp],
-								Kind: model.KindOf(model.MAttrEnergyPerOp), Reason: "framework suite has no database operations"}
-						}
-					} else {
-						for _, k := range energyKeys {
-							a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k), Reason: env.PowerReason}
-						}
+				} else {
+					for _, k := range energyKeys {
+						a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k), Reason: env.PowerReason}
 					}
-					lv.EnergyQuality = quality
-					lv.EnergyCategory = model.EnergyCategoryMatched
-					lv.Saturated = util >= 0.97
-					er.Levels = append(er.Levels, lv)
 				}
+				lv.EnergyQuality = quality
+				lv.EnergyCategory = model.EnergyCategoryMatched
+				lv.Saturated = util >= 0.97
+				er.Levels = append(er.Levels, lv)
 				ir.Endpoints = append(ir.Endpoints, er)
 			}
 			run.Integrations = append(run.Integrations, ir)

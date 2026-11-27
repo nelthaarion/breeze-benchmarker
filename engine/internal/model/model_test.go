@@ -132,8 +132,8 @@ func TestEnergySettingsAreValidatedAndDefaulted(t *testing.T) {
 	if c.EnergyDurationSec != 30 || c.IdleWindows != 2 || c.IdleWindowSec != 8 {
 		t.Fatalf("energy defaults: duration=%d idle_windows=%d idle_window=%d", c.EnergyDurationSec, c.IdleWindows, c.IdleWindowSec)
 	}
-	if c.EnergyRoundCount() < 3 {
-		t.Fatalf("energy needs repetitions to average out counter noise, got %d", c.EnergyRoundCount())
+	if c.Rounds != 2 || c.EnergyRoundCount() != c.Rounds {
+		t.Fatalf("energy and latency must use the same two measured rounds: rounds=%d energy_rounds=%d", c.Rounds, c.EnergyRoundCount())
 	}
 	if c.EnergyDuration() != 30 {
 		t.Fatalf("energy window %d", c.EnergyDuration())

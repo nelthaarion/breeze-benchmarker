@@ -61,14 +61,14 @@ run flags:
   -suites framework,orm    -frameworks go-gin,...   -orms go-gorm,...   -languages go,node   -endpoints json,query
   -connections 128,256,512  framework HTTP sweep; -orm-concurrency N (default 10) direct ORM operations
   -threads N   -duration SECONDS   -rounds N   -capacity-rounds N
-  -load-levels 0.5,0.9     -cooldown SECONDS   -probe-rate N   -audit-cases N   -sql-audit enforce|report|off
+  -rate-ramp-start 100     -rate-ramp-end 5000     -cooldown SECONDS   -probe-rate N   -audit-cases N   -sql-audit enforce|report|off
   -seed N                  -config FILE.json (a run configuration; flags override it)
   -no-publish              keep the results with the run, but do not update results.json
   -require-valid           exit non-zero unless every selected implementation passes every check
 
 energy flags (all part of the result fingerprint; changing one re-measures):
-  -energy-duration SECONDS      measured window of a fixed-rate energy run (default 30)
-  -energy-rounds N              fixed-rate repetitions when energy is measured (default max(rounds, 3))
+  -energy-duration SECONDS      measured window of a rate-ramp energy run (default 30)
+  -energy-rounds N              rate-ramp repetitions when energy is measured (default: rounds)
   -idle-windows N               idle windows measured on EACH side of every workload (default 2)
   -idle-window-seconds SECONDS  length of one idle window (default 8)
   -idle-max-spread F            tolerated (max-min)/mean across the idle windows (default 0.10)
@@ -453,7 +453,8 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	duration := fs.Int("duration", 0, "")
 	rounds := fs.Int("rounds", 0, "")
 	capRounds := fs.Int("capacity-rounds", 0, "")
-	levels := fs.String("load-levels", "", "")
+	rateRampStart := fs.Int("rate-ramp-start", 0, "")
+	rateRampEnd := fs.Int("rate-ramp-end", 0, "")
 	cooldown := fs.Int("cooldown", 0, "")
 	probeRate := fs.Int("probe-rate", 0, "")
 	auditCases := fs.Int("audit-cases", 0, "")
@@ -511,12 +512,11 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 		}
 		cfg.Connections = v
 	}
-	if set["load-levels"] {
-		v, err := splitFloats(*levels)
-		if err != nil {
-			return cfg, false, fmt.Errorf("-load-levels: %w", err)
-		}
-		cfg.LoadLevels = v
+	if set["rate-ramp-start"] {
+		cfg.RateRampStart = *rateRampStart
+	}
+	if set["rate-ramp-end"] {
+		cfg.RateRampEnd = *rateRampEnd
 	}
 	if set["threads"] {
 		cfg.Threads = *threads
@@ -768,7 +768,8 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 	id := fs.String("id", "", "implementation id, e.g. go-breeze")
 	conns := fs.String("connections", "128,256,512", "framework HTTP connection counts to inspect")
 	ormConcurrency := fs.Int("orm-concurrency", 10, "direct ORM concurrency to inspect")
-	levels := fs.String("load-levels", "0.5,0.9", "fixed-rate levels that must be present")
+	rateRampStart := fs.Int("rate-ramp-start", 100, "offered rate at the start of each measured ramp")
+	rateRampEnd := fs.Int("rate-ramp-end", 5000, "offered rate at the end of each measured ramp")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -785,9 +786,8 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 		fmt.Fprintf(os.Stderr, "invalid -connections: %v\n", err)
 		return 2
 	}
-	loadLevels, err := splitFloats(*levels)
-	if err != nil || len(loadLevels) == 0 {
-		fmt.Fprintf(os.Stderr, "invalid -load-levels: %v\n", err)
+	if *rateRampStart < 1 || *rateRampStart > 10000000 || *rateRampEnd < 1 || *rateRampEnd > 10000000 {
+		fmt.Fprintln(os.Stderr, "-rate-ramp-start and -rate-ramp-end must be 1..10000000")
 		return 2
 	}
 	e, err := newEngine(ctx, log, false)
@@ -795,7 +795,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, loadLevels, *ormConcurrency)
+	coverage, err := runner.InspectCoverage(e.st, e.reg, *kind, *id, connections, *rateRampStart, *rateRampEnd, *ormConcurrency)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -819,7 +819,7 @@ func planResults(ctx context.Context, log *slog.Logger, args []string) int {
 	} else {
 		fmt.Printf("snapshot: %s (%d implementations)\n", snapshot.ID, len(snapshot.Integrations))
 	}
-	fmt.Printf("coverage matrix: framework-connections=%v, fixed-load-levels=%v, orm-concurrency=%d\n", connections, loadLevels, *ormConcurrency)
+	fmt.Printf("coverage matrix: framework-connections=%v, rate-ramp=%d→%d ops/s, orm-concurrency=%d\n", connections, *rateRampStart, *rateRampEnd, *ormConcurrency)
 	for _, item := range coverage {
 		fmt.Printf("%-9s %-24s %-7s %d/%d complete", item.Kind, item.ID, item.State, item.Present, item.Total)
 		if item.Invalid > 0 {

@@ -1,5 +1,6 @@
 'use strict';
 // One control request drives direct Store calls; no per-operation HTTP or JSON body parsing.
+// Latency is measured from the scheduled send time (coordinated-omission corrected), matching ZRK.
 const { performance } = require('node:perf_hooks');
 const LOG = Math.log(1.01), BUCKETS = 2048;
 const countries = ['NL', 'US', 'DE', 'FR', 'GB'];
@@ -39,33 +40,44 @@ function operation(store, c, seq) {
   }
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function scheduledOffset(seq, durationMs, rateStart, rateEnd) {
+  if (rateStart <= 0 || seq <= 0) return 0;
+  if (!rateEnd) rateEnd = rateStart;
+  const seconds = durationMs / 1000, delta = rateEnd - rateStart;
+  if (Math.abs(delta) < 1e-9) return seq / rateStart * 1000;
+  const disc = rateStart * rateStart + 2 * delta * seq / seconds;
+  if (disc <= 0) return durationMs;
+  return (2 * seq / (rateStart + Math.sqrt(disc))) * 1000;
+}
 async function runDirect(store, c, cancelled = () => false) {
+  c.rate_end ??= 0;
   for (const key of ['duration_ms', 'concurrency', 'rate', 'seed', 'scratch_rows']) if (!Number.isInteger(c[key])) throw Error(`invalid ${key}`);
-  if (c.duration_ms < 1 || c.duration_ms > 600000 || c.concurrency < 1 || c.concurrency > 1024 || c.rate < 0 || c.rate > 10000000 || typeof c.nonce !== 'string' || c.nonce.length > 100) throw Error('invalid direct benchmark settings');
+  if (c.duration_ms < 1 || c.duration_ms > 600000 || c.concurrency < 1 || c.concurrency > 1024 || c.rate < 0 || c.rate > 10000000 || !Number.isInteger(c.rate_end) || c.rate_end < 0 || c.rate_end > 10000000 || (c.rate === 0 && c.rate_end !== 0) || typeof c.nonce !== 'string' || c.nonce.length > 100) throw Error('invalid direct benchmark settings');
   operation(store, c, 0);
   const hist = new Float64Array(BUCKETS);
-  let ticket = 0, operations = 0, errors = 0, sum = 0, lag = 0, first = '';
+  let ticket = 0, operations = 0, errors = 0, samples = 0, sum = 0, lag = 0, first = '';
   const wallStart = Date.now(), start = performance.now(), deadline = start + c.duration_ms;
   async function worker() {
     // The periodic yield also bounds overhead of immediately-resolving stores and fake tests.
     let loops = 0;
     while (!cancelled() && performance.now() < deadline) {
       const seq = ticket++;
-      const due = c.rate > 0 ? start + seq * 1000 / c.rate : performance.now();
-      if (due >= deadline) return;
-      while (performance.now() < due && !cancelled()) await sleep(Math.min(due - performance.now(), 25));
-      if (cancelled() || performance.now() >= deadline) return;
+      // Prepare inputs before the scheduled send, matching ZRK's Lua request() hook.
       let op;
       try { op = operation(store, c, seq); }
       catch (e) { operations++; errors++; first ||= String(e.message || e); return; }
-      const t = performance.now(), origin = c.rate > 0 ? due : t;
-      lag = Math.max(lag, (t - origin) * 1000);
+      const due = c.rate > 0 ? start + scheduledOffset(seq, c.duration_ms, c.rate, c.rate_end || c.rate) : performance.now();
+      if (due >= deadline) return;
+      while (performance.now() < due && !cancelled()) await sleep(Math.min(due - performance.now(), 25));
+      if (cancelled() || performance.now() >= deadline) return;
+      const opStart = performance.now(), origin = c.rate > 0 ? due : opStart;
+      lag = Math.max(lag, (opStart - origin) * 1000);
       try {
         await op();
-        const us = (performance.now() - origin) * 1000;
-        const bucket = Math.min(BUCKETS - 1, Math.max(0, Math.ceil(Math.log(Math.max(1, us)) / LOG)));
-        hist[bucket]++; sum += us;
       } catch (e) { errors++; first ||= String(e.message || e); }
+      const us = (performance.now() - origin) * 1000;
+      const bucket = Math.min(BUCKETS - 1, Math.max(0, Math.ceil(Math.log(Math.max(1, us)) / LOG)));
+      hist[bucket]++; samples++; sum += us;
       operations++;
       if (++loops % 256 === 0) await new Promise(resolve => setImmediate(resolve));
     }
@@ -73,16 +85,20 @@ async function runDirect(store, c, cancelled = () => false) {
   await Promise.all(Array.from({length: c.concurrency}, worker));
   const end = performance.now();
   if (cancelled()) throw Error('direct run cancelled');
-  const successes = operations - errors;
   function percentile(p) {
-    if (!successes) return 0;
-    const rank = Math.ceil(p * successes); let count = 0;
+    if (!samples) return 0;
+    const rank = Math.ceil(p * samples); let count = 0;
     for (let b = 0; b < BUCKETS; b++) { count += hist[b]; if (count >= rank) return Math.pow(1.01, b); }
     return 0;
   }
-  return {driver: 'orm-direct-v1', start_ns: wallStart * 1e6, end_ns: (wallStart + end - start) * 1e6,
-    duration_us: Math.round((end - start) * 1000), operations, errors, mean_us: successes ? sum / successes : 0,
-    p50_us: percentile(.5), p90_us: percentile(.9), p95_us: percentile(.95), p99_us: percentile(.99),
-    rate_ratio: c.rate > 0 ? operations / (c.rate * c.duration_ms / 1000) : 1, max_lag_us: lag, first_error: first};
+  const histBytes = Buffer.alloc(BUCKETS * 8);
+  for (let b = 0; b < BUCKETS; b++) histBytes.writeBigUInt64LE(BigInt(hist[b]), b * 8);
+  const endRate = c.rate_end || c.rate;
+  const averageRate = (c.rate + endRate) / 2;
+  return {driver: 'orm-direct-v3', start_ns: wallStart * 1e6, end_ns: (wallStart + end - start) * 1e6,
+    duration_us: Math.round((end - start) * 1000), operations, errors, latency_samples: samples, mean_us: samples ? sum / samples : 0,
+    p50_us: percentile(.5), p90_us: percentile(.9), p95_us: percentile(.95), p99_us: percentile(.99), p99_9_us: percentile(.999),
+    rate_ratio: c.rate > 0 ? operations / (averageRate * c.duration_ms / 1000) : 1, max_lag_us: lag, first_error: first,
+    latency_histogram: histBytes.toString('base64'), latency_histogram_format: 'orm-geometric-1pct-v1'};
 }
-module.exports = {runDirect, random, operation};
+module.exports = {runDirect, random, operation, scheduledOffset};

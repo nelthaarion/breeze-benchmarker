@@ -2,33 +2,118 @@ package runner
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
+	"math"
 	"strconv"
 	"testing"
+
+	hdrhistogram "github.com/HdrHistogram/hdrhistogram-go"
 
 	"benchplatform/internal/export"
 	"benchplatform/internal/model"
 	"benchplatform/internal/publish"
 )
 
-// Trace one native summary through the same round -> aggregate -> publication/CSV
-// path as a real run, for both suites. No run per percentile is necessary.
-func TestPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
+func percentileRound(t *testing.T, suite string, round int, values []int64) model.RoundResult {
+	t.Helper()
+	rr, _, _ := buildRound(synthetic())
+	rr.Round = round
+	rr.LatencySamples = int64(len(values))
+
+	set := func(key string, us float64) {
+		rr.Metrics[key] = model.Measured(key, us/1000, "test histogram")
+	}
+	if suite == model.SuiteFramework {
+		rr.LatencyHistogram = encodedZRKHistogram(t, values...)
+		rr.LatencyHistogramFormat = zrkHistogramFormat
+		h, err := hdrhistogramDecodeForTest(rr.LatencyHistogram)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set(model.MLatAvg, h.Mean())
+		set(model.MLatP50, float64(h.ValueAtQuantile(50)))
+		set(model.MLatP90, float64(h.ValueAtQuantile(90)))
+		set(model.MLatP95, float64(h.ValueAtQuantile(95)))
+		set(model.MLatP99, float64(h.ValueAtQuantile(99)))
+		set(model.MLatP999, float64(h.ValueAtQuantile(99.9)))
+		return rr
+	}
+
+	var bins [ormHistogramBuckets]uint64
+	var sum float64
+	for _, us := range values {
+		index := int(math.Ceil(math.Log(math.Max(1, float64(us))) / math.Log(1.01)))
+		if index < 0 {
+			index = 0
+		}
+		if index >= ormHistogramBuckets {
+			index = ormHistogramBuckets - 1
+		}
+		bins[index]++
+		sum += float64(us)
+	}
+	data := make([]byte, ormHistogramBuckets*8)
+	for i, count := range bins {
+		binary.LittleEndian.PutUint64(data[i*8:], count)
+	}
+	rr.LatencyHistogram = base64.StdEncoding.EncodeToString(data)
+	rr.LatencyHistogramFormat = ormHistogramFormat
+	set(model.MLatAvg, sum/float64(len(values)))
+	for key, q := range map[string]float64{
+		model.MLatP50: .50, model.MLatP90: .90, model.MLatP95: .95,
+		model.MLatP99: .99, model.MLatP999: .999,
+	} {
+		rank := uint64(math.Ceil(q * float64(len(values))))
+		var seen uint64
+		for i, count := range bins {
+			seen += count
+			if seen >= rank {
+				set(key, math.Pow(1.01, float64(i)))
+				break
+			}
+		}
+	}
+	return rr
+}
+
+func hdrhistogramDecodeForTest(encoded string) (*hdrhistogram.Histogram, error) {
+	return hdrhistogram.Decode([]byte(encoded))
+}
+
+// Trace two complete benchmark rounds through the same pooled aggregate, JSON, publication and
+// CSV paths as a real run. Each round carries one complete histogram; no invocation is per percentile.
+func TestPooledPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
 	for _, suite := range []string{model.SuiteFramework, model.SuiteORM} {
 		t.Run(suite, func(t *testing.T) {
-			rr, _, _ := buildRound(synthetic())
-			rr.Round = 1
 			endpoint := "json"
 			if suite == model.SuiteORM {
 				endpoint = "orm_single"
 			}
+			rounds := []model.RoundResult{
+				percentileRound(t, suite, 1, []int64{1000, 2000, 3000, 4000}),
+				percentileRound(t, suite, 2, []int64{50000, 60000, 70000, 80000}),
+			}
+			level := levelOf("ramp", 0, 2550, rounds)
+			level.RateRampStart, level.RateRampEnd = 100, 5000
+			want := map[string]float64{
+				model.MLatAvg:  33.75,
+				model.MLatP50:  4.0,
+				model.MLatP90:  80.0,
+				model.MLatP95:  80.0,
+				model.MLatP99:  80.0,
+				model.MLatP999: 80.0,
+			}
+			er := &model.EndpointResult{Endpoint: endpoint, Connections: 128, Valid: true,
+				Levels: []*model.LevelResult{levelOf("capacity", 0, 2000, rounds), level}}
 			run := &model.Run{ID: "percentiles", Status: "completed", Environment: &model.Environment{},
+				Config: model.RunConfig{RateRampStart: 100, RateRampEnd: 5000},
 				Integrations: []*model.IntegrationResult{{Kind: suite, ID: "go-example", Name: "Example", Language: "go", Status: "ok",
-					Endpoints: []*model.EndpointResult{{Endpoint: endpoint, Connections: 64, Valid: true,
-						Levels: []*model.LevelResult{levelOf("capacity", 0, 2000, []model.RoundResult{rr}), levelOf("fixed", .5, 2000, []model.RoundResult{rr})}}}}}}
-			want := map[string]float64{model.MLatP50: 1, model.MLatP90: 2, model.MLatP99: 4}
-			// Run/store payload remains round-trippable with all metrics in the same round.
+					Endpoints: []*model.EndpointResult{er}}}}
+
+			// Run/store payload remains round-trippable with both raw rounds and pooled values.
 			data, err := json.Marshal(run)
 			if err != nil {
 				t.Fatal(err)
@@ -37,13 +122,17 @@ func TestPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
 			if err = json.Unmarshal(data, &copy); err != nil {
 				t.Fatal(err)
 			}
-			round := copy.Integrations[0].Endpoints[0].Levels[1].Rounds[0]
+			copied := copy.Integrations[0].Endpoints[0].Levels[1]
+			if len(copied.Rounds) != 2 || !copied.Aggregate[model.MLatP50].PooledRequired {
+				t.Fatalf("JSON lost rounds or pooled marker: %+v", copied)
+			}
 			for key, v := range want {
-				m := round.Metrics[key]
-				if m.Value == nil || *m.Value != v {
-					t.Fatalf("JSON %s: %+v", key, m)
+				ag := copied.Aggregate[key]
+				if ag.PooledValue == nil || math.Abs(*ag.PooledValue-v) > .5 {
+					t.Fatalf("JSON pooled %s: %+v, want about %g", key, ag, v)
 				}
 			}
+
 			bundle, err := publish.Build(run, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -56,14 +145,15 @@ func TestPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
 				for _, ep := range view.Report.Endpoints {
 					for _, row := range ep.Rows {
 						for key, v := range want {
-							c := row.Cells[key]
-							if c.Value == nil || *c.Value != v {
-								t.Fatalf("published %s: %+v", key, c)
+							cell := row.Cells[key]
+							if cell.Value == nil || math.Abs(*cell.Value-v) > .5 {
+								t.Fatalf("published pooled %s: %+v, want about %g", key, cell, v)
 							}
 						}
 					}
 				}
 			}
+
 			var buf bytes.Buffer
 			if err = export.WriteCSV(&buf, run, suite); err != nil {
 				t.Fatal(err)
@@ -79,16 +169,18 @@ func TestPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
 				}
 				col[key] = n
 			}
+			pooledRow := rows[len(rows)-1]
+			if pooledRow[16] != "pooled" {
+				t.Fatalf("last CSV row should be pooled, got label %q", pooledRow[16])
+			}
 			for key, v := range want {
 				n, ok := col[key]
 				if !ok {
 					t.Fatalf("missing CSV column %s", key)
 				}
-				for _, row := range rows[1:] {
-					got, err := strconv.ParseFloat(row[n], 64)
-					if err != nil || got != v {
-						t.Fatalf("CSV %s: %s (%v)", key, row[n], err)
-					}
+				got, parseErr := strconv.ParseFloat(pooledRow[n], 64)
+				if parseErr != nil || math.Abs(got-v) > .5 {
+					t.Fatalf("CSV pooled %s: %s (%v), want about %g", key, pooledRow[n], parseErr, v)
 				}
 			}
 		})

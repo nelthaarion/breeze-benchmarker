@@ -14,8 +14,8 @@ import (
 )
 
 // supportedSchema is the results.json layout this dashboard understands.
-// 3 = energy methodology v3 (DUT CPU package energy, measurement quality, metric kinds).
-const supportedSchema = 3
+// 4 = one rate-ramp scenario with pooled latency histograms (in addition to energy methodology v3).
+const supportedSchema = 4
 
 // Energy measurement qualities, mirrored from the engine.
 const (
@@ -171,18 +171,20 @@ type Info struct {
 }
 
 type Report struct {
-	Suite        string           `json:"suite"`
-	Connections  int              `json:"connections"`
-	Level        float64          `json:"level"`
-	Levels       []float64        `json:"levels"`
-	ConnOptions  []int            `json:"connections_available"`
-	Languages    []string         `json:"languages"`
-	Language     string           `json:"language"`
-	Environment  *Env             `json:"environment"`
-	Energy       *EnergyInfo      `json:"-"` // attached from the bundle, not stored per view
-	Overall      *Overall         `json:"overall"`
-	Endpoints    []EndpointReport `json:"endpoints"`
-	Integrations []Info           `json:"integrations"`
+	Suite         string           `json:"suite"`
+	Connections   int              `json:"connections"`
+	Level         float64          `json:"level"`
+	RateRampStart int              `json:"rate_ramp_start,omitempty"`
+	RateRampEnd   int              `json:"rate_ramp_end,omitempty"`
+	Levels        []float64        `json:"levels"`
+	ConnOptions   []int            `json:"connections_available"`
+	Languages     []string         `json:"languages"`
+	Language      string           `json:"language"`
+	Environment   *Env             `json:"environment"`
+	Energy        *EnergyInfo      `json:"-"` // attached from the bundle, not stored per view
+	Overall       *Overall         `json:"overall"`
+	Endpoints     []EndpointReport `json:"endpoints"`
+	Integrations  []Info           `json:"integrations"`
 }
 
 type HistoryEntry struct {
@@ -201,11 +203,13 @@ type View struct {
 }
 
 type SuiteData struct {
-	Languages    []string  `json:"languages"`
-	Connections  []int     `json:"connections"`
-	Levels       []float64 `json:"levels"`
-	Integrations []Info    `json:"integrations"`
-	Views        []View    `json:"views"`
+	Languages     []string  `json:"languages"`
+	Connections   []int     `json:"connections"`
+	Levels        []float64 `json:"levels"`
+	RateRampStart int       `json:"rate_ramp_start,omitempty"`
+	RateRampEnd   int       `json:"rate_ramp_end,omitempty"`
+	Integrations  []Info    `json:"integrations"`
+	Views         []View    `json:"views"`
 }
 
 type Bundle struct {

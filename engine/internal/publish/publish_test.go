@@ -14,10 +14,18 @@ import (
 
 func result(kind, id, lang, envSig string) *model.IntegrationResult {
 	s := stats.Summarize([]float64{500})
-	return &model.IntegrationResult{Kind: kind, ID: id, Language: lang, Name: id, Status: "ok", EnvSig: envSig,
-		Endpoints: []*model.EndpointResult{{Endpoint: "json", Method: "GET", Path: "/json", Connections: 64, Valid: true,
-			Levels: []*model.LevelResult{{Kind: "capacity",
-				Aggregate: map[string]model.Aggregated{model.MThroughput: {Available: true, Summary: &s}}}}}}}
+	return &model.IntegrationResult{
+		Kind: kind, ID: id, Language: lang, Name: id, Status: "ok", EnvSig: envSig,
+		Endpoints: []*model.EndpointResult{
+			{
+				Endpoint: "json", Method: "GET", Path: "/json", Connections: 64, Valid: true,
+				Levels: []*model.LevelResult{
+					{Kind: "capacity", Aggregate: map[string]model.Aggregated{model.MThroughput: {Available: true, Summary: &s}}},
+					{Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000},
+				},
+			},
+		},
+	}
 }
 
 func TestMergeKeepsOnlyComparableResultsOfRegisteredImplementations(t *testing.T) {
@@ -50,11 +58,11 @@ func TestMergeAppendsFilteredEndpointsOnlyForIdenticalFingerprint(t *testing.T) 
 	old := result("framework", "go-gin", "go", sig)
 	old.Fingerprint = "same-source-and-settings"
 	old.Endpoints = append(old.Endpoints, &model.EndpointResult{Endpoint: "query", Method: "GET", Path: "/query", Connections: 64, Valid: true,
-		Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "fixed", Fraction: .5}}})
+		Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000}}})
 	current := result("framework", "go-gin", "go", sig)
 	current.Fingerprint = old.Fingerprint
 	current.Endpoints[0].Endpoint = "json"
-	run := &model.Run{ID: "filtered", Environment: env, Config: model.RunConfig{Endpoints: []string{"json"}, Connections: []int{64}, LoadLevels: []float64{.5}}, Integrations: []*model.IntegrationResult{current}}
+	run := &model.Run{ID: "filtered", Environment: env, Config: model.RunConfig{Endpoints: []string{"json"}, Connections: []int{64}, RateRampStart: 100, RateRampEnd: 5000}, Integrations: []*model.IntegrationResult{current}}
 	snap := Merge(&model.Run{Integrations: []*model.IntegrationResult{old}}, run, map[string]bool{})
 	if len(snap.Integrations) != 1 || len(snap.Integrations[0].Endpoints) != 2 {
 		t.Fatalf("filtered merge must append current endpoint and retain the previous one: %+v", snap.Integrations)
@@ -78,7 +86,7 @@ func TestMergeDoesNotReviveIncompleteEndpointSelectedByRun(t *testing.T) {
 	current.Fingerprint = "same"
 	current.Endpoints = nil // the selected endpoint failed before producing a result
 	run := &model.Run{ID: "retry", Environment: env, Config: model.RunConfig{
-		Endpoints: []string{"query"}, Connections: []int{64}, LoadLevels: []float64{.5, .9},
+		Endpoints: []string{"query"}, Connections: []int{64}, RateRampStart: 100, RateRampEnd: 5000,
 	}, Integrations: []*model.IntegrationResult{current}}
 	snap := Merge(&model.Run{Integrations: []*model.IntegrationResult{old}}, run, nil)
 	if got := len(snap.Integrations[0].Endpoints); got != 0 {

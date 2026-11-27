@@ -41,7 +41,7 @@ bench-full:
 # A filtered run for development, e.g. make bench-dev ARGS="-frameworks go-gin -endpoints json,query -rounds 1".
 # Filtered runs are stored with the run but never published.
 bench-dev:
-	$(call run_bench,-mode full -no-publish -rounds 1 -capacity-rounds 1 -load-levels 0.8 -duration 15 $(ARGS))
+	$(call run_bench,-mode full -no-publish -rounds 1 -capacity-rounds 1 -rate-ramp-start 100 -rate-ramp-end 5000 -duration 15 $(ARGS))
 
 # ---------------------------------------------------------------- two-machine energy measurement
 #
@@ -76,7 +76,7 @@ verify:
 	$(BENCH) run --build --rm --no-deps $(RUNFLAGS) runner validate -kind $(KIND) -language $(LANGUAGE) -dir $(DIR)
 	@$(BENCH) run --rm $(RUNFLAGS) runner run -mode full -no-publish -require-valid \
 	   -$(if $(filter orm,$(KIND)),orms,frameworks) $(LANGUAGE)-$(DIR) -suites $(if $(filter orm,$(KIND)),orm,framework) \
-	   -rounds 1 -capacity-rounds 1 -load-levels 0.5 -duration 12; rc=$$?; $(BENCH) stop postgres >/dev/null 2>&1; exit $$rc
+	   -rounds 1 -capacity-rounds 1 -rate-ramp-start 100 -rate-ramp-end 5000 -duration 12; rc=$$?; $(BENCH) stop postgres >/dev/null 2>&1; exit $$rc
 
 # Static rules for every implementation (no Docker socket or database needed).
 lint:

@@ -570,11 +570,11 @@ func TestEnergyRunsUseTheirOwnDurationAndRepetitions(t *testing.T) {
 	if got := noEnergy.measuredSeconds(cfg, 5000); got != cfg.DurationSec {
 		t.Fatalf("without energy nothing changes: got %d, want %d", got, cfg.DurationSec)
 	}
-	if got := withEnergy.fixedRounds(cfg); got != cfg.EnergyRoundCount() || got <= cfg.Rounds {
-		t.Fatalf("energy runs take more repetitions: got %d, rounds=%d, energy_rounds=%d", got, cfg.Rounds, cfg.EnergyRoundCount())
+	if got := withEnergy.rampRounds(cfg); got != 2 || got != cfg.EnergyRoundCount() {
+		t.Fatalf("energy and ordinary ramps must both default to two rounds: got %d, energy_rounds=%d", got, cfg.EnergyRoundCount())
 	}
-	if got := noEnergy.fixedRounds(cfg); got != cfg.Rounds {
-		t.Fatalf("without energy the normal round count applies: got %d, want %d", got, cfg.Rounds)
+	if got := noEnergy.rampRounds(cfg); got != cfg.Rounds {
+		t.Fatalf("non-energy levels must preserve configured rounds: got %d, want %d", got, cfg.Rounds)
 	}
 }
 
@@ -597,7 +597,9 @@ type stubSource struct {
 func (s stubSource) Host(context.Context) (dut.HostInfo, error) {
 	return dut.HostInfo{RAPLAvailable: s.rapl}, nil
 }
-func (s stubSource) Sample(context.Context, dut.Targets) (dut.Sample, error) { return dut.Sample{}, nil }
-func (s stubSource) Isolated() bool                                          { return s.isolated }
-func (s stubSource) Describe() string                                        { return "stub" }
-func (s stubSource) Close() error                                            { return nil }
+func (s stubSource) Sample(context.Context, dut.Targets) (dut.Sample, error) {
+	return dut.Sample{}, nil
+}
+func (s stubSource) Isolated() bool   { return s.isolated }
+func (s stubSource) Describe() string { return "stub" }
+func (s stubSource) Close() error     { return nil }

@@ -15,7 +15,6 @@ package publish
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,10 +31,11 @@ const FileName = "results.json"
 
 // Schema is bumped whenever the layout below changes incompatibly.
 //
+//	4  one fixed ramp scenario and pooled percentile results from merged native histograms.
 //	3  energy methodology v3: metric cells carry kind + energy quality, the environment records the
 //	   measurement topology (DUT host, RAPL domains, isolated load generator, external meter), and
 //	   the new package/dynamic/per-success energy metrics replace the single attributed estimate.
-const Schema = 3
+const Schema = 4
 
 // maxHistory bounds the run history shipped to the dashboard.
 const maxHistory = 50
@@ -93,11 +93,13 @@ type HistoryEntry struct {
 
 // Suite is everything shown for frameworks or for ORMs.
 type Suite struct {
-	Languages    []string       `json:"languages"`
-	Connections  []int          `json:"connections"`
-	Levels       []float64      `json:"levels"`
-	Integrations []compare.Info `json:"integrations"` // integrity record of every implementation
-	Views        []View         `json:"views"`
+	Languages     []string       `json:"languages"`
+	Connections   []int          `json:"connections"`
+	Levels        []float64      `json:"levels"`
+	RateRampStart int            `json:"rate_ramp_start,omitempty"`
+	RateRampEnd   int            `json:"rate_ramp_end,omitempty"`
+	Integrations  []compare.Info `json:"integrations"` // integrity record of every implementation
+	Views         []View         `json:"views"`
 }
 
 // View is one pre-computed report. Language "" means all languages.
@@ -197,7 +199,7 @@ func selectedByRun(cfg model.RunConfig, er *model.EndpointResult) bool {
 
 // endpointComplete mirrors the reuse rule at the publish boundary. It prevents an old transient
 // failure or half-written endpoint from being revived merely because a filtered run did not target it.
-func endpointComplete(er *model.EndpointResult, levels []float64) bool {
+func endpointComplete(er *model.EndpointResult, rateStart, rateEnd, requiredRounds int) bool {
 	if er == nil {
 		return false
 	}
@@ -210,30 +212,18 @@ func endpointComplete(er *model.EndpointResult, levels []float64) bool {
 		return false
 	}
 	capacity := false
-	fixed := make(map[float64]bool, len(levels))
+	ramp := false
 	for _, level := range er.Levels {
 		if level == nil {
 			continue
 		}
 		if level.Kind == "capacity" {
 			capacity = true
-		} else if level.Kind == "fixed" {
-			for _, fraction := range levels {
-				if math.Abs(level.Fraction-fraction) < 1e-9 {
-					fixed[fraction] = true
-				}
-			}
+		} else if level.Kind == "ramp" && level.RateRampStart == rateStart && level.RateRampEnd == rateEnd && len(level.Rounds) >= requiredRounds {
+			ramp = true
 		}
 	}
-	if !capacity {
-		return false
-	}
-	for _, fraction := range levels {
-		if !fixed[fraction] {
-			return false
-		}
-	}
-	return true
+	return capacity && ramp
 }
 
 // mergeEndpoints combines endpoint/connection pairs from two versions of the same unchanged
@@ -257,7 +247,7 @@ func mergeEndpoints(previous, current *model.IntegrationResult, cfg model.RunCon
 		// Previous measurements inside the requested endpoint/connection scope must not
 		// survive a failed or incomplete remeasurement. The current run wins when it has
 		// a record; otherwise the old selected pair is intentionally dropped for retry.
-		if selectedByRun(cfg, er) || !endpointComplete(er, cfg.LoadLevels) {
+		if selectedByRun(cfg, er) || !endpointComplete(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
 			continue
 		}
 		if _, exists := byKey[keyOf(er)]; !exists {
@@ -286,7 +276,7 @@ func buildSuite(snap *model.Run, suite string) (*Suite, error) {
 	if len(base.Integrations) == 0 {
 		return nil, nil
 	}
-	s := &Suite{Languages: base.Languages, Connections: base.ConnOptions, Levels: base.Levels,
+	s := &Suite{Languages: base.Languages, Connections: base.ConnOptions, Levels: base.Levels, RateRampStart: snap.Config.RateRampStart, RateRampEnd: snap.Config.RateRampEnd,
 		Integrations: base.Integrations, Views: []View{}}
 	if s.Languages == nil {
 		s.Languages = []string{}

@@ -190,7 +190,7 @@ func score(v, best float64, higher bool) float64 {
 func comparePage(path, label string, rep *Report, st state, updated string) *ComparePage {
 	suite := rep.Suite
 	p := &ComparePage{Base: Base{Title: "Compare " + strings.ToLower(label), Active: "/compare"}, Label: label, Path: path, Updated: updated,
-		Q: st.Q, Max: maxSeries, Level: fmt.Sprintf("%.0f%%", rep.Level*100)}
+		Q: st.Q, Max: maxSeries, Level: rateRampLabel(rep.RateRampStart, rep.RateRampEnd)}
 
 	// every implementation of this view, best ranked first
 	ident := map[string]Row{}
@@ -399,7 +399,7 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
 
 	// 3. latency percentiles on the chosen endpoint
 	var lat []chartGroup
-	for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p95_ms", "latency_p99_ms"} {
+	for _, key := range []string{"latency_p50_ms", "latency_p90_ms", "latency_p95_ms", "latency_p99_ms", "latency_p99_9_ms"} {
 		m := metricByKey(suite, key)
 		g := chartGroup{Label: m.Short}
 		for i, r := range rowsAt {
@@ -412,9 +412,9 @@ func comparePage(path, label string, rep *Report, st state, updated string) *Com
 		}
 		lat = append(lat, g)
 	}
-	latencyNote := "Coordinated-omission-corrected, at the same offered load for every implementation. Lower is better."
+	latencyNote := "Coordinated-omission-corrected across the same configured linear rate ramp for every framework. Percentiles are calculated from the merged native histograms of the two rounds. Lower is better."
 	if suite == "orm" {
-		latencyNote = "Direct Store operations, measured from scheduled start to completion at the same offered operations/s; includes queueing and lightweight result checks. No per-operation HTTP. Lower is better."
+		latencyNote = "Direct Store operations, measured from scheduled start to completion under the same configured linear rate ramp for every ORM; includes queueing and lightweight result checks. No Zrk or per-operation HTTP. Percentiles use the merged two-round operation histogram. Lower is better."
 	}
 	latencyBox := ChartBox{ID: "c-latency", Kind: "grouped", Wide: len(sel) < 2, Title: "Latency percentiles · " + ep.Name,
 		Note: latencyNote,

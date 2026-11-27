@@ -12,7 +12,7 @@ import (
 )
 
 var header = []string{"run_id", "kind", "id", "name", "language", "declared_version", "endpoint", "method", "path",
-	"connections", "level_kind", "fraction", "target_rps", "saturated", "scope", "valid", "requests", "errors", "probe_failures"}
+	"connections", "level_kind", "fraction", "target_rps", "rate_ramp_start", "rate_ramp_end", "saturated", "scope", "valid", "requests", "errors", "probe_failures"}
 
 func num(m model.Metric) string {
 	if !m.Available || m.Value == nil {
@@ -39,7 +39,7 @@ func WriteCSV(w io.Writer, run *model.Run, suite string) error {
 		for _, er := range ir.Endpoints {
 			for _, l := range er.Levels {
 				base := []string{run.ID, ir.Kind, ir.ID, ir.Name, ir.Language, ir.Version, er.Endpoint, er.Method, er.Path,
-					strconv.Itoa(er.Connections), l.Kind, f(l.Fraction), f(l.TargetRPS), strconv.FormatBool(l.Saturated)}
+					strconv.Itoa(er.Connections), l.Kind, f(l.Fraction), f(l.TargetRPS), strconv.Itoa(l.RateRampStart), strconv.Itoa(l.RateRampEnd), strconv.FormatBool(l.Saturated)}
 				for _, rd := range l.Rounds {
 					row := append(append([]string{}, base...), "round_"+strconv.Itoa(rd.Round), strconv.FormatBool(er.Valid),
 						strconv.FormatInt(rd.Requests, 10), strconv.FormatInt(rd.Errors, 10), strconv.FormatInt(rd.Probes.Failed, 10))
@@ -50,9 +50,16 @@ func WriteCSV(w io.Writer, run *model.Run, suite string) error {
 						return err
 					}
 				}
-				row := append(append([]string{}, base...), "median", strconv.FormatBool(er.Valid), "", "", "")
+				summaryLabel := "median"
+				if l.Kind == "ramp" {
+					summaryLabel = "pooled"
+				}
+				row := append(append([]string{}, base...), summaryLabel, strconv.FormatBool(er.Valid), "", "", "")
 				for _, k := range model.MetricOrder {
-					if ag := l.Aggregate[k]; ag.Available && ag.Summary != nil {
+					ag := l.Aggregate[k]
+					if ag.PooledRequired && ag.PooledValue != nil {
+						row = append(row, f(*ag.PooledValue))
+					} else if !ag.PooledRequired && ag.Available && ag.Summary != nil {
 						row = append(row, f(ag.Summary.Median))
 					} else {
 						row = append(row, "")

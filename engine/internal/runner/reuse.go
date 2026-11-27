@@ -11,18 +11,14 @@ package runner
 //   - Only deterministic findings are carried over. An endpoint that was excluded by a measurement
 //     problem (Zrk failure, error rate, probe failures under load) is measured again, so a transient
 //     failure never becomes permanent.
-//   - Fixed-rate levels are only valid at the offered load they were measured at. Every
-//     implementation of a suite is compared at the same req/s, derived from the slowest valid
-//     implementation. When a new or changed implementation moves that reference, the fixed-rate
-//     levels of the carried-over results are measured again (the audit and the capacity numbers are
-//     kept). See ratesMatch.
+//   - The rate-ramp scenario is fixed by the run config. A carried-over result is reusable only
+//     when its ramp start/end match exactly; capacity remains independent of the ramp.
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 
 	"benchplatform/internal/config"
@@ -44,14 +40,14 @@ import (
 // Frameworks 6 / ORMs 7: persist native p90 alongside p50/p99 for every measured round.
 // Invalidate old fingerprints so partial mode cannot retain results without p90.
 //
-// Frameworks 7 / ORMs 9 (energy methodology 3): the energy measurement was redesigned. The primary
-// quantity is the DUT's CPU package energy read from hardware counters, every window gets its own
-// paired before/after idle baseline with a stability gate, the measurement quality and topology are
-// recorded, and the old CPU-time-share attribution is demoted to a labelled estimate. Results taken
-// with the previous methodology cannot be mixed with these, so every stored fingerprint is invalidated.
+// Frameworks 7 / ORMs 9: energy methodology 3.
+// Frameworks 10 / ORMs 12: one linear rate-ramp invocation per connection/concurrency and round;
+// native ZRK HdrHistograms are persisted and merged across rounds for pooled latency percentiles.
+// ORM direct drivers use the same offered-rate schedule and a mergeable native histogram; Zrk is
+// never used for ORM operations.
 const (
-	frameworkMethodVersion = 7
-	ormMethodVersion       = 9
+	frameworkMethodVersion = 10
+	ormMethodVersion       = 12
 )
 
 // methodVersionOf is the method version of a suite's results.
@@ -79,8 +75,8 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 	if cfg.ProbeRate != nil {
 		probe = *cfg.ProbeRate
 	}
-	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
-		threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
+	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|ramp_start=%d|ramp_end=%d|cooldown=%d|warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
+		threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.RateRampStart, cfg.RateRampEnd, cooldown, warmupSec,
 		cfg.PayloadValues, cfg.MaxErrorRate, probe, cfg.AuditCases)
 	// Energy settings change what an energy number means (how long the window is, how many
 	// repetitions average out the noise, how the idle baseline is established and how strict its
@@ -89,7 +85,7 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 		energy.Name, cfg.EnergyDuration(), cfg.EnergyRoundCount(), cfg.IdleWindows, cfg.IdleWindowSec,
 		cfg.IdleMaxSpread, cfg.IdleMaxDrift)
 	if kind == config.KindORM {
-		fmt.Fprintf(h, "|sql=%s|driver=orm-direct-v1|concurrency=%d", sqlMode, cfg.ConnectionsFor(kind)[0])
+		fmt.Fprintf(h, "|sql=%s|driver=orm-direct-v3|concurrency=%d", sqlMode, cfg.ConnectionsFor(kind)[0])
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
@@ -117,11 +113,14 @@ func findEndpoint(ir *model.IntegrationResult, endpoint string, conns int) *mode
 	return nil
 }
 
-// fixedLevel returns the constant-rate level measured at the given fraction of the reference.
-func fixedLevel(er *model.EndpointResult, fraction float64) *model.LevelResult {
-	for _, l := range er.Levels {
-		if l != nil && l.Kind == "fixed" && math.Abs(l.Fraction-fraction) < 1e-9 {
-			return l
+// rampLevel returns the complete configured ramp for the endpoint.
+func rampLevel(er *model.EndpointResult, start, end int) *model.LevelResult {
+	if er == nil {
+		return nil
+	}
+	for _, level := range er.Levels {
+		if level != nil && level.Kind == "ramp" && level.RateRampStart == start && level.RateRampEnd == end {
+			return level
 		}
 	}
 	return nil
@@ -139,7 +138,7 @@ func deterministicInvalid(reason string) bool {
 }
 
 // settled reports whether a stored endpoint result is complete and final.
-func settled(er *model.EndpointResult, levels []float64) bool {
+func settled(er *model.EndpointResult, rateStart, rateEnd, requiredRounds int) bool {
 	if er == nil {
 		return false
 	}
@@ -156,12 +155,7 @@ func settled(er *model.EndpointResult, levels []float64) bool {
 	if !capacity {
 		return false
 	}
-	for _, f := range levels {
-		if fixedLevel(er, f) == nil {
-			return false
-		}
-	}
-	return true
+	return rampMatches(er, rateStart, rateEnd, requiredRounds)
 }
 
 // reusable decides whether prev (the stored result of the same implementation) can stand in for a fresh
@@ -224,7 +218,7 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
 			continue
 		}
-		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.LoadLevels) {
+		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
 			continue
 		}
 		kept = append(kept, er)
@@ -234,34 +228,19 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
 	return ru
 }
 
-// targetRate is the constant request rate of a load level: the fraction of the reference capacity.
-func targetRate(fraction, ref float64) int {
-	return max(int(math.Round(fraction*ref)), 1)
+// rampMatches reports whether a carried endpoint already has the configured full rate ramp.
+func rampMatches(er *model.EndpointResult, rateStart, rateEnd, requiredRounds int) bool {
+	level := rampLevel(er, rateStart, rateEnd)
+	return level != nil && requiredRounds > 0 && len(level.Rounds) >= requiredRounds
 }
 
-// ratesMatch reports whether every fixed-rate level of er was measured at exactly the offered load the
-// current reference asks for.
-func ratesMatch(er *model.EndpointResult, ref float64, levels []float64) bool {
-	if ref <= 0 {
+// needsPhaseB reports whether a carried implementation has any endpoint that lacks the configured ramp.
+func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, _ map[string]float64) bool {
+	if ir == nil {
 		return false
 	}
-	for _, f := range levels {
-		l := fixedLevel(er, f)
-		if l == nil || l.TargetRPS != float64(targetRate(f, ref)) {
-			return false
-		}
-	}
-	return true
-}
-
-// needsPhaseB reports whether a carried-over implementation has any endpoint whose fixed-rate levels
-// were measured at another offered load than the current reference.
-func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, refs map[string]float64) bool {
 	for _, er := range ir.Endpoints {
-		if !er.Valid {
-			continue
-		}
-		if !ratesMatch(er, refs[refKey(er)], cfg.LoadLevels) {
+		if er != nil && er.Valid && !rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
 			return true
 		}
 	}
@@ -272,7 +251,7 @@ func refKey(er *model.EndpointResult) string {
 	return fmt.Sprintf("%s|%d", er.Endpoint, er.Connections)
 }
 
-// capacityOnly drops the fixed-rate levels (measured at a stale offered load) and keeps the capacity run.
+// capacityOnly drops the previous ramp and keeps the independent capacity run.
 func capacityOnly(levels []*model.LevelResult) []*model.LevelResult {
 	if len(levels) > 0 && levels[0].Kind == "capacity" {
 		return levels[:1]

@@ -469,6 +469,7 @@ var allMetrics = []metricCol{
 	{Key: "latency_p90_ms", Label: "Latency p90", Short: "p90", Unit: "ms"},
 	{Key: "latency_p95_ms", Label: "Latency p95", Short: "p95", Unit: "ms"},
 	{Key: "latency_p99_ms", Label: "Latency p99", Short: "p99", Unit: "ms"},
+	{Key: "latency_p99_9_ms", Label: "Latency p99.9", Short: "p99.9", Unit: "ms"},
 	{Key: "cpu_time_per_request_us", Label: "CPU time per request", Short: "CPU / request", Unit: "µs"},
 	{Key: "memory_avg_mb", Label: "Memory (average)", Short: "Memory", Unit: "MB"},
 	{Key: "allocs_per_request", Label: "Allocations per request", Short: "Allocs / request", Unit: ""},
@@ -920,6 +921,13 @@ func topIDs(rep *Report, n int) []string {
 	return ids
 }
 
+func rateRampLabel(start, end int) string {
+	if start > 0 && end > 0 {
+		return fmt.Sprintf("%d→%d ops/s", start, end)
+	}
+	return "configured rate ramp"
+}
+
 func suitePage(path, label, comparePath string, rep *Report, st state, updated string) *SuitePage {
 	// Medals and ranks are always those of the implementations shown: filter by language and the
 	// medals are recalculated for that language.
@@ -933,7 +941,7 @@ func suitePage(path, label, comparePath string, rep *Report, st state, updated s
 		sub = capCol
 	}
 	p := &SuitePage{Base: Base{Title: label, Active: path}, Label: label, Path: path, Updated: updated, Q: st.Q,
-		Overall: laneRows(rep.Overall, st.Q), Level: fmt.Sprintf("%.0f%%", rep.Level*100),
+		Overall: laneRows(rep.Overall, st.Q), Level: rateRampLabel(rep.RateRampStart, rep.RateRampEnd),
 		Connections: strconv.Itoa(rep.Connections), Total: len(rep.Integrations), MetricLabel: metric.Label,
 		Fields: state{Lang: rep.Language, Conns: rep.Connections, Level: rep.Level, Metric: st.Metric}.Hidden()}
 	p.Languages, p.Levels, p.Conns = tabs(path, rep, st)
@@ -958,9 +966,9 @@ func suitePage(path, label, comparePath string, rep *Report, st state, updated s
 		p.SubLabel = "req/s"
 	}
 	if metric.Key == capCol.Key {
-		p.MetricNote = "Capacity is the most an implementation sustains, so it does not depend on the load level. The p99 latency under each value is measured at " + p.Level + " of the reference load: switch the load to see it change."
+		p.MetricNote = "Capacity is measured separately in closed-loop mode. The p99 latency is measured during the configured linear rate ramp (" + p.Level + ")."
 	} else {
-		p.MetricNote = metric.Label + " is measured at " + p.Level + " of the reference load, the same requests per second for every implementation. Switch the load to compare at another level."
+		p.MetricNote = metric.Label + " is measured during the same configured linear rate ramp (" + p.Level + ") for every implementation in this suite."
 	}
 	if ids := topIDs(rep, 4); len(ids) > 1 {
 		p.CompareLink = state{Conns: rep.Connections, Level: rep.Level, Impl: ids}.URL(comparePath)
@@ -1059,7 +1067,7 @@ func suitePage(path, label, comparePath string, rep *Report, st state, updated s
 func endpointPage(path, label, comparePath string, rep *Report, ep *EndpointReport, st state) *EndpointPage {
 	rows, cols := rowViews(ep.Rows, tableCols(rep.Suite), st.Q, buildRanks(rep), ep.Endpoint)
 	p := &EndpointPage{Base: Base{Title: ep.Name + " · " + label, Active: path}, Label: label, Path: path, Q: st.Q,
-		Endpoint: ep.Endpoint, Name: ep.Name, Method: ep.Method, ReqPath: ep.Path, Level: fmt.Sprintf("%.0f%%", rep.Level*100),
+		Endpoint: ep.Endpoint, Name: ep.Name, Method: ep.Method, ReqPath: ep.Path, Level: rateRampLabel(rep.RateRampStart, rep.RateRampEnd),
 		Rows: rows, Fields: state{Lang: rep.Language, Conns: rep.Connections, Level: rep.Level}.Hidden()}
 	for _, c := range cols {
 		dir := "asc"

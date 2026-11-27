@@ -9,7 +9,7 @@ frameworks/<language>/<framework>/   only the 6 contract routes (+ benchmark.yam
 orms/<language>/<orm>/               only a data-access class (+ benchmark.yaml)
 ```
 
-* **Frameworks** are driven by Zrk (closed-loop capacity discovery plus fixed-rate, coordinated-omission-corrected latency).
+* **Frameworks** are driven by Zrk (closed-loop capacity discovery plus a coordinated-omission-corrected linear offered-rate ramp).
 * **ORMs** must execute exactly the canonical queries in [`orms/queries.yaml`](orms/queries.yaml); PostgreSQL itself
   verifies it (see "Same queries").
 * **Contributors write only handlers.** Dockerfile, ports, env, start command, lint rules and (for ORMs) the HTTP layer
@@ -97,15 +97,14 @@ On one machine every energy figure is published as `shared_host_estimate` and th
 
 ## Measurement defaults
 
-* **128, 256 and 512 connections** per implementation by default, **2 rounds** per fixed-rate load level (`rounds`, was 3),
-  and **10 s** of measured load per run (`duration_seconds`; each run has its own separate 5 s warm-up). Both can still be overridden per run (`-rounds`, `-duration`); they are part of the result
-  fingerprint, so a partial run measures everything again once after this change.
+* Frameworks use **128, 256 and 512 connections** by default. For every endpoint and connection count, Phase B runs **one complete linear rate ramp twice** (`rounds`, default 2; `100→5000 ops/s` by default). Each Zrk invocation returns all latency percentiles from one histogram; the two raw HdrHistograms are merged and the pooled P50/P90/P95/P99/P99.9 are recomputed from all samples. There is no invocation per percentile and no separate 50%/90% capacity-fraction load level.
+* ORM benchmarks use one shared operation concurrency (default **10**, `orm_concurrency`) for every ORM, the same configured rate ramp twice, the same input sequence and schedule, and the same fixed PostgreSQL pool budget. They use the platform-owned direct Store harness, **never Zrk**. Their two geometric histograms are merged using the same pooled-percentile rule.
+* Each measured round has a separate 5 s unsampled warm-up. Phase A capacity rounds are a separate measurement from the two Phase B rate-ramp rounds. The defaults can be overridden (`-rounds`, `-capacity-rounds`, `-duration`, `-rate-ramp-start`, `-rate-ramp-end`, `-orm-concurrency`); these settings enter the result fingerprint.
 * The framework contract has **6 routes**: `/plaintext`, `/json` (GET and POST), `/query`, `/route/:id`, `/headers`.
   The former `/concurrent` and `/large-json` routes were removed from the engine (spec, Zrk scripts, `large_items` setting), the contract and every implementation.
 * **Slim images everywhere**: Alpine / `-slim` build bases and a minimal runtime stage per language (`chainguard/static` for
   Go, Rust and Zig, `scratch` + the Dart runtime for Dart, a jlink-trimmed JRE on Alpine for Java, `alpine`/`debian-slim` otherwise).
-* **Energy** has its own window length and repetition count (`energy_duration_seconds`, default 30 s;
-  `energy_rounds`, default `max(rounds, 3)`) because the counters are coarse and a short window measures mostly noise.
+* **Energy** has its own window length (`energy_duration_seconds`, default 30 s). Its measured-round count defaults to the same `rounds` value (2); `energy_rounds` can be explicitly overridden when a longer energy sample is required because the counters are coarse and a short window measures mostly noise.
   Each measured window is bracketed by **paired idle baselines** (`idle_windows=2` per side, `idle_window_seconds=8`).
   All of them are part of the fingerprint. Energy is measured honestly on one machine too, but only a **two-machine**
   setup produces a hardware measurement rather than an estimate — see [Energy](#energy).
@@ -141,14 +140,12 @@ ORMs: `gorm`, `pgx` (raw baseline), **`breezeorm`** (BreezeORM on the native pgx
 An implementation counts as **unchanged** only if everything that can move its numbers is identical: contributor source
 (SHA-256), the language's platform kit (Dockerfile, harness, lint rules), runtime and dependency versions reported by the
 freshly built image, for ORMs the canonical SQL and the database scripts, the measurement settings (duration, rounds,
-load levels, threads, ...), and the benchmark machine (CPU model/count, memory, Zrk version/commit, limits, PostgreSQL). That
+rate-ramp start/end, threads, ...), and the benchmark machine (CPU model/count, memory, Zrk version/commit, limits, PostgreSQL). That
 fingerprint is stored with every result. Details that keep the comparison honest:
 
 * Implementations are still **built** in a partial run (cached builds take seconds) so a moved base-image tag or a floating
   dependency is noticed and triggers a new measurement.
-* All implementations of a suite are compared at **the same offered load** (a fraction of the slowest valid one). If a new
-  or changed implementation moves that reference, the carried-over results keep their audits and capacity numbers but their
-  fixed-rate levels are measured again; unchanged reference: nothing is repeated.
+* All implementations of a suite are compared at **the same configured offered-rate ramp** (`rate_ramp_start→rate_ramp_end`), independent of each implementation's capacity. Capacity is measured separately and remains a prerequisite for a valid endpoint. A change to the ramp invalidates the old ramp result; unchanged ramp and method version: nothing is repeated.
 * **Skipping works per endpoint.** When an implementation is unchanged, every endpoint that was measured completely is kept
   (audits included) and only missing or unfinished endpoints are measured, so one failed endpoint no longer costs a full
   re-measurement of the implementation.
@@ -162,8 +159,7 @@ fingerprint is stored with every result. Details that keep the comparison honest
   replace matching endpoint/connection pairs, compatible unselected implementations remain in the snapshot, and old
   endpoint pairs for the same unchanged implementation are retained. Fingerprint, benchmark-settings, and machine checks
   prevent combining measurements from different code or environments. A filtered run uses compatible saved capacity
-  results from the rest of its suite when choosing the fixed-rate reference; if no such saved data exists yet, its first
-  run can only use the selected implementation(s) as reference.
+  results from the rest of its suite for capacity eligibility; the offered-rate ramp itself is fixed by the run config and does not change with a filtered selection.
 * `results.json` is a dashboard projection. `benchd plan` inspects the authoritative `/data/snapshot.json` (which contains
   full endpoint measurements, fingerprints and provenance) and reports whether `/results/results.json` is current. The
   runner republishes that JSON atomically after successful filtered or full runs. When the JSON exists but its canonical
@@ -189,7 +185,7 @@ replacing the dataset with a one-implementation result. `benchd plan` can be run
 inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
 
 Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
-endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, load_levels, cooldown_seconds,
+endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, rate_ramp_start, rate_ramp_end, cooldown_seconds,
 payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
 `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
 
@@ -210,14 +206,14 @@ and `threads` apply only to framework load generation. `BENCH_DB_POOL_SIZE` rema
 pool budget, independent of operation concurrency. Planning, progress, reuse and publication use the
 single ORM concurrency, never the framework connection sweep.
 
-* Phase A measures closed-loop operation capacity. Phase B offers the same operations/s to each ORM at
-  fractions of the slowest valid capacity, with at most the declared number of operations in flight.
+* Phase A measures closed-loop operation capacity through the same direct Store driver. Phase B runs the same configured linear offered-rate ramp (default `100→5000 ops/s`) twice for every ORM, with at most the declared number of operations in flight. All ORMs therefore receive the same concurrency, duration, seed/input schedule, offered-rate schedule and PostgreSQL pool budget; no ORM path calls Zrk.
 * Scheduled latency includes scheduler/pool queueing, the Store call and lightweight result checks.
   Input preparation is excluded from closed-loop latency. Driver overhead is included in throughput,
   CPU, allocation and energy costs; this is not pure database execution time.
-* One bounded geometric histogram supplies p50/p90/p95/p99 simultaneously (bucket upper-bound error
-  at most 1%). Closed-loop latency is not compared. If fewer than 97% of scheduled operations start,
-  fixed-rate latency is unavailable rather than reported as coordinated-omission-corrected.
+* One bounded geometric histogram supplies p50/p90/p95/p99/p99.9 simultaneously (bucket upper-bound error
+  at most 1%). The histogram is retained for each round; the two round histograms are merged before pooled percentiles
+  are calculated. Closed-loop latency is not compared. If the driver delivers less than 97% of the offered schedule,
+  the ramp is marked saturated and pooled latency is unavailable rather than ranked from a back-pressured sample.
 * Both languages use the same uint32 input generator. Go uses goroutines; Node uses asynchronous
   workers in **one process**, owning one pool. This is explicitly a native-runtime comparison, not
   equal CPU parallelism; Node ORM mode no longer uses cluster workers.
@@ -226,7 +222,7 @@ single ORM concurrency, never the framework connection sweep.
 * Existing randomized HTTP audits remain preflight checks; they are not probes during direct load.
   Direct operations check lightweight return invariants; SQL snapshots bracket the drained measurement
   with no concurrent HTTP queries. Canonical SQL and rows/calls-per-operation checks remain enforced.
-* Method version 8, kit hashes and driver identity invalidate previous HTTP ORM measurements. The
+* Method version 12, kit hashes and direct-driver identity invalidate previous ORM measurements. The
   legacy JSON keys `connections`, `requests`, `throughput_rps` and `target_rps` remain for compatibility:
   for `kind=orm`, they mean operation concurrency, operations, operations/s and target operations/s.
   Endpoints report `method=DIRECT`, metrics carry direct-driver provenance and operation units.
@@ -294,19 +290,23 @@ Per suite, in two phases, so **every implementation is compared at the same offe
    (up to `BENCH_BUILD_PARALLEL` builds at once; nothing is measured yet), read runtime and dependency versions *from the
    image*, and compute the fingerprint. In partial mode unchanged implementations skip the next phases.
 2. **Phase A** (fresh sandboxed container per implementation): integrity audits, then **capacity** = achieved throughput in
-   Zrk `--closed` mode at the configured connection count. There is no guessed offered rate in this phase.
-3. **Reference**: per endpoint, the capacity of the slowest *valid* implementation.
-4. **Phase B** (fresh container again; skipped for implementations whose stored levels match the reference): constant-rate runs at fractions of the reference (default 50 % and 90 %), several
-   rounds each. Latency, CPU time per request, memory, allocations, energy and DB statements are compared **at these loads**.
+   closed-loop mode at the configured connection count. Frameworks use Zrk `--closed`; ORMs use the direct Store driver
+   with no offered-rate pacing. There is no guessed offered rate in this phase.
+3. **Phase B** (fresh container again; skipped only when the configured ramp is already stored): for every framework
+   endpoint/connection pair, exactly two measured Zrk invocations (`rounds=2`) each run the full linear ramp
+   `-R 100:5000` by default. One invocation returns the full latency distribution, not one run per percentile. The two
+   raw HdrHistograms are merged and P50/P90/P95/P99/P99.9 are recomputed from the combined requests. ORMs use the
+   platform-owned direct Store harness for the same two-round ramp; no Zrk process is launched for ORM operations.
 
-Every Zrk invocation is preceded by a separate 5 s unsampled warm-up. The engine starts probes and samples the container's
-cgroup (250 ms), host energy counters, runtime allocation counters and `pg_stat_statements` (1 s) only for the measured
-invocation, then cuts every series to that Zrk process window by interpolation.
+Each measured invocation has a separate 5 s unsampled warm-up before its measured window. Phase A capacity rounds are
+separate from Phase B's two measured rate-ramp rounds. The engine starts probes and samples the container's cgroup
+(250 ms), DUT energy counters, runtime allocation counters and `pg_stat_statements` (1 s) only for the measured invocation,
+then cuts every series to that invocation's measurement window by interpolation.
 
 | Metric | Source | Unavailable when |
 |---|---|---|
 | `throughput_rps` (capacity), `error_rate` | Zrk native JSON summary | - |
-| `latency_avg/p50/p90/p95/p99_ms` | Zrk CO-corrected HdrHistogram; p95 is extracted from `.hgrm` | fixed-rate histogram missing |
+| `latency_avg/p50/p90/p95/p99/p99_9_ms` | Per-round Zrk JSON + HdrHistogram for frameworks; the two histograms are merged before pooled percentiles. ORM direct drivers use a shared geometric histogram. | a required histogram is missing/incompatible, or the offered ramp was not delivered |
 | `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
 | `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
 | `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
@@ -324,8 +324,10 @@ its **kind** (`measurement`, `derived`, `estimate`) and the **measurement qualit
 [Energy](#energy). The package rows cover entire CPU packages — framework, kernel, and colocated dependencies — and
 are never a per-process figure. The `attributed_*` rows are an explicitly deprecated model of one, kept so earlier
 results stay comparable.
-Rankings use the median over rounds (CI and CV are shown). The **overall score** is the geometric mean of capacity
-relative to the best, within one suite, for implementations valid on every endpoint. Suites are never mixed.
+Capacity and resource metrics retain their per-round summaries. Rate-ramp latency percentiles are pooled quantiles over all
+request samples from both measured rounds; they are not the median/mean of the two per-round percentiles and do not carry
+round-level CI/CV. The **overall score** is the geometric mean of capacity relative to the best, within one suite, for
+implementations valid on every endpoint. Suites are never mixed.
 
 ### Capacity ceiling, `≥`, `saturated`, method version
 
@@ -342,11 +344,11 @@ relative to the best, within one suite, for implementations valid on every endpo
   result's fingerprint (`reuse.go`), so changing it re-measures everything; a new connection count is measured next to the
   stored ones. The threads share the machine with the implementation unless `BENCH_LOADGEN_CPUSET` / `BENCH_SUT_CPUSET`
   separate them (give Zrk dedicated physical cores when possible). More threads help only while the host has CPUs left for the SUT.
-* **`saturated`** (row tag) means a fixed-load run delivered less than 97 % of the requested rate while Zrk itself
-  was not the limiting factor. If `rate_ratio` is below 0.97, Zrk did not sustain the offered schedule (often because
-  `-c` is too small); that round is marked `loadgen_bound`, its achieved throughput is only a lower bound, and its
-  latency metrics are unavailable rather than being ranked from client-backpressured samples.
-* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 7, ORMs 9) is part of every result's fingerprint. Any change
+* **`saturated`** (row tag) means the scheduled ramp was not delivered at 97% or better. For Frameworks, a shortfall
+  caused by Zrk's own CPU/thread/workload limit is marked `loadgen_bound`; its throughput is only a lower bound and latency
+  is unavailable. For direct ORM runs there is no separate external load generator to attribute, so under-delivery is
+  marked `saturated` (not `loadgen_bound`) and pooled latency is withheld.
+* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 10, ORMs 12) is part of every result's fingerprint. Any change
   that can alter a result (audit rules, how windows are cut, how energy is measured, how closed-loop capacity is measured) must bump it:
   partial mode then measures everything again instead of carrying over numbers from older logic. The **energy methodology
   version** (`breeze-energy/3`, `engine/internal/energy`) is tracked separately and also enters the fingerprint, together
@@ -560,7 +562,7 @@ If you have a wall-socket meter, a metered PDU outlet or a BMC power sensor, val
 2. With the machine idle and the services up, record 10 minutes of both: the meter's energy and `package_energy_j` from
    `benchd agent` (`/v1/idle?seconds=60` repeated). Note the difference — it is the non-CPU floor of the machine
    (disks, fans, PSU losses, DRAM outside the `dram` domain). It should be roughly constant.
-3. Run a fixed-rate benchmark long enough to move the meter well above its resolution (`-energy-duration 300`).
+3. Run the configured rate ramp long enough to move the meter well above its resolution (`-energy-duration 300`).
 4. Compare **deltas, not absolutes**: `wall_energy_j - idle_wall_energy_j` against `dynamic_package_energy_j`. On a
    typical server the package should account for a large but clearly sub-unity fraction of the dynamic wall energy; a
    stable ratio across load levels means the counters track real work. A ratio above 1, or one that changes sign or
@@ -647,7 +649,7 @@ theme (toggle in the header; the system setting applies until you choose).
 * The nav and charts keep working across Breeze's SPA page swaps.
 
 `make export-file` writes `results/results.json`; `benchd export` re-renders it from the stored results (for example after
-upgrading the dashboard). The file layout is versioned (`"schema": 3`); the dashboard refuses a file it does not
+upgrading the dashboard). The file layout is versioned (`"schema": 4`); the dashboard refuses a file it does not
 understand rather than rendering it wrongly.
 
 ## Runner CLI and API

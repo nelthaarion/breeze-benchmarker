@@ -15,26 +15,26 @@ import (
 )
 
 type Entry struct {
-	Kind        string   `json:"kind"`
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Language    string   `json:"language"`
-	Version     string   `json:"version"`
-	RunID       string   `json:"run_id"`
-	Raw         bool     `json:"raw_sql,omitempty"` // endpoint executed through raw SQL (ORM)
-	Unit        string   `json:"unit"`
-	Value       *float64 `json:"value"` // median across rounds
-	Mean        *float64 `json:"mean,omitempty"`
-	CI95Low     *float64 `json:"ci95_low,omitempty"`
-	CI95High    *float64 `json:"ci95_high,omitempty"`
-	CV          *float64 `json:"cv,omitempty"`
-	Rank        int      `json:"rank,omitempty"` // 0 = not ranked
-	RatioToBest *float64 `json:"ratio_to_best,omitempty"`
-	Valid       bool     `json:"valid"`
-	Saturated   bool     `json:"saturated,omitempty"`
-	LoadgenBound bool    `json:"loadgen_bound,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	Source      string   `json:"source,omitempty"`
+	Kind         string   `json:"kind"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Language     string   `json:"language"`
+	Version      string   `json:"version"`
+	RunID        string   `json:"run_id"`
+	Raw          bool     `json:"raw_sql,omitempty"` // endpoint executed through raw SQL (ORM)
+	Unit         string   `json:"unit"`
+	Value        *float64 `json:"value"` // pooled histogram percentile for ramp latency; round median for other metrics
+	Mean         *float64 `json:"mean,omitempty"`
+	CI95Low      *float64 `json:"ci95_low,omitempty"`
+	CI95High     *float64 `json:"ci95_high,omitempty"`
+	CV           *float64 `json:"cv,omitempty"`
+	Rank         int      `json:"rank,omitempty"` // 0 = not ranked
+	RatioToBest  *float64 `json:"ratio_to_best,omitempty"`
+	Valid        bool     `json:"valid"`
+	Saturated    bool     `json:"saturated,omitempty"`
+	LoadgenBound bool     `json:"loadgen_bound,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	Source       string   `json:"source,omitempty"`
 	// MetricKind and EnergyQuality travel with the number so no consumer can present an estimate
 	// as a measurement, or a shared-host figure as an isolated-DUT one.
 	MetricKind    string `json:"metric_kind,omitempty"`
@@ -46,7 +46,9 @@ type Result struct {
 	Endpoint       string   `json:"endpoint"`
 	Metric         string   `json:"metric"`
 	Connections    int      `json:"connections"`
-	Level          float64  `json:"level"` // fraction of the reference capacity (0 for capacity itself)
+	Level          float64  `json:"level"` // 0 for the single configured rate-ramp scenario
+	RateRampStart  int      `json:"rate_ramp_start,omitempty"`
+	RateRampEnd    int      `json:"rate_ramp_end,omitempty"`
 	HigherIsBetter bool     `json:"higher_is_better"`
 	Entries        []Entry  `json:"entries"`
 	Warnings       []string `json:"warnings,omitempty"`
@@ -72,9 +74,9 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
-// pickLevel selects the load level a metric is compared at: throughput comes from the overload
-// (capacity) run, everything else from the constant-rate level with the requested fraction
-// (level 0 = the first one).
+// pickLevel selects the measurement mode: throughput comes from capacity; latency and other
+// non-throughput metrics come from the single configured rate-ramp level. The level argument
+// remains for compatibility with callers and historical fixed-level snapshots.
 func pickLevel(er *model.EndpointResult, metric string, level float64) *model.LevelResult {
 	if metric == model.MThroughput {
 		for _, l := range er.Levels {
@@ -83,6 +85,11 @@ func pickLevel(er *model.EndpointResult, metric string, level float64) *model.Le
 			}
 		}
 		return nil
+	}
+	for _, l := range er.Levels {
+		if l != nil && l.Kind == "ramp" {
+			return l
+		}
 	}
 	var first *model.LevelResult
 	for _, l := range er.Levels {
@@ -124,6 +131,9 @@ func Endpoint(runs []*model.Run, suite, endpoint, metric string, conns int, leve
 		HigherIsBetter: model.HigherIsBetter(metric), Entries: []Entry{}, MetricKind: model.KindOf(metric)}
 	seen, runIDs := map[string]bool{}, map[string]bool{}
 	for _, run := range runs {
+		if res.RateRampStart == 0 {
+			res.RateRampStart, res.RateRampEnd = run.Config.RateRampStart, run.Config.RateRampEnd
+		}
 		for _, ir := range run.Integrations {
 			if ir.Kind != suite || seen[ir.ID] || (len(only) > 0 && !contains(only, ir.ID)) ||
 				(len(languages) > 0 && !contains(languages, ir.Language)) {
@@ -141,16 +151,34 @@ func Endpoint(runs []*model.Run, suite, endpoint, metric string, conns int, leve
 				if e.Reason == "" {
 					e.Reason = "level not measured"
 				}
+			} else if ag := l.Aggregate[metric]; ag.PooledRequired {
+				if ag.PooledValue != nil {
+					e.Value = ag.PooledValue
+					// This is a quantile of all merged request samples, not a statistic across rounds.
+					// Do not attach CI/CV computed from two per-round percentile values.
+					e.Source, e.Saturated, e.LoadgenBound = ag.Source, l.Saturated, l.LoadgenBound
+					e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
+				} else {
+					e.Reason = ag.PooledReason
+					if e.Reason == "" {
+						e.Reason = "pooled latency histogram unavailable"
+					}
+					e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
+				}
 			} else if ag := l.Aggregate[metric]; ag.Available && ag.Summary != nil {
 				s := ag.Summary
-				e.Value, e.Mean, e.CI95Low, e.CI95High, e.CV = &s.Median, &s.Mean, &s.CI95Low, &s.CI95High, &s.CV
+				e.Value = &s.Median
+				e.Mean, e.CI95Low, e.CI95High, e.CV = &s.Mean, &s.CI95Low, &s.CI95High, &s.CV
 				e.Source, e.Saturated, e.LoadgenBound = ag.Source, l.Saturated, l.LoadgenBound
 				e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
 				if l.Kind == "fixed" {
 					res.Level = l.Fraction
 				}
-			} else if ag.Reason != "" {
+			} else if ag.Reason != "" || ag.PooledReason != "" {
 				e.Reason = ag.Reason
+				if ag.PooledReason != "" {
+					e.Reason = ag.PooledReason
+				}
 				e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
 			}
 			res.Entries = append(res.Entries, e)
@@ -332,7 +360,7 @@ func OverallRanking(run *model.Run, suite string, conns int, languages []string)
 
 // ---------------------------------------------------------------- dashboard report
 
-var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
+var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MLatP999, model.MCPUPerReq, model.MCPUPercent,
 	model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes,
 	model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyPerReq,
 	model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
@@ -352,16 +380,16 @@ type Cell struct {
 }
 
 type Row struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Language  string          `json:"language"`
-	Version   string          `json:"version"`
-	Raw       bool            `json:"raw_sql,omitempty"`
-	Valid     bool            `json:"valid"`
-	Reason    string          `json:"reason,omitempty"`
-	Saturated bool            `json:"saturated,omitempty"`
-	LoadgenBound bool         `json:"loadgen_bound,omitempty"`
-	Cells     map[string]Cell `json:"cells"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Language     string          `json:"language"`
+	Version      string          `json:"version"`
+	Raw          bool            `json:"raw_sql,omitempty"`
+	Valid        bool            `json:"valid"`
+	Reason       string          `json:"reason,omitempty"`
+	Saturated    bool            `json:"saturated,omitempty"`
+	LoadgenBound bool            `json:"loadgen_bound,omitempty"`
+	Cells        map[string]Cell `json:"cells"`
 }
 
 type EndpointReport struct {
@@ -392,20 +420,22 @@ type Info struct {
 }
 
 type Report struct {
-	RunID       string             `json:"run_id"`
-	Status      string             `json:"status"`
-	Suite       string             `json:"suite"`
-	Connections int                `json:"connections"`
-	Level       float64            `json:"level"`
-	Levels      []float64          `json:"levels"`      // load levels that exist in this run
-	ConnOptions []int              `json:"connections_available"`
-	Languages   []string           `json:"languages"`
-	Language    string             `json:"language,omitempty"` // active filter
-	Metrics     []string           `json:"metrics"`
-	Environment *model.Environment `json:"environment,omitempty"`
-	Overall     *Overall           `json:"overall"`
-	Endpoints   []EndpointReport   `json:"endpoints"`
-	Integrations []Info            `json:"integrations"`
+	RunID         string             `json:"run_id"`
+	Status        string             `json:"status"`
+	Suite         string             `json:"suite"`
+	Connections   int                `json:"connections"`
+	Level         float64            `json:"level"`
+	RateRampStart int                `json:"rate_ramp_start,omitempty"`
+	RateRampEnd   int                `json:"rate_ramp_end,omitempty"`
+	Levels        []float64          `json:"levels"` // load levels that exist in this run
+	ConnOptions   []int              `json:"connections_available"`
+	Languages     []string           `json:"languages"`
+	Language      string             `json:"language,omitempty"` // active filter
+	Metrics       []string           `json:"metrics"`
+	Environment   *model.Environment `json:"environment,omitempty"`
+	Overall       *Overall           `json:"overall"`
+	Endpoints     []EndpointReport   `json:"endpoints"`
+	Integrations  []Info             `json:"integrations"`
 }
 
 func sortedInts(set map[int]bool) []int {
@@ -426,8 +456,10 @@ func BuildReport(run *model.Run, suite string, conns int, level float64, languag
 	if language != "" {
 		langs = []string{language}
 	}
-	rep := &Report{RunID: run.ID, Status: run.Status, Suite: suite, Level: level, Language: language, Metrics: ReportMetrics,
-		Environment: run.Environment, Endpoints: []EndpointReport{}, Integrations: []Info{}}
+	rep := &Report{RunID: run.ID, Status: run.Status, Suite: suite, Level: level,
+		RateRampStart: run.Config.RateRampStart, RateRampEnd: run.Config.RateRampEnd,
+		Language: language, Metrics: ReportMetrics, Environment: run.Environment,
+		Endpoints: []EndpointReport{}, Integrations: []Info{}}
 	langSet, levelSet, connSet := map[string]bool{}, map[float64]bool{}, map[int]bool{}
 	for _, ir := range run.Integrations {
 		if ir.Kind != suite {
