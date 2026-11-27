@@ -5,28 +5,72 @@ import (
 	"testing"
 	"time"
 
+	"benchplatform/internal/dut"
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
+	"benchplatform/internal/sysmetrics"
 	"benchplatform/internal/zrk"
 )
 
 func near(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
 
-// A synthetic 20 s Zrk measurement. The preceding warm-up is outside the sampled measurement window.
-func synthetic() roundInput {
-	t0 := time.Unix(5000, 0)
-	smp := &sampler{}
-	for i := 0; i <= 120; i++ { // sample every 250 ms
-		at := t0.Add(time.Duration(i) * 250 * time.Millisecond)
+// onePackage is a DUT with a single physical CPU package and a dram sub-domain. The sub-domain is
+// present precisely so tests notice if it is ever added into the package total.
+func onePackage() dut.HostInfo {
+	return dut.HostInfo{
+		APIVersion: dut.APIVersion, Methodology: energy.Name, Host: "dut-01", CPUModel: "Test CPU",
+		LogicalCPUs: 16, NativeLinux: true, NativeLinuxWhy: "native Linux kernel on bare metal",
+		RAPLAvailable: true, Packages: 1, CgroupV2: true,
+		Domains: []sysmetrics.Domain{
+			{ID: "intel-rapl:0", Name: "package-0", Key: "package-0", Role: sysmetrics.RolePackage, Package: 0, MaxUJ: 262143328850, Counted: true},
+			{ID: "intel-rapl:0:1", Name: "dram", Key: "package-0/dram", Role: sysmetrics.RoleSubdomain, Parent: "intel-rapl:0", Package: 0, MaxUJ: 262143328850},
+		},
+	}
+}
+
+// syntheticSampler fabricates DUT readings of a machine that draws `watts`, whose SUT cgroup burns
+// `sutCores` and whose CPUs are `hostCores` busy in total.
+func syntheticSampler(base time.Time, steps int, watts, sutCores, hostCores float64) *sampler {
+	smp := &sampler{info: onePackage()}
+	for i := 0; i <= steps; i++ {
 		secs := float64(i) * 0.25
-		smp.cpu.add(at, secs*1.5)      // the SUT burns 1.5 cores
-		smp.mem.add(at, 100<<20)       // 100 MB
-		smp.energy.add(at, secs*40)    // host draws 40 W
+		at := base.Add(time.Duration(i) * 250 * time.Millisecond)
+		uj := uint64(watts * secs * 1e6)
+		smp.record(dut.Sample{
+			Wall: at, MonoNS: int64(time.Duration(secs * float64(time.Second))),
+			Energy: &sysmetrics.Reading{Wall: at, Mono: time.Duration(secs * float64(time.Second)),
+				UJ: []uint64{uj, uj / 4}}, // the dram sub-domain also advances and must never be summed in
+			HostBusySeconds: secs * hostCores,
+			SUT: &sysmetrics.CgroupSample{
+				CPU:        sysmetrics.CPUStat{UsageUsec: uint64(secs * sutCores * 1e6)},
+				MemCurrent: 100 << 20, Procs: 7},
+		})
 		smp.allocs.add(at, secs*10000) // 10 000 allocs/s
 		smp.allocBytes.add(at, secs*2_000_000)
 	}
+	return smp
+}
+
+// steadyBaseline is a paired idle baseline of `watts`, stable by construction.
+func steadyBaseline(watts float64) energy.Baseline {
+	w := func(when string) energy.IdleWindow {
+		return energy.IdleWindow{Seconds: 8, PackageJ: watts * 8, HostBusy: 0.4, When: when}
+	}
+	return energy.EstimateBaseline(
+		[]energy.IdleWindow{w("before"), w("before")},
+		[]energy.IdleWindow{w("after"), w("after")},
+		energy.DefaultPolicy())
+}
+
+// A synthetic 20 s Zrk measurement. The preceding warm-up is outside the sampled measurement window.
+func synthetic() roundInput {
+	t0 := time.Unix(5000, 0)
 	return roundInput{
 		res: zrk.Result{Requests: 40000, NonOK: 0, DurationUS: 20_000_000, RateRatio: 1, MeanUS: 1200, P50: 1000, P90: 2000, P95: 2500, P99: 4000, Corrected: true},
-		t0:  t0.Add(10 * time.Second), t1: t0.Add(30 * time.Second), smp: smp, rapl: true,
+		t0:  t0.Add(10 * time.Second), t1: t0.Add(30 * time.Second),
+		smp: syntheticSampler(t0, 120, 40, 1.5, 1.8), rapl: true,
+		info: onePackage(), isolated: true, loadgenHost: "loadgen-01",
+		baseline: steadyBaseline(10), maxErrorRate: 0.01,
 	}
 }
 

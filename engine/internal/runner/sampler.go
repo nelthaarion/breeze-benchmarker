@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"benchplatform/internal/dut"
 	"benchplatform/internal/sqlaudit"
 	"benchplatform/internal/sysmetrics"
 )
@@ -56,17 +57,135 @@ type dbSnap struct {
 	stmts []sqlaudit.Stmt
 }
 
-// sampler is the independent witness: it reads the SUT's cgroup, the host's energy counters, the
-// runtime's allocation counters and PostgreSQL's statement statistics while Zrk runs, entirely
-// outside the load generator. Readings are interpolated to Zrk's measured window afterwards.
+// sampler is the independent witness: while the load runs it reads the device under test - the
+// SUT's cgroup, PostgreSQL's cgroup, the DUT's CPU activity and its hardware energy counters -
+// entirely outside the load generator, through dut.Source.
+//
+// Energy is handled differently from everything else. CPU and memory series are interpolated to the
+// load generator's window, which is fine for a rate. Energy is a COUNTER, and interpolating a
+// counter invents joules that were never measured. So the raw readings are kept and the energy of a
+// window is the difference between two readings that actually happened, over the duration that
+// actually separated them (from the DUT's own monotonic clock).
 type sampler struct {
-	cpu, mem, energy, allocs, allocBytes series
-	busy                                 series // cumulative CPU seconds the whole host spent working (/proc/stat)
-	dbcpu                                series // cumulative CPU seconds of the PostgreSQL container (ORM runs)
-	db                                   []dbSnap
+	cpu, mem, allocs, allocBytes series
+	dbcpu                        series // cumulative CPU seconds of the PostgreSQL container (ORM runs)
+	db                           []dbSnap
+
+	raw     []dut.Sample // every DUT reading, in order, including the bracketing ones
+	info    dut.HostInfo
+	errors  []string
+	targets dut.Targets
+	dbRequired bool // ORM measurement: PostgreSQL must be present and sampled on both sides
 }
 
-// dbContainer finds PostgreSQL's container once; the energy of a database-backed implementation includes it.
+// energyWindow returns the two readings that enclose [w0, w1]: the last one at or before w0 and the
+// first one at or after w1. Using enclosing (rather than interpolated) readings means the reported
+// energy was physically measured; the window is at most one sampling interval longer than the load
+// generator's, which the window-alignment check quantifies.
+func (s *sampler) energyWindow(w0, w1 time.Time) (dut.Sample, dut.Sample, bool) {
+	var before, after dut.Sample
+	haveBefore, haveAfter := false, false
+	for _, x := range s.raw {
+		if x.Energy == nil || x.ClockUncertaintyNS > int64(dut.MaxClockUncertainty) {
+			continue
+		}
+		if !x.Wall.After(w0) {
+			before, haveBefore = x, true // last measured sample at or before the start
+		}
+		if !haveAfter && !x.Wall.Before(w1) {
+			after, haveAfter = x, true // first measured sample at or after the end
+		}
+	}
+	// Never fall back to an unbracketed first/last sample. Doing so silently changes the measured
+	// interval, and a plausible-looking joule value can then be assigned to the wrong workload.
+	if !haveBefore || !haveAfter || !after.Wall.After(before.Wall) || after.MonoNS <= before.MonoNS {
+		return dut.Sample{}, dut.Sample{}, false
+	}
+	return before, after, true
+}
+
+// throttleDelta is the SUT cgroup throttling that happened between two readings enclosing the window.
+func (s *sampler) throttleDelta(w0, w1 time.Time) (periods uint64, seconds float64, ok bool) {
+	var before, after *dut.Sample
+	for i := range s.raw {
+		x := &s.raw[i]
+		if !x.Wall.After(w0) {
+			before = x // last sample at or before workload start
+		}
+		if after == nil && !x.Wall.Before(w1) {
+			after = x // first sample at or after workload end
+		}
+	}
+	if before == nil || after == nil || before.SUT == nil || after.SUT == nil {
+		return 0, 0, false
+	}
+	add := func(a, b sysmetrics.CPUStat) (uint64, uint64, bool) {
+		if b.NrThrottled < a.NrThrottled || b.ThrottledUsec < a.ThrottledUsec {
+			return 0, 0, false
+		}
+		return b.NrThrottled - a.NrThrottled, b.ThrottledUsec - a.ThrottledUsec, true
+	}
+	p, u, ok := add(before.SUT.CPU, after.SUT.CPU)
+	if !ok {
+		return 0, 0, false
+	}
+	// ORM requests include PostgreSQL in the measured workload. Its cgroup must therefore be
+	// bracketed too; missing DB throttle counters are not interpreted as zero.
+	if s.dbRequired {
+		if s.targets.DB == "" || before.DB == nil || after.DB == nil {
+			return 0, 0, false
+		}
+		dp, du, ok := add(before.DB.CPU, after.DB.CPU)
+		if !ok {
+			return 0, 0, false
+		}
+		p += dp
+		u += du
+	}
+	return p, float64(u) / 1e6, true
+}
+
+// hostBusyDelta returns the DUT's busy-CPU counter delta over samples that strictly enclose the
+// workload. It uses the DUT monotonic clock for the sample span and never treats a failed /proc/stat
+// read as a valid zero.
+func (s *sampler) hostBusyDelta(w0, w1 time.Time) (delta, seconds float64, ok bool) {
+	var before, after *dut.Sample
+	for i := range s.raw {
+		x := &s.raw[i]
+		if x.HostBusyErr != "" || x.MonoNS <= 0 {
+			continue
+		}
+		if !x.Wall.After(w0) {
+			before = x
+		}
+		if after == nil && !x.Wall.Before(w1) {
+			after = x
+		}
+	}
+	if before == nil || after == nil || after.HostBusySeconds < before.HostBusySeconds || after.MonoNS <= before.MonoNS {
+		return 0, 0, false
+	}
+	seconds = float64(after.MonoNS-before.MonoNS) / 1e9
+	if seconds <= 0 {
+		return 0, 0, false
+	}
+	return after.HostBusySeconds - before.HostBusySeconds, seconds, true
+}
+
+
+
+// procsPeak is the largest process count observed in the SUT's cgroup sub-tree.
+func (s *sampler) procsPeak() int {
+	n := 0
+	for _, x := range s.raw {
+		if x.SUT != nil && x.SUT.Procs > n {
+			n = x.SUT.Procs
+		}
+	}
+	return n
+}
+
+// dbContainer finds PostgreSQL's container once; for ORM runs its CPU time is part of the diagnostics.
 func (r *Runner) dbContainer(ctx context.Context) string {
 	if r.dbCont == "" && r.D != nil {
 		r.dbCont = r.D.FindContainer(ctx, "postgres")
@@ -74,8 +193,21 @@ func (r *Runner) dbContainer(ctx context.Context) string {
 	return r.dbCont
 }
 
-// startSampler returns a stop function that ends sampling and hands back the readings. It takes the moment the
-// load ended (Zrk's exit), which is what the last database reading is labelled with.
+// record folds one DUT reading into the series.
+func (s *sampler) record(x dut.Sample) {
+	s.raw = append(s.raw, x)
+	if x.SUT != nil {
+		s.cpu.add(x.Wall, x.SUT.CPUSeconds())
+		s.mem.add(x.Wall, float64(x.SUT.WorkingSetBytes()))
+	}
+	if x.DB != nil {
+		s.dbcpu.add(x.Wall, x.DB.CPUSeconds())
+	}
+}
+
+// startSampler begins sampling the DUT and returns a stop function that ends it and hands back the
+// readings. It takes one reading immediately, so the measured window is bracketed by readings that
+// exist rather than by an extrapolation, and the stop function takes a final one for the same reason.
 func (r *Runner) startSampler(ctx context.Context, cname, statsAddr string, withDB bool) func(end time.Time) *sampler {
 	sctx, cancel := context.WithCancel(ctx)
 	s := &sampler{}
@@ -83,11 +215,19 @@ func (r *Runner) startSampler(ctx context.Context, cname, statsAddr string, with
 	if withDB {
 		dbName = r.dbContainer(ctx)
 	}
+	s.targets = dut.Targets{SUT: cname, DB: dbName}
+	s.dbRequired = withDB
+	if r.DUT != nil {
+		s.info, _ = r.DUT.Host(ctx)
+		if x, err := r.DUT.Sample(sctx, s.targets); err == nil {
+			s.record(x)
+		} else {
+			s.errors = append(s.errors, err.Error())
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var prev []uint64
-		var joules float64
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
 		for n := 0; ; n++ {
@@ -96,32 +236,17 @@ func (r *Runner) startSampler(ctx context.Context, cname, statsAddr string, with
 				return
 			case <-tick.C:
 			}
-			now := time.Now()
-			if st, err := r.D.Stat(sctx, cname); err == nil {
-				s.cpu.add(now, float64(st.CPUNanos)/1e9)
-				s.mem.add(now, float64(st.MemBytes))
-			}
-			if b, err := sysmetrics.HostBusySeconds(); err == nil {
-				s.busy.add(now, b)
-			}
-			if dbName != "" {
-				if st, err := r.D.Stat(sctx, dbName); err == nil {
-					s.dbcpu.add(now, float64(st.CPUNanos)/1e9)
-				}
-			}
-			if r.RAPL != nil {
-				if e, err := r.RAPL.Read(); err == nil {
-					if prev != nil {
-						joules += r.RAPL.Joules(prev, e) // cumulative, wrap-safe
-					}
-					prev = e
-					s.energy.add(now, joules)
+			if r.DUT != nil {
+				if x, err := r.DUT.Sample(sctx, s.targets); err == nil {
+					s.record(x)
+				} else if sctx.Err() == nil && len(s.errors) < 8 {
+					s.errors = append(s.errors, err.Error())
 				}
 			}
 			if n%4 == 0 { // once per second
 				if a, err := fetchAlloc(sctx, statsAddr); err == nil {
-					s.allocs.add(now, float64(a.Allocs))
-					s.allocBytes.add(now, float64(a.Bytes))
+					s.allocs.add(time.Now(), float64(a.Allocs))
+					s.allocBytes.add(time.Now(), float64(a.Bytes))
 				}
 				if withDB && r.DB != nil {
 					c0 := time.Now()
@@ -135,6 +260,15 @@ func (r *Runner) startSampler(ctx context.Context, cname, statsAddr string, with
 	return func(end time.Time) *sampler {
 		cancel()
 		<-done
+		// One final reading after the load has stopped, so the measured window is enclosed by real
+		// readings on both sides. It must not be taken through the cancelled context.
+		if r.DUT != nil {
+			fctx, fcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if x, err := r.DUT.Sample(fctx, s.targets); err == nil {
+				s.record(x)
+			}
+			fcancel()
+		}
 		// The database counters are read once per second, so the last reading can be up to a second older than
 		// the end of the recorded window and the window would miss that much traffic (a ~5% shortfall that looked
 		// like "queries skipped"). One more reading right after the run covers the end of the window. Statements

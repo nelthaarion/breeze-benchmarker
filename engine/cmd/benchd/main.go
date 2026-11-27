@@ -30,6 +30,7 @@ import (
 
 	"benchplatform/internal/api"
 	"benchplatform/internal/config"
+	"benchplatform/internal/dut"
 	"benchplatform/internal/energycheck"
 	"benchplatform/internal/lint"
 	"benchplatform/internal/model"
@@ -49,8 +50,11 @@ usage:
   benchd plan              inspect saved endpoint coverage before a partial/single run
   benchd validate -kind framework|orm -language go -dir name
   benchd validate -all     check one / every implementation against the static anti-cheat rules
-  benchd energycheck       self-test of the energy attribution: -seconds 8 -max-threads N (native Linux with RAPL,
+  benchd energycheck       self-test of the energy measurement: -seconds 8 -max-threads N (native Linux with RAPL,
                            run as root, host otherwise idle; exit 0 = all checks passed, 1 = some did not, 2 = cannot run)
+  benchd agent             run the measurement agent ON THE DEVICE UNDER TEST (-listen :8100, BENCH_AGENT_TOKEN
+                           required). The orchestrator reads this machine's RAPL, /proc/stat and cgroup v2 counters
+                           through it, so no load generator runs on the packages being measured.
 
 run flags:
   -mode partial|full       partial (default) measures only what changed; full measures everything
@@ -61,6 +65,14 @@ run flags:
   -seed N                  -config FILE.json (a run configuration; flags override it)
   -no-publish              keep the results with the run, but do not update results.json
   -require-valid           exit non-zero unless every selected implementation passes every check
+
+energy flags (all part of the result fingerprint; changing one re-measures):
+  -energy-duration SECONDS      measured window of a fixed-rate energy run (default 30)
+  -energy-rounds N              fixed-rate repetitions when energy is measured (default max(rounds, 3))
+  -idle-windows N               idle windows measured on EACH side of every workload (default 2)
+  -idle-window-seconds SECONDS  length of one idle window (default 8)
+  -idle-max-spread F            tolerated (max-min)/mean across the idle windows (default 0.10)
+  -idle-max-drift F             tolerated |after-before|/mean between the two sides (default 0.07)
 `
 
 // engine bundles what every command needs.
@@ -96,12 +108,24 @@ func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine,
 
 	d := sysmetrics.NewDocker(cfg.DockerSock)
 	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
-	rapl, reason := sysmetrics.OpenRAPL(cfg.RAPLPath)
-	if rapl == nil {
-		log.Info("power/energy metrics disabled", "reason", reason)
+	d.PublishBind = cfg.SUTPublishBind
+	if cfg.DUTAgentURL != "" && cfg.SUTHost == "" {
+		log.Warn("an isolated DUT agent is configured but BENCH_SUT_HOST is not: the orchestrator will try to " +
+			"reach the system under test by container name, which only works when it shares a Docker network with it")
 	}
 
-	rn := &runner.Runner{P: cfg, D: d, Reg: reg, St: st, RAPL: rapl, RAPLReason: reason, Log: log,
+	src, info := openDUT(ctx, log, cfg)
+	loadgen := cfg.LoadgenHost
+	if loadgen == "" {
+		loadgen = sysmetrics.Hostname()
+	}
+	meterName := ""
+	if m := dut.NewHTTPMeter(cfg.PowerMeterURL, cfg.PowerMeterToken, cfg.PowerMeterName); m != nil {
+		meterName = m.Describe()
+	}
+
+	rn := &runner.Runner{P: cfg, D: d, Reg: reg, St: st, DUT: src, DUTInfo: info,
+		LoadgenHost: loadgen, MeterName: meterName, Log: log,
 		DB: sqlaudit.New(cfg.DBURL, cfg.AppRole)}
 	if cfg.SQLAudit != "off" {
 		// The canonical SQL is fingerprinted through PostgreSQL itself, so the database must be reachable.
@@ -161,6 +185,8 @@ func main() {
 		code = validate(ctx, log, args)
 	case "energycheck":
 		code = energyCheck(ctx, args)
+	case "agent":
+		code = agentCmd(ctx, log, args)
 	case "help", "-h", "--help":
 		fmt.Print(usageText)
 	default:
@@ -169,6 +195,131 @@ func main() {
 	}
 	stop()
 	os.Exit(code)
+}
+
+// ---------------------------------------------------------------- device under test
+
+// openDUT builds the measurement source of the device under test.
+//
+// With BENCH_DUT_AGENT_URL set, the DUT is another machine and this process only generates load and
+// orchestrates: that is the isolated topology, and the only one whose energy numbers are hardware
+// measurements of the workload. Without it the counters of THIS machine are read, Zrk runs on the
+// same packages, and every energy figure is marked `shared_host_estimate`.
+func openDUT(ctx context.Context, log *slog.Logger, cfg platform.Config) (dut.Source, dut.HostInfo) {
+	if cfg.DUTAgentURL != "" {
+		remote, err := dut.NewRemote(cfg.DUTAgentURL, cfg.DUTAgentToken)
+		if err != nil {
+			log.Error("isolated DUT measurement disabled", "err", err)
+			return nil, dut.HostInfo{}
+		}
+		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		info, err := remote.Host(hctx)
+		cancel()
+		if err != nil {
+			log.Error("cannot reach the DUT agent; energy will not be measured", "url", cfg.DUTAgentURL, "err", err)
+			return nil, dut.HostInfo{}
+		}
+		log.Info("remote DUT measurement", "agent", remote.Describe(), "dut_host", info.Host,
+			"physical_isolation_confirmed", remote.Isolated(), "cpu", info.CPUModel,
+			"packages", info.Packages, "rapl", info.RAPLAvailable, "cgroup_v2", info.CgroupV2)
+		if !remote.Isolated() {
+			log.Warn("remote agent is not accepted as a physically isolated DUT: set BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1 only after verifying separate physical machines; a shared kernel boot ID is always rejected")
+		}
+		if !info.RAPLAvailable {
+			log.Warn("the DUT agent cannot read hardware energy counters", "reason", info.RAPLReason)
+		}
+		return remote, info
+	}
+	local := dut.NewLocal(cfg.RAPLPath, cfg.CgroupRoot, false)
+	local.Meter = meterOrNil(cfg)
+	local.Resolve = containerResolver(cfg)
+	info, _ := local.Host(ctx)
+	switch {
+	case !info.RAPLAvailable:
+		log.Info("power/energy metrics disabled", "reason", info.RAPLReason)
+	default:
+		log.Warn("energy will be measured on the machine that also runs the load generator: "+
+			"results are marked shared_host_estimate and must not be compared with isolated-DUT results; "+
+			"set BENCH_DUT_AGENT_URL to measure a separate machine",
+			"packages", info.Packages, "cgroup_v2", info.CgroupV2)
+	}
+	return local, info
+}
+
+func meterOrNil(cfg platform.Config) dut.Meter {
+	if m := dut.NewHTTPMeter(cfg.PowerMeterURL, cfg.PowerMeterToken, cfg.PowerMeterName); m != nil {
+		return m
+	}
+	return nil
+}
+
+// containerResolver maps a container name to its id through the local Docker daemon, so cgroup
+// lookup works with names the orchestrator uses.
+func containerResolver(cfg platform.Config) func(context.Context, string) (string, error) {
+	d := sysmetrics.NewDocker(cfg.DockerSock)
+	return func(ctx context.Context, name string) (string, error) {
+		id, err := d.ContainerID(ctx, name)
+		if err != nil {
+			return name, nil // fall back to treating the name as an id; the cgroup search may still find it
+		}
+		return id, nil
+	}
+}
+
+// ---------------------------------------------------------------- agent
+
+// agentCmd runs the measurement agent on the device under test. It reads that machine's RAPL
+// counters, /proc/stat and cgroup v2 trees and serves them to the orchestrator. It generates no
+// load, builds nothing, and is the only part of the harness that may run on the measured machine.
+func agentCmd(ctx context.Context, log *slog.Logger, args []string) int {
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	listen := fs.String("listen", "", "address to listen on (default BENCH_AGENT_LISTEN or :8100)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg := platform.FromEnv()
+	if *listen != "" {
+		cfg.AgentListen = *listen
+	}
+	if len(cfg.AgentToken) < 16 {
+		fmt.Fprintln(os.Stderr, "benchd agent: set BENCH_AGENT_TOKEN to a random secret of at least 16 characters "+
+			"(the same value the orchestrator uses as BENCH_DUT_AGENT_TOKEN), e.g. `openssl rand -hex 24`")
+		return 2
+	}
+	src := dut.NewLocal(cfg.RAPLPath, cfg.CgroupRoot, true)
+	src.Meter = meterOrNil(cfg)
+	src.Resolve = containerResolver(cfg)
+	info, err := src.Host(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "benchd agent:", err)
+		return 2
+	}
+	log.Info("DUT measurement agent", "host", info.Host, "cpu", info.CPUModel, "logical_cpus", info.LogicalCPUs,
+		"packages", info.Packages, "rapl", info.RAPLAvailable, "cgroup_v2", info.CgroupV2, "methodology", info.Methodology)
+	if !info.RAPLAvailable {
+		fmt.Fprintf(os.Stderr, "benchd agent: hardware energy counters are not readable: %s\n", info.RAPLReason)
+		return 2
+	}
+	if !info.CgroupV2 {
+		log.Warn("cgroup v2 diagnostics unavailable", "reason", info.CgroupV2Reason)
+	}
+	for _, d := range info.Domains {
+		log.Info("RAPL domain", "key", d.Key, "id", d.ID, "name", d.Name, "role", string(d.Role), "counted", d.Counted)
+	}
+	a := &dut.Agent{Src: src, Token: cfg.AgentToken, Log: log}
+	srv := &http.Server{Addr: cfg.AgentListen, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Info("agent listening", "addr", cfg.AgentListen)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("agent server error", "err", err)
+		return 1
+	}
+	return 0
 }
 
 // ---------------------------------------------------------------- energycheck
@@ -310,6 +461,12 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	seed := fs.Int64("seed", 0, "")
 	noPublish := fs.Bool("no-publish", false, "")
 	require := fs.Bool("require-valid", false, "")
+	energyDuration := fs.Int("energy-duration", 0, "")
+	energyRounds := fs.Int("energy-rounds", 0, "")
+	idleWindows := fs.Int("idle-windows", 0, "")
+	idleWindowSec := fs.Int("idle-window-seconds", 0, "")
+	idleMaxSpread := fs.Float64("idle-max-spread", 0, "")
+	idleMaxDrift := fs.Float64("idle-max-drift", 0, "")
 	if err := fs.Parse(args); err != nil {
 		return cfg, false, err
 	}
@@ -392,6 +549,24 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	}
 	if set["no-publish"] {
 		cfg.NoPublish = *noPublish
+	}
+	if set["energy-duration"] {
+		cfg.EnergyDurationSec = *energyDuration
+	}
+	if set["energy-rounds"] {
+		cfg.EnergyRounds = *energyRounds
+	}
+	if set["idle-windows"] {
+		cfg.IdleWindows = *idleWindows
+	}
+	if set["idle-window-seconds"] {
+		cfg.IdleWindowSec = *idleWindowSec
+	}
+	if set["idle-max-spread"] {
+		cfg.IdleMaxSpread = *idleMaxSpread
+	}
+	if set["idle-max-drift"] {
+		cfg.IdleMaxDrift = *idleMaxDrift
 	}
 	return cfg, *require, nil
 }

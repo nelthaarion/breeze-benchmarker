@@ -14,7 +14,15 @@ import (
 )
 
 // supportedSchema is the results.json layout this dashboard understands.
-const supportedSchema = 2
+// 3 = energy methodology v3 (DUT CPU package energy, measurement quality, metric kinds).
+const supportedSchema = 3
+
+// Energy measurement qualities, mirrored from the engine.
+const (
+	qualityIsolated = "isolated_dut_hardware"
+	qualityShared   = "shared_host_estimate"
+	qualityNone     = "unavailable"
+)
 
 type Cell struct {
 	Value  *float64 `json:"value"`
@@ -23,6 +31,28 @@ type Cell struct {
 	Low    *float64 `json:"ci95_low"`
 	High   *float64 `json:"ci95_high"`
 	Reason string   `json:"reason"`
+	// Kind is "measurement", "derived" or "estimate"; Quality is the energy measurement quality.
+	// The dashboard must label an estimate as an estimate and must not rank a shared-host number
+	// next to an isolated-DUT one.
+	Kind    string `json:"kind"`
+	Quality string `json:"energy_quality"`
+}
+
+// EnergyInfo describes what the energy numbers in this file actually are.
+type EnergyInfo struct {
+	Methodology string   `json:"methodology"`
+	Quality     string   `json:"quality"`
+	QualityText string   `json:"quality_text"`
+	Scope       string   `json:"scope"`
+	Source      string   `json:"source"`
+	Reason      string   `json:"reason"`
+	DUTHost     string   `json:"dut_host"`
+	DUTCPUModel string   `json:"dut_cpu_model"`
+	LoadgenHost string   `json:"loadgen_host"`
+	Isolated    bool     `json:"isolated_load_generator"`
+	Packages    int      `json:"cpu_packages"`
+	RAPLDomains []string `json:"rapl_domains"`
+	Meter       string   `json:"external_power_meter"`
 }
 
 type Row struct {
@@ -76,6 +106,20 @@ type Env struct {
 	DBPoolSize      int    `json:"db_pool_size"`
 	PowerAvailable  bool   `json:"power_available"`
 	PowerReason     string `json:"power_reason"`
+
+	EnergyMethodology string   `json:"energy_methodology"`
+	EnergyQuality     string   `json:"energy_quality"`
+	EnergyScope       string   `json:"energy_scope"`
+	DUTHost           string   `json:"dut_host"`
+	DUTCPUModel       string   `json:"dut_cpu_model"`
+	DUTLogicalCPUs    int      `json:"dut_logical_cpus"`
+	DUTAgent          string   `json:"dut_agent"`
+	CPUPackages       int      `json:"cpu_packages"`
+	RAPLDomains       []string `json:"rapl_domains"`
+	CgroupV2          bool     `json:"cgroup_v2"`
+	LoadgenHost       string   `json:"loadgen_host"`
+	LoadgenIsolated   bool     `json:"loadgen_isolated"`
+	ExternalMeter     string   `json:"external_power_meter"`
 }
 
 type Check struct {
@@ -135,6 +179,7 @@ type Report struct {
 	Languages    []string         `json:"languages"`
 	Language     string           `json:"language"`
 	Environment  *Env             `json:"environment"`
+	Energy       *EnergyInfo      `json:"-"` // attached from the bundle, not stored per view
 	Overall      *Overall         `json:"overall"`
 	Endpoints    []EndpointReport `json:"endpoints"`
 	Integrations []Info           `json:"integrations"`
@@ -168,6 +213,7 @@ type Bundle struct {
 	GeneratedAt time.Time             `json:"generated_at"`
 	RunID       string                `json:"run_id"`
 	Environment *Env                  `json:"environment"`
+	Energy      *EnergyInfo           `json:"energy"`
 	History     []HistoryEntry        `json:"history"`
 	Suites      map[string]*SuiteData `json:"suites"`
 }
@@ -212,6 +258,7 @@ func (b *Bundle) Report(suite, language string, conns int, level float64) (*Repo
 	}
 	rep := *pick.Report
 	rep.Environment = b.Environment
+	rep.Energy = b.Energy
 	rep.Integrations = nil
 	for _, in := range s.Integrations {
 		if language == "" || in.Language == language {
@@ -275,7 +322,9 @@ func (s *Store) Get() (*Bundle, error) {
 }
 
 // The engine stores energy in joules; a request costs millijoules, so the dashboard shows mJ.
-var jouleKeys = []string{"attributed_energy_per_request_j", "attributed_energy_per_operation_j"}
+// Only PER-REQUEST figures are rescaled; absolute window energies stay in joules.
+var jouleKeys = []string{"energy_per_success_j", "energy_per_request_j",
+	"attributed_energy_per_request_j", "attributed_energy_per_operation_j"}
 
 func milli(v *float64) *float64 {
 	if v == nil {

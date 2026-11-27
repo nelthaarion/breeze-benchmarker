@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"benchplatform/internal/compare"
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
 )
 
@@ -30,7 +31,11 @@ import (
 const FileName = "results.json"
 
 // Schema is bumped whenever the layout below changes incompatibly.
-const Schema = 2
+//
+//	3  energy methodology v3: metric cells carry kind + energy quality, the environment records the
+//	   measurement topology (DUT host, RAPL domains, isolated load generator, external meter), and
+//	   the new package/dynamic/per-success energy metrics replace the single attributed estimate.
+const Schema = 3
 
 // maxHistory bounds the run history shipped to the dashboard.
 const maxHistory = 50
@@ -41,8 +46,41 @@ type Bundle struct {
 	GeneratedAt time.Time          `json:"generated_at"`
 	RunID       string             `json:"run_id"`
 	Environment *model.Environment `json:"environment,omitempty"`
+	Energy      *EnergyInfo        `json:"energy,omitempty"`
 	History     []HistoryEntry     `json:"history"`
 	Suites      map[string]*Suite  `json:"suites"`
+}
+
+// EnergyInfo tells the dashboard, in one place, what the energy numbers in this file are.
+type EnergyInfo struct {
+	Methodology string         `json:"methodology"`
+	Quality     energy.Quality `json:"quality"`
+	QualityText string         `json:"quality_text"`
+	Scope       string         `json:"scope"`
+	Source      string         `json:"source"`
+	Reason      string         `json:"reason,omitempty"`
+	DUTHost     string         `json:"dut_host,omitempty"`
+	DUTCPUModel string         `json:"dut_cpu_model,omitempty"`
+	LoadgenHost string         `json:"loadgen_host,omitempty"`
+	Isolated    bool           `json:"isolated_load_generator"`
+	Packages    int            `json:"cpu_packages,omitempty"`
+	RAPLDomains []string       `json:"rapl_domains,omitempty"`
+	Meter       string         `json:"external_power_meter,omitempty"`
+}
+
+// energyInfoOf summarises the measurement topology recorded with the snapshot.
+func energyInfoOf(e *model.Environment) *EnergyInfo {
+	if e == nil {
+		return nil
+	}
+	q := e.EnergyQuality
+	if q == "" {
+		q = energy.QualityUnavailable
+	}
+	return &EnergyInfo{Methodology: e.EnergyMethodology, Quality: q, QualityText: q.Label(),
+		Scope: e.EnergyScope, Source: e.EnergySource, Reason: e.PowerReason,
+		DUTHost: e.DUTHost, DUTCPUModel: e.DUTCPUModel, LoadgenHost: e.LoadgenHost,
+		Isolated: e.LoadgenIsolated, Packages: e.CPUPackages, RAPLDomains: e.RAPLDomains, Meter: e.ExternalMeter}
 }
 
 // HistoryEntry is one completed run, shown on the dashboard's history page.
@@ -290,7 +328,7 @@ func Build(snap *model.Run, history []model.RunSummary) (*Bundle, error) {
 		return nil, fmt.Errorf("no results to publish yet")
 	}
 	b := &Bundle{Schema: Schema, GeneratedAt: time.Now().UTC(), RunID: snap.ID, Environment: snap.Environment,
-		History: []HistoryEntry{}, Suites: map[string]*Suite{}}
+		Energy: energyInfoOf(snap.Environment), History: []HistoryEntry{}, Suites: map[string]*Suite{}}
 	for _, h := range history {
 		if h.Status != "completed" || len(b.History) >= maxHistory {
 			continue

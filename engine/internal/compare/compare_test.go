@@ -143,3 +143,144 @@ func TestReportForTheDashboard(t *testing.T) {
 		t.Fatalf("language tab: %+v", only.Endpoints)
 	}
 }
+
+// ---------------------------------------------------------------- energy quality gating
+
+// energyAgg is one aggregated energy value measured at a given quality.
+func energyAgg(v float64, quality string) model.Aggregated {
+	a := agg(v)
+	a.Kind, a.Quality = model.KindDerived, quality
+	return a
+}
+
+// energyRun builds a run where each implementation measured energy at its own quality.
+func energyRun(qualities map[string]string, values map[string]float64) *model.Run {
+	r := &model.Run{ID: "r", Status: "completed"}
+	for id, q := range qualities {
+		ir := &model.IntegrationResult{Kind: "framework", ID: id, Name: id, Language: "go", Status: "ok"}
+		ir.Endpoints = []*model.EndpointResult{{Endpoint: "json", Connections: 64, Valid: true, Levels: []*model.LevelResult{
+			{Kind: "capacity", Aggregate: map[string]model.Aggregated{model.MThroughput: agg(100)}},
+			{Kind: "fixed", Fraction: 0.5, TargetRPS: 100, Aggregate: map[string]model.Aggregated{
+				model.MThroughput:       agg(100),
+				model.MEnergyPerSuccess: energyAgg(values[id], q),
+			}},
+		}}}
+		r.Integrations = append(r.Integrations, ir)
+	}
+	return r
+}
+
+func TestSharedHostEstimatesAreNeverRankedAgainstIsolatedMeasurements(t *testing.T) {
+	run := energyRun(
+		map[string]string{"go-isolated": "isolated_dut_hardware", "go-shared": "shared_host_estimate"},
+		map[string]float64{"go-isolated": 0.02, "go-shared": 0.001}) // the estimate looks far better
+	res, err := Endpoint([]*model.Run{run}, "framework", "json", model.MEnergyPerSuccess, 64, 0.5, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RankedQuality != "isolated_dut_hardware" {
+		t.Fatalf("the comparison must be held at the best quality present, got %q", res.RankedQuality)
+	}
+	for _, e := range res.Entries {
+		switch e.ID {
+		case "go-isolated":
+			if e.Rank != 1 || e.Value == nil {
+				t.Fatalf("the hardware measurement must be ranked: %+v", e)
+			}
+		case "go-shared":
+			if e.Value != nil || e.Rank != 0 {
+				t.Fatalf("a shared-host estimate must not be ranked next to a measurement: %+v", e)
+			}
+			if e.Reason == "" {
+				t.Fatal("the exclusion must be explained")
+			}
+		}
+	}
+}
+
+func TestAnAllSharedHostComparisonIsRankedButWarned(t *testing.T) {
+	run := energyRun(
+		map[string]string{"a": "shared_host_estimate", "b": "shared_host_estimate"},
+		map[string]float64{"a": 0.02, "b": 0.03})
+	res, err := Endpoint([]*model.Run{run}, "framework", "json", model.MEnergyPerSuccess, 64, 0.5, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RankedQuality != "shared_host_estimate" {
+		t.Fatalf("quality %q", res.RankedQuality)
+	}
+	ranked := 0
+	for _, e := range res.Entries {
+		if e.Rank > 0 {
+			ranked++
+		}
+	}
+	if ranked != 2 {
+		t.Fatalf("estimates may be compared with each other, %d ranked", ranked)
+	}
+	joined := ""
+	for _, w := range res.Warnings {
+		joined += w
+	}
+	if joined == "" {
+		t.Fatal("a shared-host energy comparison must carry a warning")
+	}
+}
+
+func TestUnavailableQualityProducesNoEnergyRanking(t *testing.T) {
+	run := energyRun(
+		map[string]string{"a": "unavailable", "b": "unavailable"},
+		map[string]float64{"a": 0.02, "b": 0.03})
+	res, err := Endpoint([]*model.Run{run}, "framework", "json", model.MEnergyPerSuccess, 64, 0.5, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range res.Entries {
+		if e.Value != nil || e.Rank != 0 {
+			t.Fatalf("an untrustworthy energy figure must not be published for ranking: %+v", e)
+		}
+	}
+}
+
+func TestNonEnergyMetricsAreNotQualityGated(t *testing.T) {
+	res, err := Endpoint([]*model.Run{run()}, "framework", "json", model.MThroughput, 64, 0, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RankedQuality != "" {
+		t.Fatalf("throughput has no energy quality, got %q", res.RankedQuality)
+	}
+	ranked := 0
+	for _, e := range res.Entries {
+		if e.Rank > 0 {
+			ranked++
+		}
+	}
+	if ranked < 3 {
+		t.Fatalf("throughput ranking must be unaffected by the energy rules, %d ranked", ranked)
+	}
+}
+
+func TestEntriesCarryTheirMetricKind(t *testing.T) {
+	run := energyRun(map[string]string{"a": "isolated_dut_hardware"}, map[string]float64{"a": 0.02})
+	res, _ := Endpoint([]*model.Run{run}, "framework", "json", model.MEnergyPerSuccess, 64, 0.5, nil, nil)
+	if res.MetricKind != model.KindDerived {
+		t.Fatalf("result metric kind %q", res.MetricKind)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].MetricKind != model.KindDerived {
+		t.Fatalf("entries must carry the kind: %+v", res.Entries)
+	}
+}
+
+func TestReportMetricsCoverTheNewEnergyKeys(t *testing.T) {
+	have := map[string]bool{}
+	for _, m := range ReportMetrics {
+		have[m] = true
+	}
+	for _, k := range []string{model.MPackageJ, model.MDynPackageJ, model.MEnergyPerSuccess,
+		model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MWallEnergyJ, model.MAttrEnergyPerReq} {
+		if !have[k] {
+			t.Errorf("%s is missing from the dashboard report metrics", k)
+		}
+	}
+}

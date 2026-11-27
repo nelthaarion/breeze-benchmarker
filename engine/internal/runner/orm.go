@@ -98,13 +98,14 @@ func validateORMSummary(s ormSummary, c ormCommand) error {
 func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoint, concurrency, rate int) (model.RoundResult, error) {
 	cfg := s.run.Config
 	s.n++
+	durationSec := r.measuredSeconds(cfg, rate)
 	c := ormCommand{Endpoint: ep.ID, Concurrency: concurrency, Rate: rate, Seed: uint32(cfg.Seed), Nonce: fmt.Sprintf("%s-%d", s.run.ID, s.n)}
 	if ep.ID == "orm_delete" {
 		budget := rate
 		if budget <= 0 {
 			budget = 50000
 		}
-		c.ScratchRows = min(max(budget*(cfg.DurationSec+warmupSec+15), 100000), 3000000)
+		c.ScratchRows = min(max(budget*(durationSec+warmupSec+15), 100000), 3000000)
 	}
 	if ep.Mutating || s.dirty {
 		if err := r.resetDB(ctx, c.ScratchRows); err != nil {
@@ -130,6 +131,12 @@ func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoi
 		}
 		s.dirty = false
 	}
+	// Paired idle baseline, first half. The ORM container and PostgreSQL are up and warm and the
+	// post-warm-up reset is done; the controller is idle. Measuring here keeps the intended scope:
+	// the baseline contains the same running services as the workload window, so subtracting it
+	// removes their idle draw and leaves the ORM's and PostgreSQL's actual work.
+	idleBefore := r.measureIdleWindows(ctx, s, "before")
+
 	var before []sqlaudit.Stmt
 	audit := s.sqlMode != "off"
 	if audit {
@@ -143,7 +150,7 @@ func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoi
 		}
 	}
 	stop := r.startSampler(ctx, s.cname, s.stats, audit)
-	c.DurationMS = cfg.DurationSec * 1000
+	c.DurationMS = durationSec * 1000
 	result, raw, err := requestORM(ctx, s.addr, c)
 	end := time.Now()
 	if err == nil {
@@ -156,16 +163,15 @@ func (r *Runner) invokeDirectORM(ctx context.Context, s *session, ep spec.Endpoi
 	if err != nil {
 		return model.RoundResult{}, err
 	}
+	// Paired idle baseline, second half: measured right after the operations drained.
+	idleAfter := r.measureIdleWindows(ctx, s, "after")
+
 	start := time.Unix(0, result.StartNS)
 	// Reuse resource-metric conversion, not the Zrk executable or HTTP workload path.
 	native := loadresult.Result{Requests: result.Operations, NonOK: result.Errors, DurationUS: result.DurationUS,
 		MeanUS: result.MeanUS, P50: result.P50, P90: result.P90, P95: result.P95, P99: result.P99,
 		RateRatio: result.RateRatio, MaxScheduleLagUS: result.MaxLagUS, Corrected: rate > 0}
-	idle, haveIdle := 0.0, false
-	if a := s.ir.Audit; a != nil && a.IdlePower.Available && a.IdlePower.Value != nil {
-		idle, haveIdle = *a.IdlePower.Value, true
-	}
-	rr, _, _ := buildRound(roundInput{res: native, t0: start, t1: end, smp: smp, rapl: r.RAPL != nil, raplReason: r.RAPLReason, withDB: true, idleW: idle, haveIdle: haveIdle})
+	rr, _, _ := buildRound(r.roundInput(s, native, start, end, smp, idleBefore, idleAfter, nil))
 	rr.RawFile = r.saveRaw(s, ep, concurrency, rate, string(raw), smp)
 	for key, m := range rr.Metrics {
 		m.Unit = strings.ReplaceAll(m.Unit, "request", "operation")

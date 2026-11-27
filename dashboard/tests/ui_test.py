@@ -5,7 +5,9 @@ They run against a RUNNING dashboard and compare what the browser shows with wha
 test fails when a value is wrong, not only when an element is missing.
 
     # 1. a results file (synthetic data for UI work: every number in it is invented)
-    cd engine && go run ./cmd/mockresults -out ../results-mock          # add -power=false for a host without RAPL
+    cd engine && go run ./cmd/mockresults -out ../results-mock          # isolated DUT, hardware energy
+    #   add -shared-host for a run where the load generator shared the measured packages (estimates)
+    #   add -power=false  for a host without RAPL
     # 2. the dashboard on it (from the dashboard directory, it reads views/ and components/ from there)
     cd dashboard && go run . ../results-mock/results.json
     # 3. the tests
@@ -382,7 +384,10 @@ def t_language_medals(b, profile):
 
 def t_energy(b, profile):
     t, c = Test("energy", profile[0]), Ctx(b, profile)
-    key_req, key_op = "attributed_energy_per_request_j", "attributed_energy_per_operation_j"
+    # Energy methodology v3: the ranked figure is the hardware measurement (dynamic DUT CPU package
+    # energy per successful request). The CPU-share attribution is retained as a labelled estimate.
+    key_req, key_op = "energy_per_success_j", "attributed_energy_per_operation_j"
+    key_est = "attributed_energy_per_request_j"
     bad = re.compile(r"\b(NaN|undefined|Infinity|\[object)\b")
     for p in PAGES:
         txt = c.open(p, 200).inner_text("body")
@@ -398,6 +403,10 @@ def t_energy(b, profile):
         idx = next((i for i, h in enumerate(hd) if h["label"].startswith("Energy / request")), -1)
         t.check(idx >= 0 and hd[idx]["unit"] == "mJ", "framework endpoint page has an 'Energy / request' column in mJ (%s)" % hd)
         t.check(not any(h["label"].startswith("Energy / DB op") for h in hd), "framework page has no per-database-operation column")
+        t.check(any(h["label"].startswith("Est. attribution") for h in hd),
+                "the deprecated CPU-share attribution is shown as an estimate, under its own label (%s)" % [h["label"] for h in hd])
+        t.check(not any(h["label"] in ("Package energy", "Dynamic energy", "Package power") for h in hd),
+                "absolute window energies stay in the comparison charts, not the endpoint table (%s)" % [h["label"] for h in hd])
         if idx >= 0:
             cells = pg.evaluate("""(i) => [...document.querySelectorAll('table[data-sortable] tbody tr')].map(tr => ({name: tr.querySelector('.name').childNodes[1].textContent.trim() || tr.querySelector('.name').textContent,
                 text: tr.querySelectorAll('td')[i].innerText.trim(), v: tr.querySelectorAll('td')[i].dataset.v}))""", idx)
@@ -433,13 +442,28 @@ def t_energy(b, profile):
         # landing page
         lt = c.open("/").inner_text(".glance")
         t.check("mJ" in lt, "landing page shows energy in mJ")
+        t.check("Measurement:" in lt, "the landing page states the energy measurement quality")
+        quality = (DATA.get("energy") or {}).get("quality", "")
+        if quality == "shared_host_estimate":
+            t.check("ESTIMATE" in lt.upper(),
+                    "a shared-host run is labelled an estimate on the landing page")
+        elif quality == "isolated_dut_hardware":
+            t.check("hardware counters" in lt, "an isolated-DUT run says it used hardware counters")
+        # No RAPL-derived metric may ever be called exact application energy.
+        about = c.open("/about").inner_text("body")
+        for forbidden in ("exact application energy", "exact process energy"):
+            t.check(forbidden not in about.lower(), "the methodology page never claims %r" % forbidden)
+        t.check("not per-process energy" in about.lower() or "not</b> per-process" in about.lower(),
+                "the methodology page states that package energy is not per-process energy")
     elif MODE == "nopower":
         for p, what in (("/frameworks/plaintext", "framework endpoint page"), ("/orms/orm_single", "ORM endpoint page")):
             labels = [h["label"] for h in headers(c.open(p))]
-            t.check(not any(l.startswith("Energy") for l in labels), "%s leaves the energy columns out (%s)" % (what, labels))
+            t.check(not any(l.startswith("Energy") or l.startswith("Est. attribution") for l in labels),
+                    "%s leaves the energy columns out (%s)" % (what, labels))
         pg = c.open("/compare/frameworks?endpoint=plaintext")
         labels = [h["label"] for h in headers(pg)]
-        t.check(not any(l.startswith("Energy") for l in labels), "compare page leaves empty energy columns out (%s)" % labels)
+        t.check(not any(l.startswith("Energy") or l.startswith("Est. attribution") for l in labels),
+                "compare page leaves empty energy columns out (%s)" % labels)
         tabs = pg.evaluate("[...document.querySelectorAll('.controls .tab')].map(a => a.textContent.trim())")
         t.check(not any(x.startswith("Energy") or x == "Power" for x in tabs), "compare page does not offer energy metrics nobody measured (%s)" % tabs)
         lt = c.open("/").inner_text(".glance")

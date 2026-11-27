@@ -48,7 +48,42 @@ func TestALinearQuietHostPassesEveryCheck(t *testing.T) {
 		t.Fatalf("a linear, quiet host must pass: %v", failed(r))
 	}
 	if len(r.Findings) < 12 {
-		t.Fatalf("expected the idle, A, B and C checks, got %d findings", len(r.Findings))
+		t.Fatalf("expected the idle, D and S checks, got %d findings", len(r.Findings))
+	}
+}
+
+// The report must separate the two topologies, because they are two different claims about a number.
+func TestReportSeparatesIsolatedDUTFromSharedHostCases(t *testing.T) {
+	r := Evaluate(linear(), runner.AttributeEnergy)
+	var isolated, shared int
+	for _, f := range r.Findings {
+		switch {
+		case strings.HasPrefix(f.Text, "D"):
+			isolated++
+		case strings.HasPrefix(f.Text, "S"):
+			shared++
+		}
+	}
+	if isolated < 4 {
+		t.Fatalf("expected several isolated-DUT (D*) checks of the hardware path, got %d: %+v", isolated, r.Findings)
+	}
+	if shared < 4 {
+		t.Fatalf("expected several shared-host (S*) checks of the estimate, got %d: %+v", shared, r.Findings)
+	}
+}
+
+// D2/D3 must notice when the package counters do not respond to real work at all, even if the
+// legacy attribution happens to produce a plausible-looking number.
+func TestFlatPackageCountersAreFlaggedForTheIsolatedDUT(t *testing.T) {
+	ph := linear()
+	for i := range ph {
+		if ph[i].Kind == "alone" {
+			ph[i].WindowJ = 20 * ph[i].Seconds // the counter never moves above idle
+		}
+	}
+	bad := strings.Join(failed(Evaluate(ph, runner.AttributeEnergy)), " | ")
+	if !strings.Contains(bad, "dynamic energy above idle") {
+		t.Fatalf("counters that ignore the load must be flagged for the isolated DUT: %q", bad)
 	}
 }
 
@@ -81,7 +116,7 @@ func TestZeroLoadMustNotBeBilled(t *testing.T) {
 		j := windowJ - idleW*dur + 50 // 50 J of phantom energy even at zero load
 		return j / dur, j, true
 	}
-	if bad := strings.Join(failed(Evaluate(ph, broken)), "|"); !strings.Contains(bad, "zero load") {
+	if bad := strings.Join(failed(Evaluate(ph, broken)), "|"); !strings.Contains(bad, "zero-load window is billed") {
 		t.Fatalf("billing at zero load must be flagged: %q", bad)
 	}
 }
@@ -118,6 +153,10 @@ func fakePowercap(t *testing.T) (root string, stop func()) {
 		tmp := filepath.Join(dom, name+".tmp")
 		_ = os.WriteFile(tmp, []byte(strconv.FormatUint(v, 10)+"\n"), 0o644)
 		_ = os.Rename(tmp, filepath.Join(dom, name))
+	}
+	// A real powercap domain always names itself; the discovery code identifies physical packages by it.
+	if err := os.WriteFile(filepath.Join(dom, "name"), []byte("package-0\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	write("max_energy_range_uj", 1<<40)
 	write("energy_uj", 0)

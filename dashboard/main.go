@@ -168,10 +168,7 @@ func (a *app) home(ctx *breeze.Context) (any, error) {
 		lane.Heat, lane.HeatHead = heatRows(rep, all[:min(8, len(all))])
 		lane.Donut = winsDonut(ws, "endpoint wins")
 		lane.Scatter = scatterPayload(rep, all)
-		lane.Energy = energyRows(rep, all, "attributed_energy_per_request_j")
-		if len(lane.Energy) == 0 {
-			lane.EnergyNote = "Energy per request needs a Linux host with RAPL power counters; none were readable on the benchmark machine."
-		}
+		energyLane(lane, rep, all)
 		if si.Name == "orm" {
 			p.ORMs, p.ORMWinners = lane, ws
 		} else {

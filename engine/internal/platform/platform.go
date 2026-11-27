@@ -27,10 +27,41 @@ type Config struct {
 	SUTMemory      string
 	SUTCPUSet      string // "" = not pinned to particular cores
 	LoadgenCPUSet  string // "" = not pinned to particular cores
+
+	// Reaching the system under test.
+	//
+	// Same-host topology ("" / ""): the SUT is reached by its container name on the shared internal
+	// Docker network, and no port is published anywhere.
+	//
+	// Isolated topology: the SUT container is created on the device under test (DOCKER_HOST points
+	// there), so the orchestrator cannot resolve its container name. SUTHost is the address of that
+	// machine and SUTPublishBind is the interface its ports are published on.
+	SUTHost        string // e.g. "dut-01" or "10.0.0.7"; "" = reach the SUT by container name
+	SUTPublishBind string // e.g. "10.0.0.7" or "0.0.0.0"; "" = publish nothing
 	RAPLPath       string
+	CgroupRoot     string
 	ZrkBin         string
 	ZrkCommitFile  string
 	ZrkVersionFile string
+
+	// Energy measurement topology.
+	//
+	// The accurate topology is two machines: the orchestrator and Zrk on machine A, the framework,
+	// PostgreSQL and `benchd agent` on machine B. The orchestrator then reads B's hardware counters
+	// through the agent and nothing of the harness runs on the packages being measured.
+	//
+	//	DUTAgentURL    ""  measure this machine (Zrk runs here too -> shared_host_estimate)
+	//	               url the agent on the device under test  -> isolated_dut_hardware
+	DUTAgentURL   string
+	DUTAgentToken string
+	LoadgenHost   string // identity recorded with the result; defaults to this machine's hostname
+	PowerMeterURL string // optional independent AC power meter, read separately from RAPL
+	PowerMeterToken string
+	PowerMeterName  string
+
+	// Agent mode (`benchd agent`), i.e. what runs on the device under test.
+	AgentListen string
+	AgentToken  string
 	SQLAudit       string // default mode: enforce | report | off
 	APIToken       string // bearer token; when set every API call except /health needs it
 	PublishDir     string // results.json is written here for the (standalone) dashboard; "" disables publishing
@@ -69,10 +100,22 @@ func FromEnv() Config {
 		SUTMemory:      env("BENCH_SUT_MEMORY", "2g"),
 		SUTCPUSet:      env("BENCH_SUT_CPUSET", ""),
 		LoadgenCPUSet:  env("BENCH_LOADGEN_CPUSET", ""),
+		SUTHost:        env("BENCH_SUT_HOST", ""),
+		SUTPublishBind: env("BENCH_SUT_PUBLISH_BIND", ""),
 		RAPLPath:       env("BENCH_RAPL_PATH", "/sys/class/powercap"),
+		CgroupRoot:     env("BENCH_CGROUP_ROOT", "/sys/fs/cgroup"),
 		ZrkBin:         env("BENCH_ZRK", "/usr/local/bin/zrk"),
 		ZrkCommitFile:  env("BENCH_ZRK_COMMIT_FILE", "/usr/local/share/zrk.commit"),
 		ZrkVersionFile: env("BENCH_ZRK_VERSION_FILE", "/usr/local/share/zrk.version"),
+
+		DUTAgentURL:     env("BENCH_DUT_AGENT_URL", ""),
+		DUTAgentToken:   env("BENCH_DUT_AGENT_TOKEN", ""),
+		LoadgenHost:     env("BENCH_LOADGEN_HOST", ""),
+		PowerMeterURL:   env("BENCH_POWER_METER_URL", ""),
+		PowerMeterToken: env("BENCH_POWER_METER_TOKEN", ""),
+		PowerMeterName:  env("BENCH_POWER_METER_NAME", ""),
+		AgentListen:     env("BENCH_AGENT_LISTEN", ":8100"),
+		AgentToken:      env("BENCH_AGENT_TOKEN", ""),
 		SQLAudit:       env("BENCH_SQL_AUDIT", "enforce"),
 		APIToken:       env("BENCH_API_TOKEN", ""),
 		PublishDir:     env("BENCH_PUBLISH_DIR", "/results"),

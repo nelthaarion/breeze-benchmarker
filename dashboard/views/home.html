@@ -54,8 +54,11 @@
         <div class="card"><p class="viz-t">Endpoint wins by language</p>{{if .Donut}}<div class="donut" data-chart="donut" data-payload="{{.Donut}}"></div>{{end}}</div>
         <div class="card span2"><p class="viz-t">Speed against latency</p>
           {{if .Scatter}}<div class="scatter" data-chart="scatter" data-payload="{{.Scatter}}"></div><p class="fine" style="margin:.4rem 0 0">Overall score against the geometric mean of p99 latency. The best corner is bottom right: fast and low-latency.</p>{{else}}<p class="fine">Not enough implementations with latency data yet.</p>{{end}}</div>
-        <div class="card"><p class="viz-t">Energy per request</p>
-          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol><p class="fine" style="margin:.5rem 0 0">Lowest first. Package energy above the idle baseline, attributed by CPU share (a model, see How it works).</p>{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
+        <div class="card"><p class="viz-t">{{.EnergyTitle}}</p>
+          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol>
+          <p class="fine" style="margin:.5rem 0 0">Lowest first. {{.EnergyNote}}</p>
+          <p class="fine" style="margin:.35rem 0 0"><b>Measurement:</b> {{.EnergyQuality}}</p>
+          {{if .EnergyWarning}}<p class="fine warn" style="margin:.35rem 0 0">{{.EnergyWarning}}</p>{{end}}{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
       </div></div>{{end}}
       {{with .Data.ORMs}}<div class="panel p-orm"><div class="glance-grid">
         <div class="card span2"><p class="viz-t">Capacity heat map</p>
@@ -67,8 +70,11 @@
         <div class="card"><p class="viz-t">Endpoint wins by language</p>{{if .Donut}}<div class="donut" data-chart="donut" data-payload="{{.Donut}}"></div>{{end}}</div>
         <div class="card span2"><p class="viz-t">Speed against latency</p>
           {{if .Scatter}}<div class="scatter" data-chart="scatter" data-payload="{{.Scatter}}"></div><p class="fine" style="margin:.4rem 0 0">Overall score against the geometric mean of p99 latency. The best corner is bottom right: fast and low-latency.</p>{{else}}<p class="fine">Not enough implementations with latency data yet.</p>{{end}}</div>
-        <div class="card"><p class="viz-t">Energy per request</p>
-          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol><p class="fine" style="margin:.5rem 0 0">Lowest first, including PostgreSQL's share. Per database operation is on the ORM pages.</p>{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
+        <div class="card"><p class="viz-t">{{.EnergyTitle}}</p>
+          {{if .Energy}}<ol class="energy">{{range .Energy}}<li class="{{.LangClass}}"><span class="nm">{{.Name}}</span><span class="track"><span class="fill" style="width:{{.Pct}}%"></span></span><b>{{.Value}} <small>mJ</small></b></li>{{end}}</ol>
+          <p class="fine" style="margin:.5rem 0 0">Lowest first, including PostgreSQL's share. {{.EnergyNote}} Per database operation is on the ORM pages.</p>
+          <p class="fine" style="margin:.35rem 0 0"><b>Measurement:</b> {{.EnergyQuality}}</p>
+          {{if .EnergyWarning}}<p class="fine warn" style="margin:.35rem 0 0">{{.EnergyWarning}}</p>{{end}}{{else}}<p class="fine">{{.EnergyNote}}</p>{{end}}</div>
       </div></div>{{end}}
     </div>
   </div>

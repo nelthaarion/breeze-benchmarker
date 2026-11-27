@@ -7,11 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
 	"benchplatform/internal/sysmetrics"
 )
 
-// collectEnvironment records the hardware/software context a result was produced in.
+// collectEnvironment records the hardware/software context a result was produced in, including the
+// energy measurement topology: which machine generated load, which machine was measured, how it was
+// reached and what its counters cover. Two results whose topology differs are never pooled, because
+// the environment signature covers all of it.
 func (r *Runner) collectEnvironment(ctx context.Context) *model.Environment {
 	e := &model.Environment{
 		Timestamp:      time.Now().UTC(),
@@ -20,11 +24,32 @@ func (r *Runner) collectEnvironment(ctx context.Context) *model.Environment {
 		SUTCPUSet:      r.P.SUTCPUSet,
 		LoadgenCPUSet:  r.P.LoadgenCPUSet,
 		DBPoolSize:     r.P.DBPoolSize,
-		PowerAvailable: r.RAPL != nil,
-		PowerReason:    r.RAPLReason,
+		PowerAvailable: r.energyAvailable(),
+		PowerReason:    r.energyReason(),
+
+		EnergyMethodology: energy.Name,
+		EnergyQuality:     r.bestQuality(),
+		LoadgenHost:       r.LoadgenHost,
+		LoadgenIsolated:   r.isolated(),
+		ExternalMeter:     r.MeterName,
 	}
 	e.CPUModel, e.LogicalCPUs = sysmetrics.CPUInfo()
 	e.MemTotalMB = sysmetrics.MemTotalMB()
+	if r.DUT != nil {
+		info := r.DUTInfo
+		e.DUTHost, e.DUTCPUModel, e.DUTLogicalCPUs = info.Host, info.CPUModel, info.LogicalCPUs
+		e.CPUPackages, e.CgroupV2, e.CgroupV2Reason = info.Packages, info.CgroupV2, info.CgroupV2Reason
+		e.DUTAgent = r.DUT.Describe()
+		for _, d := range info.Domains {
+			e.RAPLDomains = append(e.RAPLDomains, d.Key)
+		}
+	}
+	switch {
+	case e.EnergyQuality == energy.QualityUnavailable:
+		e.EnergyScope, e.EnergySource = model.ScopeNone, model.EnergySourceNone
+	default:
+		e.EnergyScope, e.EnergySource = model.ScopeDUTPackage, model.EnergySourceRAPL
+	}
 	if info, err := r.D.Info(ctx); err == nil {
 		e.HostOS, e.Kernel, e.Arch = info.OperatingSystem, info.KernelVersion, info.Architecture
 		e.DockerVersion, e.CgroupVersion = info.ServerVersion, info.CgroupVersion

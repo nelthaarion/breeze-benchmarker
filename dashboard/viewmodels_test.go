@@ -46,3 +46,246 @@ func TestPercentilesAvailableTogetherInBothSuites(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- energy presentation
+
+// A reader must be able to tell CPU package energy, dynamic package energy and the deprecated
+// per-process estimate apart from the column labels alone.
+func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
+	byKey := map[string]metricCol{}
+	for _, m := range allMetrics {
+		byKey[m.Key] = m
+	}
+	for _, tc := range []struct{ key, mustContain string }{
+		{"package_energy_j", "CPU package energy"},
+		{"package_power_w", "CPU package power"},
+		{"dynamic_package_energy_j", "Dynamic package energy"},
+		{"energy_per_success_j", "Dynamic energy per request"},
+		{"attributed_energy_per_request_j", "Estimated process attribution"},
+		{"attributed_power_w", "Estimated process attribution"},
+		{"wall_energy_j", "Whole-server energy"},
+	} {
+		m, ok := byKey[tc.key]
+		if !ok {
+			t.Errorf("%s has no column", tc.key)
+			continue
+		}
+		if !contains(m.Label, tc.mustContain) {
+			t.Errorf("%s is labelled %q, which does not say %q", tc.key, m.Label, tc.mustContain)
+		}
+	}
+}
+
+func TestNoEnergyColumnClaimsToBeExactApplicationEnergy(t *testing.T) {
+	for _, m := range allMetrics {
+		if !energyMetric(m.Key) {
+			continue
+		}
+		text := m.Label + " " + m.Note
+		for _, forbidden := range []string{"exact application", "exact process", "per-process energy of"} {
+			if contains(text, forbidden) {
+				t.Errorf("%s claims %q: %s", m.Key, forbidden, text)
+			}
+		}
+	}
+	pkg := metricByKey("framework", "package_energy_j")
+	if !contains(pkg.Note, "Not per-process energy") {
+		t.Errorf("the package column must state that it is not per-process energy: %q", pkg.Note)
+	}
+}
+
+func TestTheDeprecatedEstimateIsMarkedAsSuchInItsNote(t *testing.T) {
+	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j"} {
+		if !estimateMetric(key) {
+			t.Errorf("%s must be classified as an estimate", key)
+		}
+	}
+	m := metricByKey("orm", "attributed_energy_per_request_j")
+	if !contains(m.Note, "DEPRECATED ESTIMATE") {
+		t.Errorf("the note must warn the reader: %q", m.Note)
+	}
+}
+
+func TestTheEndpointTableKeepsOneEnergyColumnPerQuestion(t *testing.T) {
+	cols := map[string]bool{}
+	for _, m := range tableCols("framework") {
+		cols[m.Key] = true
+	}
+	if !cols["energy_per_success_j"] {
+		t.Error("the table must show what a request costs")
+	}
+	if !cols["attributed_energy_per_request_j"] {
+		t.Error("the deprecated estimate stays visible, labelled, for continuity")
+	}
+	for _, absolute := range []string{"package_energy_j", "dynamic_package_energy_j", "package_power_w", "wall_energy_j"} {
+		if cols[absolute] {
+			t.Errorf("%s is a per-window absolute and belongs in the comparison charts, not the table", absolute)
+		}
+	}
+}
+
+func TestQualityTextNeverPresentsAnEstimateAsAMeasurement(t *testing.T) {
+	if !contains(qualityText(qualityShared), "ESTIMATE") {
+		t.Errorf("shared-host text: %q", qualityText(qualityShared))
+	}
+	if contains(qualityText(qualityShared), "comparable)") {
+		t.Errorf("a shared-host estimate must not be called comparable: %q", qualityText(qualityShared))
+	}
+	if !contains(qualityText(qualityIsolated), "hardware counters") {
+		t.Errorf("isolated text: %q", qualityText(qualityIsolated))
+	}
+	if qualityText("") != "unavailable" || qualityText(qualityNone) != "unavailable" {
+		t.Errorf("unknown quality must read as unavailable")
+	}
+}
+
+func TestEnergyLanePrefersTheMeasurementOverTheEstimate(t *testing.T) {
+	v := 0.004
+	rep := &Report{
+		Energy: &EnergyInfo{Quality: qualityIsolated},
+		Endpoints: []EndpointReport{{Endpoint: "json", Rows: []Row{{ID: "go-gin", Name: "Gin", Valid: true, Cells: map[string]Cell{
+			"energy_per_success_j":            {Value: &v, Kind: "derived", Quality: qualityIsolated},
+			"attributed_energy_per_request_j": {Value: &v, Kind: "estimate", Quality: qualityIsolated},
+		}}}}},
+	}
+	var lane Lane
+	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
+	if lane.EnergyTitle != "Dynamic energy per request" {
+		t.Fatalf("the hardware measurement must be preferred, got %q", lane.EnergyTitle)
+	}
+	if len(lane.Energy) != 1 {
+		t.Fatalf("the list must be filled: %+v", lane.Energy)
+	}
+	if lane.EnergyWarning != "" {
+		t.Fatalf("an isolated-DUT measurement needs no warning, got %q", lane.EnergyWarning)
+	}
+	if !contains(lane.EnergyQuality, "hardware counters") {
+		t.Fatalf("the lane must state its measurement quality: %q", lane.EnergyQuality)
+	}
+}
+
+func TestEnergyLaneWarnsOnASharedHost(t *testing.T) {
+	v := 0.004
+	rep := &Report{
+		Energy: &EnergyInfo{Quality: qualityShared},
+		Endpoints: []EndpointReport{{Endpoint: "json", Rows: []Row{{ID: "go-gin", Name: "Gin", Valid: true, Cells: map[string]Cell{
+			"energy_per_success_j": {Value: &v, Kind: "derived", Quality: qualityShared},
+		}}}}},
+	}
+	var lane Lane
+	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
+	if lane.EnergyWarning == "" || !contains(lane.EnergyWarning, "same CPU packages") {
+		t.Fatalf("a shared-host list must warn the reader: %q", lane.EnergyWarning)
+	}
+	if !contains(lane.EnergyQuality, "ESTIMATE") {
+		t.Fatalf("quality line: %q", lane.EnergyQuality)
+	}
+}
+
+func TestEnergyLaneFallsBackToTheEstimateAndSaysSo(t *testing.T) {
+	v := 0.004
+	rep := &Report{
+		Energy: &EnergyInfo{Quality: qualityShared},
+		Endpoints: []EndpointReport{{Endpoint: "json", Rows: []Row{{ID: "go-gin", Name: "Gin", Valid: true, Cells: map[string]Cell{
+			"energy_per_success_j":            {Reason: "no stable paired idle baseline"},
+			"attributed_energy_per_request_j": {Value: &v, Kind: "estimate", Quality: qualityShared},
+		}}}}},
+	}
+	var lane Lane
+	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
+	if lane.EnergyTitle != "Estimated process attribution per request" {
+		t.Fatalf("title %q", lane.EnergyTitle)
+	}
+	if !contains(lane.EnergyNote, "DEPRECATED ESTIMATE") {
+		t.Fatalf("note %q", lane.EnergyNote)
+	}
+}
+
+func TestEnergyLaneExplainsAnEmptyList(t *testing.T) {
+	rep := &Report{Energy: &EnergyInfo{Quality: qualityNone, Reason: "no powercap on this host"},
+		Endpoints: []EndpointReport{{Endpoint: "json", Rows: []Row{{ID: "go-gin", Name: "Gin", Valid: true, Cells: map[string]Cell{}}}}}}
+	var lane Lane
+	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
+	if len(lane.Energy) != 0 {
+		t.Fatal("nothing may be listed without data")
+	}
+	if !contains(lane.EnergyNote, "benchd agent") || !contains(lane.EnergyNote, "no powercap on this host") {
+		t.Fatalf("the note must explain how to get a measurement and why there is none: %q", lane.EnergyNote)
+	}
+}
+
+func TestEnvironmentPanelShowsTheMeasurementTopology(t *testing.T) {
+	e := &Env{CPUModel: "Xeon", LogicalCPUs: 32, PowerAvailable: true,
+		EnergyMethodology: "breeze-energy/3", EnergyQuality: qualityIsolated,
+		DUTHost: "dut-01", DUTCPUModel: "Xeon", DUTLogicalCPUs: 32, DUTAgent: "remote DUT agent http://dut-01:8100",
+		CPUPackages: 2, RAPLDomains: []string{"package-0", "package-1"}, CgroupV2: true,
+		LoadgenHost: "loadgen-01", LoadgenIsolated: true, ExternalMeter: "lab PDU"}
+	got := map[string]string{}
+	for _, kv := range envKV(e) {
+		got[kv.K] = kv.V
+	}
+	for _, k := range []string{"Energy methodology", "Energy measurement", "Measurement topology",
+		"Device under test", "DUT measurement agent", "CPU packages measured", "RAPL domains",
+		"cgroup v2 accounting", "External AC power meter"} {
+		if got[k] == "" {
+			t.Errorf("the environment panel must show %q", k)
+		}
+	}
+	if !contains(got["Measurement topology"], "isolated") {
+		t.Errorf("topology: %q", got["Measurement topology"])
+	}
+	if !contains(got["Load generator"], "loadgen-01") {
+		t.Errorf("the load generator's machine must be named: %q", got["Load generator"])
+	}
+}
+
+func TestEnvironmentPanelCallsOutASharedHost(t *testing.T) {
+	e := &Env{CPUModel: "Xeon", PowerAvailable: true, EnergyQuality: qualityShared, LoadgenIsolated: false}
+	got := map[string]string{}
+	for _, kv := range envKV(e) {
+		got[kv.K] = kv.V
+	}
+	if !contains(got["Measurement topology"], "ESTIMATES") {
+		t.Errorf("a shared host must be called out: %q", got["Measurement topology"])
+	}
+	if !contains(got["Energy measurement"], "ESTIMATE ONLY") {
+		t.Errorf("energy measurement line: %q", got["Energy measurement"])
+	}
+}
+
+func TestPerRequestJoulesAreRescaledToMillijoules(t *testing.T) {
+	v := 0.004
+	b := &Bundle{Suites: map[string]*SuiteData{"framework": {Views: []View{{Report: &Report{
+		Endpoints: []EndpointReport{{Rows: []Row{{Cells: map[string]Cell{
+			"energy_per_success_j":     {Value: &v},
+			"dynamic_package_energy_j": {Value: &v}, // an absolute window energy: stays in joules
+		}}}}},
+	}}}}}}
+	scaleEnergy(b)
+	cells := b.Suites["framework"].Views[0].Report.Endpoints[0].Rows[0].Cells
+	if *cells["energy_per_success_j"].Value != 4 {
+		t.Fatalf("per-request energy must be shown in mJ, got %v", *cells["energy_per_success_j"].Value)
+	}
+	if *cells["dynamic_package_energy_j"].Value != 0.004 {
+		t.Fatalf("an absolute window energy must stay in joules, got %v", *cells["dynamic_package_energy_j"].Value)
+	}
+}
+
+func TestDashboardRefusesAnOlderSchema(t *testing.T) {
+	if supportedSchema != 3 {
+		t.Fatalf("the dashboard must track the v3 energy schema, got %d", supportedSchema)
+	}
+}
+
+func contains(haystack, needle string) bool {
+	return len(needle) == 0 || len(haystack) >= len(needle) && indexOf(haystack, needle) >= 0
+}
+
+func indexOf(h, n string) int {
+	for i := 0; i+len(n) <= len(h); i++ {
+		if h[i:i+len(n)] == n {
+			return i
+		}
+	}
+	return -1
+}

@@ -6,27 +6,68 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
+	"benchplatform/internal/dut"
+	"benchplatform/internal/energy"
 	"benchplatform/internal/loadresult"
 	"benchplatform/internal/model"
 	"benchplatform/internal/platform"
 	"benchplatform/internal/probe"
 	"benchplatform/internal/spec"
 	"benchplatform/internal/stats"
+	"benchplatform/internal/sysmetrics"
 	"benchplatform/internal/zrk"
 )
 
 const (
 	srcZrk     = "Zrk v" + platform.RequiredZrkVersion + " (nanosecond pacing, native HdrHistogram JSON summary)"
-	srcCgroup  = "SUT container cgroup counters via the Docker API, sampled outside the load generator"
+	srcCgroup  = "SUT container cgroup v2 counters, sampled on the DUT outside the load generator"
 	srcAdapter = "runtime counters read from the platform-injected stats port (:9100)"
-	srcRAPL    = "RAPL package energy counters: whole host, includes load generator, database, kernel and idle draw; NOT attributable to the SUT alone"
-	srcAttr    = "MODEL, not a per-process meter: RAPL package energy minus the idle baseline, times the CPU-time share of the implementation (plus PostgreSQL for ORMs) in the host's busy CPU time"
+
+	// Energy metric sources. They say exactly what the number is, because the difference between
+	// "the CPU packages used this much" and "this implementation used this much" is the whole point.
+	srcPackage = "DUT CPU package energy: RAPL package-N hardware counters of the measured machine. " +
+		"Covers the framework, the kernel's network and interrupt processing and any colocated dependency on those packages. NOT per-process energy"
+	srcDynamic = "DUT CPU package energy minus the paired before/after idle baseline, measured with the service up and warm"
+	srcIdle    = "paired idle windows measured immediately before and after the workload, service running, no offered load"
+	srcAttr    = "DEPRECATED ESTIMATE, not a meter: dynamic package energy times the CPU-time share of the implementation " +
+		"(plus PostgreSQL for ORMs) in the DUT's busy CPU time. Equal CPU time is not equal energy; kept only for continuity with pre-v3 results"
+	srcWall = "independent external AC power meter"
 
 	probeReserve = 20000 // scratch ids reserved for integrity probes (DELETE)
 	warmupSec    = 5
 )
+
+// energyKeys are every metric governed by the energy methodology.
+var energyKeys = []string{
+	model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh, model.MEnergyPerReq,
+	model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
+	model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+	model.MWallEnergyJ, model.MWallPowerW,
+	model.MAttrPower, model.MAttrEnergyPerReq,
+}
+
+// qualityRank orders the measurement qualities so the worst one of a set can be taken.
+func qualityRank(q energy.Quality) int {
+	switch q {
+	case energy.QualityIsolatedDUT:
+		return 2
+	case energy.QualitySharedHost:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// worstQuality is the quality a set of rounds may collectively claim.
+func worstQuality(a, b energy.Quality) energy.Quality {
+	if qualityRank(a) <= qualityRank(b) {
+		return a
+	}
+	return b
+}
 
 type allocStats struct {
 	Allocs uint64 `json:"allocs_total"`
@@ -55,27 +96,39 @@ type roundInput struct {
 	probeTimes []time.Time
 	rapl       bool
 	raplReason string
-	threads    int     // Zrk OS threads, to recognise a load-generator bottleneck
-	withDB     bool    // the implementation is database-backed: PostgreSQL's CPU time counts as its own
-	idleW      float64 // idle power baseline of this implementation (W), if known
-	haveIdle   bool
+	threads    int  // Zrk OS threads, to recognise a load-generator bottleneck
+	withDB     bool // the implementation is database-backed: PostgreSQL's CPU time counts as its own
+
+	// energy measurement context
+	info         dut.HostInfo    // the machine that was measured
+	isolated     bool            // the load generator ran on a different machine
+	loadgenHost  string          // identity of the machine that generated load
+	meterName    string          // external AC meter, "" when none is attached
+	baseline     energy.Baseline // paired idle windows around THIS workload
+	maxErrorRate float64
+	idleW        float64 // audit-time preflight idle power, used only by the legacy estimate
+	haveIdle     bool
 }
 
-// AttributeEnergy is the platform's energy attribution (see attributeEnergy). It is exported so that the
-// self-test `benchd energycheck` exercises exactly the code the benchmark runs, not a copy of it.
+// AttributeEnergy is the DEPRECATED pre-v3 CPU-time-share estimate. It is exported so the self-test
+// (`benchd energycheck`) exercises the same code the legacy metric uses, not a copy of it.
+//
+// It is NOT the platform's energy measurement any more. See package energy: the measurement is the
+// DUT's CPU package energy, and `dynamic_package_energy_j` is what per-request figures divide.
 func AttributeEnergy(windowJ, idleW, dur, cpuSeconds, hostBusySeconds float64) (powerW, attributedJ float64, ok bool) {
 	return attributeEnergy(windowJ, idleW, dur, cpuSeconds, hostBusySeconds)
 }
 
-// attributeEnergy splits the package energy of a window into the part that belongs to the system under test:
+// attributeEnergy is the legacy estimate, retained unchanged so old results stay reproducible:
 //
 //	dynamic = window energy - idle power x duration
 //	share   = CPU seconds of the system under test / busy CPU seconds of the whole host
 //	attributed = dynamic x share
 //
-// It is a model (CPU time is the usual proxy, as in Scaphandre or Kepler), not a per-process measurement, and
-// the metric source says so. ok is false when the inputs cannot support a figure, e.g. when the window used
-// less energy than the idle baseline.
+// Why it is only an estimate: CPU time is not energy (instructions per cycle, frequency, vector unit
+// use and memory traffic all differ between the processes sharing a package), and on a shared host
+// the denominator contains the load generator, so the result depends on how busy the load generator
+// happened to be. ok is false when the inputs cannot support a figure.
 func attributeEnergy(windowJ, idleW, dur, cpuSeconds, hostBusySeconds float64) (powerW float64, attributedJ float64, ok bool) {
 	if windowJ <= 0 || dur <= 0 || hostBusySeconds <= 0 || cpuSeconds < 0 {
 		return 0, 0, false
@@ -211,66 +264,309 @@ func buildRound(in roundInput) (model.RoundResult, time.Time, time.Time) {
 		markUnavailable(m, allocKeys, "this runtime exposes no allocation counters")
 	}
 
-	energyKeys := []string{model.MPower, model.MEnergyJ, model.MEnergyWh, model.MEnergyPerReq}
-	switch {
-	case !in.rapl:
-		markUnavailable(m, energyKeys, in.raplReason)
-	case len(in.smp.energy) < 2:
-		markUnavailable(m, energyKeys, "no RAPL samples")
-	default:
-		e0, _ := in.smp.energy.at(w0)
-		e1, _ := in.smp.energy.at(w1)
-		if j := e1 - e0; j <= 0 || dur <= 0 {
-			markUnavailable(m, energyKeys, "RAPL counter did not advance during the window")
-		} else {
-			m[model.MPower] = model.Measured(model.MPower, j/dur, srcRAPL)
-			m[model.MEnergyJ] = model.Measured(model.MEnergyJ, j, srcRAPL)
-			m[model.MEnergyWh] = model.Measured(model.MEnergyWh, j/3600, srcRAPL)
-			if success > 0 {
-				m[model.MEnergyPerReq] = model.Measured(model.MEnergyPerReq, j/float64(success), srcRAPL)
-			} else {
-				m[model.MEnergyPerReq] = model.Unavailable(model.MEnergyPerReq, "no successful requests")
-			}
-		}
+	loadgenDetail := "the load generator was not the bottleneck"
+	if rr.LoadgenBound {
+		loadgenDetail = fmt.Sprintf("the load generator limited this round (%.2f of %d worker cores busy, workload share %.0f%%, "+
+			"rate ratio %.2f): its own work is inside the package energy and the throughput is only a lower bound",
+			rr.LoadgenCores, in.threads, 100*in.res.WorkloadShare, in.res.RateRatio)
 	}
+	rr.Energy = buildEnergy(in, w0, w1, dur, success, rr.LoadgenBound, loadgenDetail)
+	applyEnergyMetrics(m, rr.Energy)
 
-	attrKeys := []string{model.MAttrPower, model.MAttrEnergyPerReq}
-	b0, okb0 := in.smp.busy.at(w0)
-	b1, okb1 := in.smp.busy.at(w1)
-	d0, _ := in.smp.dbcpu.at(w0)
-	d1, _ := in.smp.dbcpu.at(w1)
-	switch {
-	case !in.rapl:
-		markUnavailable(m, attrKeys, in.raplReason)
-	case !in.haveIdle:
-		markUnavailable(m, attrKeys, "no idle power baseline for this implementation")
-	case len(in.smp.energy) < 2 || len(in.smp.busy) < 2 || !okb0 || !okb1 || !ok0 || !ok1 || c1 < c0:
-		markUnavailable(m, attrKeys, "RAPL, host CPU or container CPU readings are missing for the window")
-	case in.withDB && len(in.smp.dbcpu) < 2:
-		markUnavailable(m, attrKeys, "the PostgreSQL container's CPU time could not be read")
-	default:
-		ea, _ := in.smp.energy.at(w0)
-		eb, _ := in.smp.energy.at(w1)
-		cpu := c1 - c0
-		if in.withDB {
-			cpu += d1 - d0
-		}
-		power, joules, ok := attributeEnergy(eb-ea, in.idleW, dur, cpu, b1-b0)
-		switch {
-		case !ok:
-			markUnavailable(m, attrKeys, "the window used no more energy than the idle baseline: the load was too light to attribute")
-		default:
-			m[model.MAttrPower] = model.Measured(model.MAttrPower, power, srcAttr)
-			if success > 0 {
-				m[model.MAttrEnergyPerReq] = model.Measured(model.MAttrEnergyPerReq, joules/float64(success), srcAttr)
-			} else {
-				m[model.MAttrEnergyPerReq] = model.Unavailable(model.MAttrEnergyPerReq, "no successful requests")
-			}
-		}
-	}
 	m[model.MAttrEnergyPerOp] = model.Unavailable(model.MAttrEnergyPerOp, "framework suite has no database operations")
 	m[model.MDBCalls] = model.Unavailable(model.MDBCalls, "framework suite has no database")
 	return rr, w0, w1
+}
+
+// cgroupDiagnostics summarises where the DUT's CPU time went during the window. It is reported next
+// to the hardware energy, never as a substitute for it.
+func cgroupDiagnostics(in roundInput, w0, w1 time.Time, dur float64) *model.CgroupDiagnostics {
+	d := &model.CgroupDiagnostics{}
+	smp := in.smp
+	c0, ok0 := smp.cpu.at(w0)
+	c1, ok1 := smp.cpu.at(w1)
+	// Host busy CPU time must come from real DUT samples enclosing the complete workload.
+	// Interpolating a cumulative counter or treating a failed read as zero is not acceptable.
+	if !ok0 || !ok1 || c1 < c0 || len(smp.cpu) < 2 {
+		d.Reason = "no usable SUT cgroup samples (cgroup v2 unreadable or the container restarted)"
+		return d
+	}
+	d.Available, d.SUTCPUSeconds = true, c1-c0
+	if dur > 0 {
+		d.SUTCores = d.SUTCPUSeconds / dur
+	}
+	d.SUTProcs = smp.procsPeak()
+	for _, b := range smp.mem.within(w0, w1) {
+		d.SUTMemPeakMB = max(d.SUTMemPeakMB, b/(1<<20))
+	}
+	if busy, span, ok := smp.hostBusyDelta(w0, w1); ok {
+		d.HostBusyAvailable = true
+		d.HostBusySeconds = busy
+		d.HostBusyCores = busy / span
+	}
+	if in.withDB && len(smp.dbcpu) >= 2 {
+		db0, _ := smp.dbcpu.at(w0)
+		db1, _ := smp.dbcpu.at(w1)
+		if db1 >= db0 {
+			d.DBCPUSeconds = db1 - db0
+			if dur > 0 {
+				d.DBCores = d.DBCPUSeconds / dur
+			}
+		}
+	}
+	if periods, seconds, ok := smp.throttleDelta(w0, w1); ok {
+		d.ThrottledPeriods, d.ThrottledSeconds = periods, seconds
+	}
+	if d.HostBusySeconds > 0 {
+		d.UnexplainedCPUShare = max(0, 1-(d.SUTCPUSeconds+d.DBCPUSeconds)/d.HostBusySeconds)
+	}
+	return d
+}
+
+// buildEnergy produces the complete energy record of one round: the raw DUT package counters, the
+// paired idle baseline, everything derived from them, the cgroup diagnostics, the validity checks
+// and the resulting measurement quality.
+func buildEnergy(in roundInput, w0, w1 time.Time, dur float64, success int64, loadgenBound bool, loadgenDetail string) *model.EnergyMeasurement {
+	quality := energy.QualitySharedHost
+	if in.isolated {
+		quality = energy.QualityIsolatedDUT
+	}
+	if !in.rapl {
+		return model.Unmeasured(in.raplReason, energy.QualityUnavailable)
+	}
+	a, b, ok := in.smp.energyWindow(w0, w1)
+	if !ok {
+		reason := "no pair of DUT energy readings encloses the measured window"
+		if len(in.smp.errors) > 0 {
+			reason += ": " + in.smp.errors[0]
+		}
+		return model.Unmeasured(reason, energy.QualityUnavailable)
+	}
+	delta, err := dut.EnergyDelta(in.info, a, b)
+	if err != nil {
+		return model.Unmeasured("DUT energy counters could not be differenced: "+err.Error(), energy.QualityUnavailable)
+	}
+
+	em := &model.EnergyMeasurement{
+		Methodology: energy.Name, Scope: model.ScopeDUTPackage, Source: model.EnergySourceRAPL,
+		DUTHost: in.info.Host, DUTCPUModel: in.info.CPUModel, DUTLogicalCPUs: in.info.LogicalCPUs,
+		CPUPackages: delta.Packages, LoadgenHost: in.loadgenHost,
+		PerDomainJ: delta.PerDomainJ, WrappedDomains: delta.Wrapped,
+	}
+	for _, d := range in.info.Domains {
+		em.RAPLDomains = append(em.RAPLDomains, d.Key)
+	}
+
+	win := energy.Window{Seconds: delta.Seconds, PackageJ: delta.PackageJ, PerDomainJ: delta.PerDomainJ,
+		Packages: delta.Packages, Successes: success}
+	metrics := energy.Compute(win, in.baseline)
+	em.PackageEnergyJ, em.PackagePowerW = metrics.PackageEnergyJ, metrics.PackagePowerW
+	em.DurationSec, em.Successes = metrics.DurationSec, metrics.Successes
+	em.IdlePowerBeforeW, em.IdlePowerAfterW, em.IdlePowerW = metrics.IdlePowerBeforeW, metrics.IdlePowerAfterW, metrics.IdlePowerW
+	em.IdleEnergyJ, em.DynamicPackageJ, em.DynamicPackagePowerW = metrics.IdleEnergyJ, metrics.DynamicPackageJ, metrics.DynamicPackagePowerW
+	em.EnergyPerSuccessJ, em.EnergyPer1MSuccessJ = metrics.EnergyPerSuccessJ, metrics.EnergyPer1MSuccessJ
+	bl := in.baseline
+	em.Baseline = &bl
+
+	cg := cgroupDiagnostics(in, w0, w1, dur)
+	em.Cgroup = cg
+
+	nativeOK, nativeWhy := in.info.NativeLinux, in.info.NativeLinuxWhy
+	v, q := energy.Validate(energy.Inputs{
+		NativeLinux: nativeOK, NativeLinuxWhy: nativeWhy,
+		RAPLAvailable: true, CgroupV2: in.info.CgroupV2, CgroupV2Reason: in.info.CgroupV2Reason,
+		Isolated: in.isolated, LoadgenHost: in.loadgenHost, DUTHost: in.info.Host,
+		WindowSeconds: dur, ReportedSeconds: dur, SampleSeconds: delta.Seconds,
+		Successes: success, Requests: in.res.Requests, Errors: in.res.Errors(), Timeouts: in.res.Timeout,
+		MaxErrorRate: in.maxErrorRate, Baseline: in.baseline,
+		CgroupSamplesValid: func() bool { _, _, ok := in.smp.throttleDelta(w0, w1); return ok }(),
+		CgroupSamplesReason: "SUT and/or PostgreSQL cgroup samples do not enclose the complete measured window",
+		HostBusySamplesValid: cg.HostBusyAvailable,
+		HostBusySamplesReason: "DUT host CPU-busy samples are missing or do not enclose the complete measured window",
+		HostBusyCores: cg.HostBusyCores, SUTCPUCores: cg.SUTCores, DBCPUCores: cg.DBCores,
+		ThrottledUsec: uint64(cg.ThrottledSeconds * 1e6), ThrottledEvents: cg.ThrottledPeriods,
+		LoadgenBound: loadgenBound, LoadgenDetail: loadgenDetail,
+	})
+	em.Validity = &v
+	em.Quality = worstQuality(quality, q)
+	if em.Quality == energy.QualityUnavailable {
+		em.Unavailable = v.FirstProblem()
+	} else if !metrics.Available {
+		em.Unavailable = metrics.Reason
+	}
+
+	// Legacy CPU-time-share estimate, retained and explicitly deprecated.
+	em.Legacy = legacyAttribution(in, cg, delta, dur, success)
+
+	// Whole-server energy, only when an independent meter actually supplied readings.
+	we := dut.WallEnergyOf(a, b, delta.Seconds, in.meterName)
+	em.Wall = &model.WallEnergy{Available: we.Available, Source: we.Source, EnergyJ: we.EnergyJ,
+		PowerW: we.PowerW, Method: we.Method, Reason: we.Reason}
+	return em
+}
+
+// legacyAttribution reproduces the pre-v3 estimate so historical comparisons remain possible.
+func legacyAttribution(in roundInput, cg *model.CgroupDiagnostics, delta sysmetrics.Delta, dur float64, success int64) *model.LegacyAttribution {
+	l := &model.LegacyAttribution{Deprecated: true,
+		Method: "dynamic package energy x (SUT cgroup CPU time / DUT busy CPU time)"}
+	idle, haveIdle := in.idleW, in.haveIdle
+	if in.baseline.Stable {
+		idle, haveIdle = in.baseline.PowerW, true // the paired baseline is strictly better than the preflight one
+	}
+	switch {
+	case !haveIdle:
+		l.Reason = "no idle power baseline"
+		return l
+	case cg == nil || !cg.Available || cg.HostBusySeconds <= 0:
+		l.Reason = "SUT or DUT CPU time is missing for the window"
+		return l
+	case in.withDB && cg.DBCPUSeconds <= 0:
+		l.Reason = "the PostgreSQL container's CPU time could not be read"
+		return l
+	}
+	cpu := cg.SUTCPUSeconds + cg.DBCPUSeconds
+	power, joules, ok := attributeEnergy(delta.PackageJ, idle, delta.Seconds, cpu, cg.HostBusySeconds)
+	if !ok {
+		l.Reason = "the window used no more energy than the idle baseline: the load was too light to attribute"
+		return l
+	}
+	l.Available, l.CPUShare, l.PowerW, l.EnergyJ = true, math.Min(cpu/cg.HostBusySeconds, 1), power, joules
+	if success > 0 {
+		l.PerRequestJ = joules / float64(success)
+	}
+	_ = dur
+	return l
+}
+
+// applyEnergyMetrics turns the energy record into the per-round metric map.
+//
+// Raw counter values are facts and are published whenever the hardware produced them, carrying the
+// quality they were taken under. Figures that would be RANKED as an implementation's efficiency
+// (`energy_per_success_j`, `energy_per_1m_success_j`, the legacy `attributed_*`) are withheld when
+// the measurement did not pass its validity checks, so a load-generator-limited or throttled run
+// can never be presented as an efficiency result.
+func applyEnergyMetrics(m map[string]model.Metric, em *model.EnergyMeasurement) {
+	if em == nil || em.Source == model.EnergySourceNone {
+		reason := "energy was not measured"
+		if em != nil && em.Unavailable != "" {
+			reason = em.Unavailable
+		}
+		markUnavailable(m, energyKeys, reason)
+		return
+	}
+	q := em.Quality
+	set := func(key string, v float64, src string) {
+		m[key] = model.MeasuredAt(key, v, src, q)
+	}
+	// raw hardware counters
+	set(model.MPackageJ, em.PackageEnergyJ, srcPackage)
+	set(model.MPackageW, em.PackagePowerW, srcPackage)
+	set(model.MEnergyJ, em.PackageEnergyJ, srcPackage)
+	set(model.MPower, em.PackagePowerW, srcPackage)
+	set(model.MEnergyWh, em.PackageEnergyJ/3600, srcPackage)
+	if em.Successes > 0 {
+		set(model.MEnergyPerReq, em.PackageEnergyJ/float64(em.Successes), srcPackage+" divided by successful requests (includes idle draw)")
+	} else {
+		m[model.MEnergyPerReq] = model.Unavailable(model.MEnergyPerReq, "no successful requests")
+	}
+
+	// derived from the paired baseline
+	derivedReason := em.Unavailable
+	if derivedReason == "" && em.DynamicPackageJ <= 0 {
+		derivedReason = "the window used no more energy than the idle baseline"
+	}
+	if em.Baseline != nil && em.Baseline.Stable {
+		set(model.MIdlePowerBeforeW, em.IdlePowerBeforeW, srcIdle)
+		set(model.MIdlePowerAfterW, em.IdlePowerAfterW, srcIdle)
+		set(model.MIdleEnergyJ, em.IdleEnergyJ, srcIdle)
+	} else {
+		reason := "no stable paired idle baseline"
+		if em.Baseline != nil && em.Baseline.Reason != "" {
+			reason = em.Baseline.Reason
+		}
+		markUnavailable(m, []string{model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
+			model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M}, reason)
+		applyLegacyMetrics(m, em)
+		applyWallMetrics(m, em)
+		return
+	}
+	if em.DynamicPackageJ > 0 {
+		set(model.MDynPackageJ, em.DynamicPackageJ, srcDynamic)
+		set(model.MDynPackageW, em.DynamicPackagePowerW, srcDynamic)
+	} else {
+		markUnavailable(m, []string{model.MDynPackageJ, model.MDynPackageW}, derivedReason)
+	}
+
+	// efficiency figures: only when the measurement is valid enough to be compared
+	switch {
+	case em.Quality == energy.QualityUnavailable:
+		markUnavailable(m, []string{model.MEnergyPerSuccess, model.MEnergyPer1M},
+			"energy measurement quality is 'unavailable': "+em.Unavailable)
+	case em.EnergyPerSuccessJ <= 0:
+		markUnavailable(m, []string{model.MEnergyPerSuccess, model.MEnergyPer1M}, derivedReason)
+	default:
+		set(model.MEnergyPerSuccess, em.EnergyPerSuccessJ, srcDynamic+" divided by successful requests")
+		set(model.MEnergyPer1M, em.EnergyPer1MSuccessJ, srcDynamic+" divided by successful requests, per million requests")
+	}
+	applyLegacyMetrics(m, em)
+	applyWallMetrics(m, em)
+}
+
+func applyLegacyMetrics(m map[string]model.Metric, em *model.EnergyMeasurement) {
+	keys := []string{model.MAttrPower, model.MAttrEnergyPerReq}
+	switch {
+	case em.Legacy == nil || !em.Legacy.Available:
+		reason := "the deprecated CPU-share estimate could not be computed"
+		if em.Legacy != nil && em.Legacy.Reason != "" {
+			reason = em.Legacy.Reason
+		}
+		markUnavailable(m, keys, reason)
+	case em.Quality == energy.QualityUnavailable:
+		markUnavailable(m, keys, "energy measurement quality is 'unavailable': "+em.Unavailable)
+	default:
+		m[model.MAttrPower] = model.MeasuredAt(model.MAttrPower, em.Legacy.PowerW, srcAttr, em.Quality)
+		if em.Legacy.PerRequestJ > 0 {
+			m[model.MAttrEnergyPerReq] = model.MeasuredAt(model.MAttrEnergyPerReq, em.Legacy.PerRequestJ, srcAttr, em.Quality)
+		} else {
+			m[model.MAttrEnergyPerReq] = model.Unavailable(model.MAttrEnergyPerReq, "no successful requests")
+		}
+	}
+}
+
+func applyWallMetrics(m map[string]model.Metric, em *model.EnergyMeasurement) {
+	if em.Wall == nil || !em.Wall.Available {
+		reason := "no external AC power meter is attached; whole-server energy is never derived from CPU counters"
+		if em.Wall != nil && em.Wall.Reason != "" {
+			reason = em.Wall.Reason
+		}
+		markUnavailable(m, []string{model.MWallEnergyJ, model.MWallPowerW}, reason)
+		return
+	}
+	src := srcWall
+	if em.Wall.Source != "" {
+		src = em.Wall.Source
+	}
+	m[model.MWallEnergyJ] = model.MeasuredAt(model.MWallEnergyJ, em.Wall.EnergyJ, src+" ("+em.Wall.Method+")", em.Quality)
+	m[model.MWallPowerW] = model.MeasuredAt(model.MWallPowerW, em.Wall.PowerW, src+" ("+em.Wall.Method+")", em.Quality)
+}
+
+// roundInput assembles the measurement context of one round: the load result, the sampler readings
+// and everything the energy methodology needs to describe and judge the number it produces.
+func (r *Runner) roundInput(s *session, res loadresult.Result, t0, t1 time.Time, smp *sampler,
+	idleBefore, idleAfter []energy.IdleWindow, extra func(*roundInput)) roundInput {
+	in := roundInput{res: res, t0: t0, t1: t1, smp: smp,
+		rapl: r.energyAvailable(), raplReason: r.energyReason(),
+		withDB: s.suite == model.SuiteORM, info: r.DUTInfo, isolated: r.isolated(),
+		loadgenHost: r.LoadgenHost, meterName: r.MeterName, maxErrorRate: s.run.Config.MaxErrorRate,
+		baseline: energy.EstimateBaseline(idleBefore, idleAfter, s.run.Config.BaselinePolicy()),
+	}
+	if a := s.ir.Audit; a != nil && a.IdlePower.Available && a.IdlePower.Value != nil {
+		in.idleW, in.haveIdle = *a.IdlePower.Value, true
+	}
+	if extra != nil {
+		extra(&in)
+	}
+	return in
 }
 
 // invoke runs one round. Zrk failures are surfaced directly; malformed or missing machine-readable
@@ -289,6 +585,8 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	s.n++
 	nonce := s.run.ID + "-" + strconv.Itoa(s.n)
 	closed := rate <= 0
+	// Matched fixed-rate levels carry the energy comparison and therefore use the energy window length.
+	durationSec := r.measuredSeconds(cfg, rate)
 
 	// A closed-loop ORM DELETE has no requested rate. Size its scratch range against the
 	// conservative ORM capacity envelope and include warm-up, measured time and headroom.
@@ -299,7 +597,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 		if budgetRate <= 0 {
 			budgetRate = 50_000
 		}
-		rows := min(max(budgetRate*(cfg.DurationSec+warmupSec+15), 100_000), 3_000_000)
+		rows := min(max(budgetRate*(durationSec+warmupSec+15), 100_000), 3_000_000)
 		deletePer = rows / cfg.Threads
 		deleteBase = deletePer * cfg.Threads
 		resetScratch = deleteBase + probeReserve
@@ -331,6 +629,11 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 		s.dirty = false
 	}
 
+	// Paired idle baseline, first half: the SUT and PostgreSQL are up and warm, warm-up has finished
+	// and any post-warm-up reset is done, but no load is offered yet. Measured here, immediately
+	// before the workload, so thermal state and background activity match the measured window.
+	idleBefore := r.measureIdleWindows(ctx, s, "before")
+
 	gen := spec.NewGen(cfg.Seed+int64(s.n)*7919, spec.Params{PayloadValues: cfg.PayloadValues}, "p"+nonce)
 	if ep.ID == "orm_delete" {
 		next := 0
@@ -349,7 +652,7 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 	measureScript := baseScript
 	measureScript.Nonce = nonce
 	res, t0, t1, err := zrk.Run(ctx, zrk.Spec{Bin: r.P.ZrkBin, Cpuset: r.P.LoadgenCPUSet, URL: "http://" + s.addr,
-		Threads: cfg.Threads, Connections: conns, DurationSec: cfg.DurationSec, Rate: rate, TimeoutSec: 5,
+		Threads: cfg.Threads, Connections: conns, DurationSec: durationSec, Rate: rate, TimeoutSec: 5,
 		Closed: closed, Script: measureScript})
 	stopProbes()
 	<-pdone
@@ -361,13 +664,14 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 		return model.RoundResult{}, err
 	}
 
-	idleW, haveIdle := 0.0, false
-	if a := s.ir.Audit; a != nil && a.IdlePower.Available && a.IdlePower.Value != nil {
-		idleW, haveIdle = *a.IdlePower.Value, true
-	}
-	rr, w0, w1 := buildRound(roundInput{res: res, t0: t0, t1: t1, smp: smp, probes: ps, probeTimes: times,
-		rapl: r.RAPL != nil, raplReason: r.RAPLReason, threads: cfg.Threads, withDB: s.suite == model.SuiteORM,
-		idleW: idleW, haveIdle: haveIdle})
+	// Paired idle baseline, second half: measured immediately after the load stops, with the
+	// service still running. The two sides together bracket the workload in time.
+	idleAfter := r.measureIdleWindows(ctx, s, "after")
+
+	rr, w0, w1 := buildRound(r.roundInput(s, res, t0, t1, smp, idleBefore, idleAfter,
+		func(in *roundInput) {
+			in.probes, in.probeTimes, in.threads = ps, times, cfg.Threads
+		}))
 	rr.RawFile = r.saveRaw(s, ep, conns, rate, res.Raw, smp)
 
 	// Database-side check of the measured window.
@@ -401,8 +705,8 @@ func (r *Runner) invokeOnce(ctx context.Context, s *session, ep spec.Endpoint, c
 // saveRaw keeps the native driver summary (and framework Zrk series/histogram/console output).
 func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw string, smp *sampler) string {
 	rel := fmt.Sprintf("%s/%s/%s_c%d_r%d_%d", s.impl.Kind, s.impl.ID, ep.ID, conns, rate, s.n)
-	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: cpu=%d mem=%d energy=%d alloc=%d db=%d\n",
-		len(smp.cpu), len(smp.mem), len(smp.energy), len(smp.allocs), len(smp.db))))
+	name, err := r.St.WriteText(s.run.ID, rel, []byte(raw+"\n"+fmt.Sprintf("# samples: dut=%d cpu=%d mem=%d alloc=%d db=%d; dut errors: %s\n",
+		len(smp.raw), len(smp.cpu), len(smp.mem), len(smp.allocs), len(smp.db), strings.Join(smp.errors, " | "))))
 	if err != nil {
 		r.Log.Error("saving raw driver output", "err", err)
 		return ""
@@ -411,14 +715,43 @@ func (r *Runner) saveRaw(s *session, ep spec.Endpoint, conns, rate int, raw stri
 }
 
 // levelOf aggregates the rounds of one load level.
+//
+// Energy aggregation has one extra rule: a level may only claim the quality of its WORST round. A
+// level that mixes an isolated-DUT round with a round whose baseline drifted is not an
+// isolated-DUT result, and rounds measured under different qualities are never pooled.
 func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) *model.LevelResult {
 	l := &model.LevelResult{Kind: kind, Fraction: fraction, TargetRPS: target, Rounds: rounds, Aggregate: map[string]model.Aggregated{}}
-	for _, rd := range rounds {
+	l.EnergyCategory = model.EnergyCategoryMatched
+	if kind == "capacity" {
+		l.EnergyCategory = model.EnergyCategoryCapacity
+	}
+	l.EnergyQuality = energy.QualityIsolatedDUT
+	sameEnergyQuality := len(rounds) > 0
+	var firstEnergyQuality energy.Quality
+	for i, rd := range rounds {
 		l.LoadgenBound = l.LoadgenBound || rd.LoadgenBound
+		q := energy.QualityUnavailable
+		if rd.Energy != nil {
+			q = rd.Energy.Quality
+		}
+		if i == 0 {
+			firstEnergyQuality = q
+		} else if q != firstEnergyQuality {
+			sameEnergyQuality = false
+		}
+		l.EnergyQuality = worstQuality(l.EnergyQuality, q)
+	}
+	if len(rounds) == 0 {
+		l.EnergyQuality = energy.QualityUnavailable
 	}
 	for _, key := range model.MetricOrder {
 		var vals []float64
 		var source, reason string
+		quality := energy.QualityIsolatedDUT
+		isEnergy := model.IsEnergyMetric(key)
+		if isEnergy {
+			quality = energy.Quality(l.EnergyQuality)
+		}
 		for _, rd := range rounds {
 			mt, ok := rd.Metrics[key]
 			switch {
@@ -430,7 +763,7 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 				reason = mt.Reason
 			}
 		}
-		ag := model.Aggregated{Unit: model.Units[key], Rounds: len(vals)}
+		ag := model.Aggregated{Unit: model.Units[key], Rounds: len(vals), Kind: model.KindOf(key)}
 		for _, rd := range rounds {
 			if mt, ok := rd.Metrics[key]; ok && mt.Unit != "" {
 				ag.Unit = mt.Unit
@@ -440,6 +773,9 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 		if len(vals) > 0 {
 			sm := stats.Summarize(vals)
 			ag.Available, ag.Source, ag.Summary = true, source, &sm
+			if isEnergy {
+				ag.Quality = string(quality)
+			}
 		} else {
 			if reason == "" {
 				reason = "not measured"
@@ -450,6 +786,30 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult) 
 	}
 	if ag := l.Aggregate[model.MThroughput]; ag.Summary != nil && target > 0 && !l.LoadgenBound {
 		l.Saturated = ag.Summary.Median < 0.97*target
+	}
+	// A load-generator-limited level is not a valid capacity or energy-efficiency result: withhold
+	// the efficiency figures and say why, rather than publishing a number that measures Zrk.
+	if l.LoadgenBound {
+		l.EnergyQuality = energy.QualityUnavailable
+		for _, key := range []string{model.MEnergyPerSuccess, model.MEnergyPer1M, model.MAttrEnergyPerReq, model.MAttrPower} {
+			ag := l.Aggregate[key]
+			ag.Available, ag.Summary, ag.Quality = false, nil, string(energy.QualityUnavailable)
+			ag.Reason = "the load generator, not the system under test, limited this level: energy per request would measure the load generator"
+			l.Aggregate[key] = ag
+		}
+	}
+	// Every energy aggregate inherits the worst round's quality, including rounds whose metric was unavailable.
+	// Never pool isolated-DUT, shared-host and unavailable rounds into one number: their contamination
+	// and validity conditions differ, so even assigning the worst label would not make their values comparable.
+	for key, ag := range l.Aggregate {
+		if model.IsEnergyMetric(key) {
+			ag.Quality = string(l.EnergyQuality)
+			if !sameEnergyQuality {
+				ag.Available, ag.Summary = false, nil
+				ag.Reason = "energy rounds have different measurement qualities; rerun the level with one consistent topology"
+			}
+			l.Aggregate[key] = ag
+		}
 	}
 	return l
 }

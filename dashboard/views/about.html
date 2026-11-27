@@ -31,10 +31,32 @@
     <li><b>Provenance:</b> each result records the source SHA-256, image id, runtime and dependency versions reported by the image itself, and when it was measured. An implementation whose source, platform files, dependencies, settings and machine have not changed keeps its numbers instead of being measured again.</li>
   </ul>
 
-  <h2>Energy per request</h2>
-  <p>The processor's RAPL package counters measure the <i>whole</i> CPU: the load generator, PostgreSQL, the kernel and the machine's idle draw are all in them, so they are never presented as one implementation's own consumption. The platform attributes a share of them instead: <code>(energy of the recorded window &minus; idle power &times; window length) &times; CPU share</code>. Idle power is measured for a few seconds with the implementation's container up and no load. The CPU share is the CPU time the implementation's container used divided by the CPU time all cores of the host spent working in that window (for an ORM, the PostgreSQL container's CPU time counts as its own). Divided by the successful requests this is <b>energy per request</b>, shown in millijoules (mJ). ORMs also get <b>energy per database operation</b>: that figure divided by the SQL statements a request needed.</p>
-  <p>It is a model, not a wattmeter. It assumes CPU time is a fair key for dynamic power, it covers the CPU package only (no memory modules, disks, network card or power supply), and it leaves unattributed whatever the kernel spends outside the container's CPU accounting. Compare implementations of the same run on the same machine, not absolute figures between machines.</p>
-  <p>It needs <b>native Linux</b> with readable RAPL counters (Intel or AMD; root-only since Linux 5.10). Docker Desktop, WSL2, macOS and most virtual machines do not expose them: there the energy figures are <b>n/a</b> with the reason, the energy columns disappear from the tables and the comparison, and everything else is measured as usual. A window that used no more energy than the idle baseline is not attributed either, because the load was too light to tell.</p>
+  <h2>Energy</h2>
+  <p>The primary quantity is <b>DUT CPU package energy</b>: the RAPL <code>package-N</code> hardware counters of the machine running the system under test, summed over every physical CPU package, read at the start and end of the measured window. It is what the processor packages actually consumed. It includes the framework, the kernel's network and interrupt processing, and any colocated dependency such as PostgreSQL. It is <b>not</b> per-process energy &mdash; RAPL has no notion of a process &mdash; and it is <b>not</b> whole-server energy: disks, fans, network cards and power-supply losses are outside the package domains.</p>
+  <p>Sub-domains (<code>core</code>, <code>uncore</code>, <code>dram</code>) and the platform domain <code>psys</code> are read and reported separately but never added to the package total, because each of them is contained in, or contains, a domain that is already counted.</p>
+
+  <h3>Idle baseline and dynamic energy</h3>
+  <p>Around <i>every</i> measured window the platform measures several <b>idle windows immediately before and immediately after</b> the workload, with the service and the database up and warm but no load offered. Their mean is the idle power that is subtracted:</p>
+  <p><code>dynamic_package_energy_j = package_energy_j &minus; idle_power_w &times; window_seconds</code><br>
+     <code>energy_per_success_j = dynamic_package_energy_j / successful_requests</code></p>
+  <p>If the idle windows are not steady enough (spread, or drift between the before and after sides), the energy result is marked <b>unavailable with the reason</b>. An unstable baseline is never silently replaced by zero.</p>
+
+  <h3>Measurement quality</h3>
+  <p>Every energy number carries the topology it was measured in, and numbers of different quality are never ranked against each other:</p>
+  <ul>
+    <li><b>isolated DUT, hardware counters</b> &mdash; the load generator runs on a <i>separate physical machine</i> and reads the DUT's counters through <code>benchd agent</code>. Nothing of the benchmark harness executes on the packages being measured. This is the only topology whose figures are hardware measurements of the workload.</li>
+    <li><b>shared host, estimate only</b> &mdash; the load generator shares the CPU packages with the system under test, so the counters include the load generator itself. Useful for relative comparison within one run; not a measurement of an implementation's energy.</li>
+    <li><b>unavailable</b> &mdash; no counters, an unstable baseline, no successful requests, a throttled system under test, or a load-generator-limited level. Shown as <b>n/a</b> with the reason.</li>
+  </ul>
+
+  <h3>Estimated process attribution (deprecated)</h3>
+  <p>The older figure &mdash; dynamic package energy scaled by the implementation's share of CPU time &mdash; is still published, under the explicit name <b>estimated process attribution</b>. CPU time is not energy: two processes with identical CPU time can differ substantially in instructions per cycle, frequency and memory traffic. It is a model kept for continuity with earlier results and is labelled as such everywhere it appears.</p>
+
+  <h3>Whole-server energy</h3>
+  <p>Whole-server figures are shown only when an <b>independent external AC power meter</b> is attached and reporting. They are never derived from the CPU counters.</p>
+
+  <h3>Requirements</h3>
+  <p>Energy needs <b>native Linux</b> on the device under test with readable RAPL counters (Intel or AMD; root-only since Linux 5.10) and cgroup&nbsp;v2 for the CPU and throttling diagnostics. Docker Desktop, WSL2, macOS and most virtual machines do not expose them: there the energy figures are <b>n/a</b> with the reason, the energy columns disappear from the tables and the comparison, and every other metric is measured as usual.</p>
 
   <h2>Capacity ceiling, &ge; and saturated</h2>
   <p>Capacity is the achieved throughput in Zrk <code>--closed</code> mode: each connection sends its next request as soon as the previous response completes, so no guessed offered rate can clip a fast implementation. Capacity is specific to the configured connection count. Closed-loop latency is uncorrected and is intentionally excluded from comparative latency metrics.</p>
@@ -43,7 +65,7 @@
   <p>Each Zrk invocation has a separate 5&nbsp;s unsampled warm-up. Probes and independent CPU, memory, energy and database samplers start only for the measured invocation. Fixed-rate output records <code>rate_ratio</code> and <code>max_schedule_lag_us</code>. When <code>rate_ratio</code> is below 0.97, latency is marked unavailable: Zrk warns that client backpressure has made those samples incomparable, so increase the connection count before trusting a latency result.</p>
 
   <h2>Method version</h2>
-  <p>Every stored result carries the version of the measurement logic that produced it (<code>methodVersion</code> in the engine). Changes that can alter a result (audit rules, how windows are cut, energy attribution, how the ceiling is chosen) bump it, and the next partial run measures everything again instead of carrying over numbers from older logic.</p>
+  <p>Every stored result carries the version of the measurement logic that produced it (<code>methodVersion</code> in the engine) and, separately, the energy methodology version (<code>breeze-energy/N</code>). Changes that can alter a result (audit rules, how windows are cut, how energy is measured, how the ceiling is chosen) bump them, and the next partial run measures everything again instead of carrying over numbers from older logic. Energy-specific settings &mdash; window length, repetitions, idle-window count and length, baseline stability limits &mdash; are part of the fingerprint too.</p>
 
   <h2>Unavailable is not zero</h2>
   <p>Allocation counters exist only for runtimes that expose them, and energy needs readable RAPL counters (see above). Anything unavailable shows as <b>n/a</b> with the reason and is never ranked or estimated.</p>

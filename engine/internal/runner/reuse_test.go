@@ -154,6 +154,68 @@ func TestFingerprintAndSettingsSignature(t *testing.T) {
 	}
 }
 
+// Energy settings decide what an energy number means, so changing any of them must stop a stored
+// result from standing in for a fresh measurement.
+func TestEnergySettingsAreInTheMeasurementSignature(t *testing.T) {
+	cool, probe := 3, 10
+	base := model.RunConfig{Threads: 4, DurationSec: 20, Rounds: 3, CapacityRounds: 2,
+		LoadLevels: []float64{0.5}, CooldownSec: &cool, ProbeRate: &probe}
+	if err := base.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	sig := func(c model.RunConfig) string { return settingsSignature(c, "enforce", "framework") }
+	for _, tc := range []struct {
+		name  string
+		patch func(*model.RunConfig)
+	}{
+		{"energy window length", func(c *model.RunConfig) { c.EnergyDurationSec = 60 }},
+		{"energy repetitions", func(c *model.RunConfig) { c.EnergyRounds = 7 }},
+		{"idle windows per side", func(c *model.RunConfig) { c.IdleWindows = 4 }},
+		{"idle window length", func(c *model.RunConfig) { c.IdleWindowSec = 15 }},
+		{"baseline spread limit", func(c *model.RunConfig) { c.IdleMaxSpread = 0.2 }},
+		{"baseline drift limit", func(c *model.RunConfig) { c.IdleMaxDrift = 0.2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := base
+			tc.patch(&changed)
+			if sig(base) == sig(changed) {
+				t.Fatalf("changing the %s must invalidate stored measurements", tc.name)
+			}
+		})
+	}
+}
+
+// The redesign changed what every stored energy number means, so no pre-v3 result may be carried over.
+func TestMethodVersionBumpInvalidatesPreV3Results(t *testing.T) {
+	if frameworkMethodVersion < 7 {
+		t.Fatalf("the framework method version must be bumped past 6, got %d", frameworkMethodVersion)
+	}
+	if ormMethodVersion < 9 {
+		t.Fatalf("the ORM method version must be bumped past 8, got %d", ormMethodVersion)
+	}
+	if methodVersionOf(config.KindORM) == methodVersionOf(config.KindFramework) {
+		t.Fatal("the two suites keep independent method versions")
+	}
+	// A fingerprint built with the old method version cannot match one built with the new one.
+	old := fingerprint("6", "framework", "go-gin", "src", "kit")
+	current := fingerprint(itoa(frameworkMethodVersion), "framework", "go-gin", "src", "kit")
+	if old == current {
+		t.Fatal("the method version must be part of the fingerprint")
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
 // The scenario "a contributor added one framework and a measurement of another one failed", planned the way a
 // partial run plans it (reusable, reuseOf, missingCount, references, needsPhaseB, ratesMatch).
 func TestPartialRunNewFrameworkAndOneBrokenEndpoint(t *testing.T) {

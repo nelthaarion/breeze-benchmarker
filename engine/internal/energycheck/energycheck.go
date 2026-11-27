@@ -1,17 +1,31 @@
-// Package energycheck is the self-test of the energy attribution (`benchd energycheck`).
+// Package energycheck is the self-test of the energy measurement (`benchd energycheck`).
 //
 // It needs a native Linux host with readable RAPL counters and nothing else running. It burns a known amount of CPU
-// and checks, with the very function the benchmark uses, that the attribution behaves:
+// and checks two different things, because the platform now has two different measurement topologies.
 //
-//	A  zero load attributes (almost) nothing
-//	B  load attributes more as the load grows, and when this process is the only busy thing on the host its CPU
-//	   share is close to 1
-//	C  a second consumer on the host (child processes burning CPU) takes its share: the shares of the two add up
-//	   to at most 1, the energy attributed to both never exceeds the dynamic energy, and what is attributed to the
-//	   first consumer stays about what it was when it ran alone
+// # D - isolated DUT (the topology the platform recommends)
 //
-// The verdict logic (Evaluate) is pure and unit-tested; Run measures. It is a plausibility check of a model, not a
-// calibration against a wattmeter.
+// Nothing but the workload runs on the measured packages. The checks are about the HARDWARE path and the
+// paired idle baseline, not about any attribution model:
+//
+//	D1  the idle baseline is steady and the host is quiet at idle
+//	D2  dynamic package energy (window minus idle) rises monotonically with the number of busy threads
+//	D3  dynamic package power per busy thread is consistent, i.e. the counters scale with real work
+//	D4  a zero-load window yields (almost) no dynamic energy
+//
+// # S - shared host (the fallback, where a load generator would share the packages)
+//
+// A second, independent consumer runs next to the first - which is exactly what Zrk is when it runs on the
+// SUT's machine. The checks show what that does to the legacy CPU-time-share estimate:
+//
+//	S1  the shares of the two consumers add up to at most 1 and explain the busy time
+//	S2  what is billed to both never exceeds the dynamic energy
+//	S3  what the first consumer is billed barely moves when a neighbour appears - and the check REPORTS the
+//	    error this introduces, because on a shared host that error is attributed to the implementation
+//
+// The verdict logic (Evaluate) is pure and unit-tested; Run measures. Synthetic CPU burners can show that the
+// plumbing is consistent; they CANNOT establish absolute energy accuracy. For that, compare the package energy
+// of an idle and a loaded window against an external wall-socket meter (see README, "Calibration").
 package energycheck
 
 import (
@@ -123,43 +137,58 @@ func Evaluate(phases []Phase, attr Attribute) Report {
 		rep.Rows = append(rep.Rows, r)
 	}
 
-	// the baseline everything is subtracted from
+	// D1: the baseline everything is subtracted from
 	if len(idle) >= 2 {
 		spread := (hi - lo) / rep.BaselineW
-		rep.add(spread <= 0.10, "idle power is steady: %.1f W, spread %.1f %% over %d windows (limit 10 %%)", rep.BaselineW, 100*spread, len(idle))
+		rep.add(spread <= 0.10, "D1 idle power is steady: %.1f W, spread %.1f %% over %d windows (limit 10 %%)", rep.BaselineW, 100*spread, len(idle))
 	}
 	busy := idleBusy / float64(len(idle))
-	rep.add(busy <= 0.3, "the host is quiet at idle: %.2f busy CPUs (limit 0.3); anything running now is billed to the baseline or to the share", busy)
+	rep.add(busy <= 0.3, "D1 the host is quiet at idle: %.2f busy CPUs (limit 0.3); anything running now ends up in the baseline", busy)
 
 	var alone []Row
 	for _, r := range rep.Rows {
 		switch r.Kind {
-		case "zero": // A
+		case "zero": // D4
+			rep.add(r.DynW <= math.Max(1, 0.05*rep.BaselineW),
+				"D4 isolated DUT: a zero-load window has (almost) no dynamic energy: %.2f W dynamic, total %.1f W vs baseline %.1f W", r.DynW, r.TotalW, rep.BaselineW)
 			rep.add(!r.Attributed || r.AttrW <= math.Max(0.5, 0.05*rep.BaselineW),
-				"A zero load attributes (almost) nothing: %.2f W attributed, total %.1f W vs baseline %.1f W", r.AttrW, r.TotalW, rep.BaselineW)
+				"S0 shared host: a zero-load window is billed (almost) nothing by the legacy estimate: %.2f W", r.AttrW)
 		case "alone":
 			alone = append(alone, r)
 		}
 	}
 	sort.Slice(alone, func(i, j int) bool { return alone[i].Threads < alone[j].Threads })
-	for i, r := range alone { // B
-		rep.add(r.Attributed, "B %d busy thread(s): attribution is possible (dynamic %.1f W)", r.Threads, r.DynW)
-		rep.add(r.ShareOwn >= 0.85, "B %d busy thread(s): CPU share %.0f %% (>= 85 %% expected when nothing else runs; the rest is other processes of the host)", r.Threads, 100*r.ShareOwn)
+	for i, r := range alone {
+		// D2/D3 test the hardware path: dynamic package energy itself, with no attribution model at all.
+		rep.add(r.DynW > 0, "D2 isolated DUT, %d busy thread(s): the package counters show dynamic energy above idle (%.1f W)", r.Threads, r.DynW)
 		if i > 0 {
-			rep.add(r.AttrW >= 0.95*alone[i-1].AttrW, "B attributed power grows with the load: %d thread(s) %.1f W, %d thread(s) %.1f W", alone[i-1].Threads, alone[i-1].AttrW, r.Threads, r.AttrW)
+			prev := alone[i-1]
+			rep.add(r.DynW >= 0.95*prev.DynW, "D2 isolated DUT: dynamic package power grows with the load: %d thread(s) %.1f W, %d thread(s) %.1f W",
+				prev.Threads, prev.DynW, r.Threads, r.DynW)
+			perThreadPrev, perThread := prev.DynW/float64(prev.Threads), r.DynW/float64(r.Threads)
+			if perThreadPrev > 0 {
+				ratio := perThread / perThreadPrev
+				rep.add(ratio >= 0.5 && ratio <= 1.6, "D3 isolated DUT: dynamic power per busy thread is consistent: %.1f W at %d thread(s) vs %.1f W at %d (ratio %.2f, expected 0.5..1.6)",
+					perThread, r.Threads, perThreadPrev, prev.Threads, ratio)
+			}
 		}
+		// The legacy estimate is still exercised, and still only an estimate.
+		rep.add(r.Attributed, "S  shared host, %d busy thread(s): the legacy CPU-share estimate can be computed", r.Threads)
+		rep.add(r.ShareOwn >= 0.85, "S  shared host, %d busy thread(s): CPU share %.0f %% (>= 85 %% expected when nothing else runs)", r.Threads, 100*r.ShareOwn)
 	}
-	for _, r := range rep.Rows { // C
+	for _, r := range rep.Rows { // S: a second consumer, i.e. what a colocated load generator does
 		if r.Kind != "shared" {
 			continue
 		}
-		rep.add(r.ShareOwn+r.ShareOther <= 1.02, "C shares add up to at most 1: %.0f %% + %.0f %% = %.0f %%", 100*r.ShareOwn, 100*r.ShareOther, 100*(r.ShareOwn+r.ShareOther))
-		rep.add(r.Residual <= 0.15, "C the two consumers explain the busy time: %.0f %% is unaccounted for (limit 15 %%)", 100*r.Residual)
-		rep.add(r.AttrW+r.AttrOtherW <= math.Max(r.DynW, 0)*1.001+0.01, "C attributed to both (%.1f + %.1f W) does not exceed the dynamic power (%.1f W)", r.AttrW, r.AttrOtherW, r.DynW)
+		rep.add(r.ShareOwn+r.ShareOther <= 1.02, "S1 shared host: shares add up to at most 1: %.0f %% + %.0f %% = %.0f %%", 100*r.ShareOwn, 100*r.ShareOther, 100*(r.ShareOwn+r.ShareOther))
+		rep.add(r.Residual <= 0.15, "S1 shared host: the two consumers explain the busy time: %.0f %% is unaccounted for (limit 15 %%)", 100*r.Residual)
+		rep.add(r.AttrW+r.AttrOtherW <= math.Max(r.DynW, 0)*1.001+0.01, "S2 shared host: billed to both (%.1f + %.1f W) does not exceed the dynamic power (%.1f W)", r.AttrW, r.AttrOtherW, r.DynW)
 		for _, a := range alone {
 			if a.Threads == r.Threads && a.AttrW > 0 {
 				ratio := r.AttrW / a.AttrW
-				rep.add(ratio >= 0.75 && ratio <= 1.25, "C a second consumer does not change what %d thread(s) are billed: %.1f W alone, %.1f W shared (ratio %.2f, expected 0.75..1.25)", r.Threads, a.AttrW, r.AttrW, ratio)
+				rep.add(ratio >= 0.75 && ratio <= 1.25,
+					"S3 shared host: a neighbouring consumer (what Zrk is, colocated) shifts the estimate for %d thread(s) from %.1f W to %.1f W: %+.0f %% error, which is why shared-host energy is an estimate only",
+					r.Threads, a.AttrW, r.AttrW, 100*(ratio-1))
 			}
 		}
 	}
@@ -194,6 +223,10 @@ func (r Report) Print(w io.Writer) {
 	} else {
 		fmt.Fprintln(w, "\nsome checks did not pass: read the WARN lines before trusting energy figures from this machine")
 	}
+	fmt.Fprintln(w, "\nD* checks cover the isolated-DUT hardware path (package counters + paired idle baseline).")
+	fmt.Fprintln(w, "S* checks cover the shared-host estimate, where a colocated load generator shares the packages.")
+	fmt.Fprintln(w, "Neither establishes ABSOLUTE accuracy: synthetic CPU load cannot calibrate a counter.")
+	fmt.Fprintln(w, "For absolute accuracy, compare package energy against an external AC meter (README, \"Calibration\").")
 }
 
 // ------------------------------------------------------------------ measuring
@@ -260,7 +293,7 @@ func sleep(ctx context.Context, d time.Duration) {
 }
 
 type reading struct {
-	j          []uint64
+	j          sysmetrics.Reading
 	busy       float64
 	own, other float64
 }
@@ -302,7 +335,15 @@ func window(ctx context.Context, rapl *sysmetrics.RAPL, o Options, kind string, 
 	if ctx.Err() != nil {
 		return Phase{}, ctx.Err()
 	}
-	return Phase{Kind: kind, Threads: threads, Children: len(pids), Seconds: time.Since(t0).Seconds(), WindowJ: rapl.Joules(a.j, b.j),
+	delta, err := rapl.Delta(a.j, b.j)
+	if err != nil {
+		return Phase{}, err
+	}
+	seconds := delta.Seconds
+	if seconds <= 0 {
+		seconds = time.Since(t0).Seconds()
+	}
+	return Phase{Kind: kind, Threads: threads, Children: len(pids), Seconds: seconds, WindowJ: delta.PackageJ,
 		HostBusy: b.busy - a.busy, Own: b.own - a.own, Other: b.other - a.other}, nil
 }
 

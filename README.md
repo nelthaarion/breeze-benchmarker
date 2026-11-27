@@ -30,7 +30,27 @@ pinned Zrk v3.0.5 release from source with Zig 0.17 for the target architecture 
 Linux runner through Docker Desktop/WSL2; Zrk no longer provides current native Windows binaries. Copy `.env.example` to
 `.env` (`make setup` does) for optional settings.
 
-### On a native Linux host (needed for energy)
+### Two Linux machines (needed for an energy *measurement*)
+
+A single machine cannot measure an implementation's energy: the CPU package counters also count the load generator
+running on them. Put the load generator on its own machine and the framework, PostgreSQL and the measurement agent on
+the device under test:
+
+```sh
+# machine B - the device under test
+export BENCH_AGENT_TOKEN=$(openssl rand -hex 24)
+docker compose -f docker-compose.dut.yml up -d --build
+
+# machine A - orchestrator + Zrk
+export BENCH_DUT_HOST=10.0.0.7 BENCH_DUT_AGENT_URL=http://10.0.0.7:8100
+export BENCH_DUT_AGENT_TOKEN=<the same token>  DOCKER_HOST=ssh://bench@10.0.0.7
+docker compose -f docker-compose.yml -f docker-compose.isolated.yml \
+    --profile bench run --rm --no-deps runner run -mode full
+```
+
+Results are then marked `isolated_dut_hardware`. The full procedure, including what to verify, is in [Energy](#energy).
+
+### On a native Linux host (single machine; energy becomes an estimate)
 
 Only Docker is installed on the host: Engine with Compose v2 and BuildKit, plus `make` and `git`. PostgreSQL (the
 `postgres:18-alpine` service) and every language toolchain (the kit image of each implementation) come as images, so
@@ -43,9 +63,11 @@ make up                        # dashboard on :3000
 make bench                     # partial run (only new/changed/missing measurements)
 make bench-full                # remeasure everything
 ./single_run.sh frameworks/go/breeze  # benchmark one framework/ORM directory and merge results
-docker compose --profile bench run --rm --no-deps runner energycheck   # self-test of the energy model, host otherwise idle
+docker compose --profile bench run --rm --no-deps runner energycheck   # self-test of the energy measurement, host otherwise idle
 make export-file               # results/results.json, to serve on a dashboard on another machine (RESULTS_SOURCE=./results)
 ```
+
+On one machine every energy figure is published as `shared_host_estimate` and the dashboard says so wherever it appears.
 
 `scripts/linux-preflight.sh --require-energy` exits 1 unless the counters are readable from a container, and tells you when
 `docker-compose.power.yml` is needed (then run `make bench COMPOSE="docker compose -f docker-compose.yml -f docker-compose.power.yml"`).
@@ -82,6 +104,11 @@ make export-file               # results/results.json, to serve on a dashboard o
   The former `/concurrent` and `/large-json` routes were removed from the engine (spec, Zrk scripts, `large_items` setting), the contract and every implementation.
 * **Slim images everywhere**: Alpine / `-slim` build bases and a minimal runtime stage per language (`chainguard/static` for
   Go, Rust and Zig, `scratch` + the Dart runtime for Dart, a jlink-trimmed JRE on Alpine for Java, `alpine`/`debian-slim` otherwise).
+* **Energy** has its own window length and repetition count (`energy_duration_seconds`, default 30 s;
+  `energy_rounds`, default `max(rounds, 3)`) because the counters are coarse and a short window measures mostly noise.
+  Each measured window is bracketed by **paired idle baselines** (`idle_windows=2` per side, `idle_window_seconds=8`).
+  All of them are part of the fingerprint. Energy is measured honestly on one machine too, but only a **two-machine**
+  setup produces a hardware measurement rather than an estimate — see [Energy](#energy).
 
 ## Languages and implementations
 
@@ -283,14 +310,20 @@ invocation, then cuts every series to that Zrk process window by interpolation.
 | `cpu_percent`, `cpu_cores`, `cpu_time_per_request_us` | SUT cgroup via the Docker API | stats unreadable |
 | `memory_avg_mb`, `memory_peak_mb` | SUT cgroup working set | no sample in the window |
 | `allocs_per_request`, `alloc_bytes_per_request` | platform-injected stats port `:9100` | runtime without counters (Node) |
-| `avg_power_w`, `total_energy_j/wh`, `energy_per_request_j` | RAPL package counters, **host level** | RAPL unreadable (VMs, macOS/Windows) |
-| `attributed_power_w`, `attributed_energy_per_request_j` | RAPL minus the idle baseline, times the SUT's share of host CPU time (see [Energy](#energy)) | RAPL unreadable, no idle baseline, window too light |
-| `attributed_energy_per_operation_j` (ORM suite) | `attributed_energy_per_request_j` / `db_statements_per_request` | either input unavailable |
+| `package_energy_j`, `package_power_w` (also `total_energy_j/wh`, `avg_power_w`, `energy_per_request_j`) | **measurement**: RAPL `package-N` counters of the device under test | RAPL unreadable (VMs, macOS/Windows), counter error |
+| `idle_power_before_w`, `idle_power_after_w` | **measurement**: paired idle windows around the workload | fewer than the configured windows, or an unreadable counter |
+| `idle_energy_j`, `dynamic_package_energy_j`, `dynamic_package_power_w` | **derived**: package energy minus the paired idle baseline | baseline unstable (spread/drift), window below the baseline |
+| `energy_per_success_j`, `energy_per_1m_success_j` | **derived**: dynamic package energy / successful requests | no successes, or measurement quality `unavailable` |
+| `wall_energy_j`, `wall_power_w` | **measurement**: an independent external AC meter | no meter attached (never derived from CPU counters) |
+| `attributed_power_w`, `attributed_energy_per_request_j` | **estimate (deprecated)**: dynamic package energy × the SUT's share of DUT CPU time | no baseline, no cgroup CPU time, window too light |
+| `attributed_energy_per_operation_j` (ORM suite) | **estimate (deprecated)**: `attributed_energy_per_request_j` / `db_statements_per_request` | either input unavailable |
 | `db_statements_per_request` | `pg_stat_statements` (ORM suite) | audit off |
 
-Unavailable metrics carry a reason, are blank in CSV, and are never estimated or ranked. The raw RAPL rows (`avg_power_w`,
-`total_energy_j/wh`, `energy_per_request_j`) cover the whole CPU package (load generator, database, kernel, idle) and are not
-an implementation's own draw; the `attributed_*` rows are the platform's model of it (see [Energy](#energy)).
+Unavailable metrics carry a reason, are blank in CSV, and are never estimated or ranked. Every energy metric carries
+its **kind** (`measurement`, `derived`, `estimate`) and the **measurement quality** it was taken under; see
+[Energy](#energy). The package rows cover entire CPU packages — framework, kernel, and colocated dependencies — and
+are never a per-process figure. The `attributed_*` rows are an explicitly deprecated model of one, kept so earlier
+results stay comparable.
 Rankings use the median over rounds (CI and CV are shown). The **overall score** is the geometric mean of capacity
 relative to the best, within one suite, for implementations valid on every endpoint. Suites are never mixed.
 
@@ -313,76 +346,229 @@ relative to the best, within one suite, for implementations valid on every endpo
   was not the limiting factor. If `rate_ratio` is below 0.97, Zrk did not sustain the offered schedule (often because
   `-c` is too small); that round is marked `loadgen_bound`, its achieved throughput is only a lower bound, and its
   latency metrics are unavailable rather than being ranked from client-backpressured samples.
-* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 5, ORMs 6) is part of every result's fingerprint. Any change
-  that can alter a result (audit rules, how windows are cut, energy attribution, how closed-loop capacity is measured) must bump it:
-  partial mode then measures everything again instead of carrying over numbers from older logic.
+* **`methodVersion`** (`engine/internal/runner/reuse.go`, per suite: frameworks 7, ORMs 9) is part of every result's fingerprint. Any change
+  that can alter a result (audit rules, how windows are cut, how energy is measured, how closed-loop capacity is measured) must bump it:
+  partial mode then measures everything again instead of carrying over numbers from older logic. The **energy methodology
+  version** (`breeze-energy/3`, `engine/internal/energy`) is tracked separately and also enters the fingerprint, together
+  with the energy window length, repetitions and idle-baseline settings.
 
 ## Energy
 
-RAPL package counters (`/sys/class/powercap/intel-rapl:N/energy_uj`, microjoules, summed over packages, wrap-around handled
-with `max_energy_range_uj`) cover the **whole CPU package**: load generator, PostgreSQL, kernel and idle draw are all in them.
-So the platform reports an *attributed* figure next to the raw one:
+### What is measured
+
+The primary quantity is **DUT CPU package energy**: the RAPL `package-N` counters
+(`/sys/class/powercap/intel-rapl:N/energy_uj`, microjoules) of the machine running the system under test, summed over
+every physical CPU package, read at the start and end of the measured window. It is a hardware counter, not a model.
+
+It covers everything executing on those packages: the framework, the kernel's network and interrupt processing, and any
+colocated dependency such as PostgreSQL. It is **not** per-process energy (RAPL has no notion of a process) and it is
+**not** whole-server energy (disks, fans, NICs and PSU losses are outside the package domains).
+
+Domain handling:
+
+* every `package-N` domain is read and summed **exactly once**; multiple sockets are supported,
+* sub-domains (`core`, `uncore`, `dram`) are read and reported separately but never added to their parent,
+* `psys` is read and reported separately but never summed — it *contains* the packages,
+* the same package seen through a second control type (`intel-rapl-mmio:N`) is detected and not counted twice,
+* wrap-around is reconstructed per domain from `max_energy_range_uj`; a package whose wrap point is unknown is
+  **refused at startup** rather than silently contributing 0 J across a wrap,
+* a package that becomes unreadable mid-run is an error, not a silently dropped term.
+
+### Idle baseline and dynamic energy
+
+Around **every** measured window the platform measures idle windows immediately **before** and immediately **after** the
+workload, with the service and the database up and warm but no offered load. Nothing is stopped in between.
 
 ```
-attributed energy = (window energy - idle power x window length) x CPU share
-CPU share         = CPU time of the SUT container / CPU time all host CPUs spent working   (capped at 1)
+idle_power_w             = mean(idle windows before, idle windows after)
+idle_energy_j            = idle_power_w x window_seconds
+dynamic_package_energy_j = package_energy_j - idle_energy_j
+energy_per_success_j     = dynamic_package_energy_j / successful_requests
+energy_per_1m_success_j  = energy_per_success_j x 1e6
 ```
 
-* The **window** is the measured Zrk process window. Its separate 5 s warm-up is not sampled and is not included.
-* **Idle power** is the package power over 6 s with the implementation's container up and idle, measured during its audit and
-  stored with it.
-* **Host working time** is user + nice + system + irq + softirq + steal from `/proc/stat` (idle and iowait are not work).
-  For **ORMs** the PostgreSQL container's CPU time is added to the SUT's, because the database works on the ORM's behalf.
-* Divided by the successful requests of the window this is `attributed_energy_per_request_j` (the dashboard shows mJ, i.e.
-  J x 1000); `attributed_power_w` is the attributed energy per second. ORMs also get `attributed_energy_per_operation_j` =
-  per request / database statements per request.
-* A window that used no more energy than the idle baseline cannot be attributed (the load was too light): the metrics are
-  *n/a* with that reason, never estimated.
+The baseline is **rejected** — and the derived metrics reported `n/a` with the reason — when the windows spread more than
+`idle_max_spread` (default 10 %), when the before and after sides drift apart by more than `idle_max_drift`
+(default 7 %), when the machine is not actually idle (> 0.5 busy cores), or when either side is missing. An invalid
+baseline is never silently replaced by zero. Raw package counters remain available: they are facts.
 
-It is a **model, not a wattmeter**: CPU time is assumed to be a fair key for dynamic power; only the CPU package is covered
-(no DRAM, disks, NIC, PSU); kernel work outside the container's CPU accounting is left unattributed (the share is
-conservative). Compare implementations of one run on one machine; do not compare absolute joules between machines.
+Defaults: `idle_windows=2` per side, `idle_window_seconds=8`, so a measured round costs ~32 s of extra idle measurement.
+Idle measurement happens **outside** the measured window, so it cannot affect any performance number, and it is skipped
+entirely when energy is unavailable.
 
-**Requirements.** Native Linux (not Docker Desktop, WSL2, macOS or most VMs / cloud instances) with Intel or AMD RAPL through
-`powercap`, and the runner as root (since Linux 5.10 the counters are root-only). Where they are missing, the energy metrics
-are *n/a* with the reason, the energy columns and metric tabs are left out of the tables and the comparison, and everything
-else is measured normally. The runner logs `power/energy metrics disabled` with the reason at start-up, and `results.json`
-records `environment.power_available` / `power_reason`.
-On most bare-metal Linux hosts the counters are already visible inside the runner container; if the runner still logs
-`power/energy metrics disabled` although the host has RAPL, bind-mount them with the optional override
-`docker-compose.power.yml` (it mounts `/sys/class/powercap` and `/sys/devices/virtual/powercap` read-only):
+### Measurement quality — the most important field
+
+| quality | what it means |
+|---|---|
+| `isolated_dut_hardware` | the load generator ran on a **separate physical machine**; the DUT's counters were read through `benchd agent`; every validity check passed. The only topology whose figures are hardware measurements of the workload. |
+| `shared_host_estimate` | Zrk and the system under test shared the measured CPU packages, so the counters include the load generator. Comparable within one run; **not** a measurement of an implementation's energy. |
+| `unavailable` | no counters, an unstable baseline, no successful requests, a throttled SUT, a misaligned window, or a load-generator-limited level. |
+
+Results of different quality are **never ranked against each other** and never pooled: the quality is part of the
+environment signature, so a partial run cannot mix them either. The quality is decided by the *topology*, not by how good
+the numbers look — flawless-looking numbers on a shared host are still an estimate.
+
+### Validity checks
+
+Each measured window records the outcome of: native Linux on the DUT, readable RAPL package counters, cgroup v2
+availability, baseline stability, successful-request count, error rate, load-generator saturation, SUT cgroup throttling
+(`cpu.stat` `nr_throttled` / `throttled_usec`), measurement-window alignment (the energy samples must cover the load
+generator's window within 5 %), and background CPU activity on the DUT. They are stored under
+`round.energy.validity` and the first failure becomes `round.energy.unavailable_reason`.
+
+A **load-generator-limited** level never produces an efficiency figure: `energy_per_success_j` and the legacy
+`attributed_*` aggregates are withheld with the reason, because they would measure Zrk.
+
+### cgroup v2 accounting (diagnostics, not energy)
+
+The agent reads `cpu.stat` (`usage_usec`, `user_usec`, `system_usec`, `nr_periods`, `nr_throttled`, `throttled_usec`),
+`memory.current`, `memory.stat` and `cgroup.procs` for the SUT and, in the ORM suite, for PostgreSQL — all of which
+already include every descendant process. They explain *where* the CPU time went and are reported next to the hardware
+energy. They are **never** used as an energy measurement: equal CPU time is not equal energy. Kernel IRQ/softirq work and
+host-side network processing stay inside the DUT package measurement where they belong.
+
+### Deprecated: estimated process attribution
+
+The pre-v3 figure is retained under its original keys, explicitly labelled an estimate:
+
+```
+attributed_energy_j = dynamic_package_energy_j x (SUT cgroup CPU time / DUT busy CPU time)   (capped at 1)
+```
+
+It is a model. CPU time is not energy, and on a shared host its denominator contains the load generator, so the value
+depends on how busy Zrk happened to be. `benchd energycheck` quantifies that error (the `S3` check).
+
+### Whole-server energy
+
+Reported **only** when an independent external AC meter is attached and validated: a wall-socket meter, a smart PDU
+outlet or a BMC sensor answering `GET` with `{"power_w": 142.5, "energy_j": 918273.4}` (or `energy_wh`). Configure with
+`BENCH_POWER_METER_URL` (optionally `BENCH_POWER_METER_TOKEN`, `BENCH_POWER_METER_NAME`) on the device under test. A
+cumulative counter is preferred over integrating sampled power, and the result records which was used. Whole-server
+energy is **never** derived from the CPU counters.
+
+### Running it on two machines (the accurate topology)
+
+**Machine B — the device under test.** Framework, PostgreSQL, the measurement agent. No load generator, no orchestrator.
+
+```sh
+# on machine B, as a user who can run Docker; the agent itself runs as root to read the counters
+git clone <this repository> && cd breeze-benchmarker
+export BENCH_AGENT_TOKEN=$(openssl rand -hex 24)        # keep it: machine A needs the same value
+docker compose -f docker-compose.dut.yml up -d --build
+curl -fsS http://127.0.0.1:8100/health                  # {"status":"ok","api_version":1}
+curl -fsS -H "Authorization: Bearer $BENCH_AGENT_TOKEN" http://127.0.0.1:8100/v1/host | head -c 400
+```
+
+The last call must report `"rapl_available": true` and one or more `package-N` domains. If it does not, read
+`rapl_reason`: on most hosts the fix is that the counters are root-only (the compose file already runs the agent as
+root) or that this is a VM without RAPL.
+
+Allow machine A to reach `8100` (agent), `5432` (PostgreSQL) and `8080`/`9100` (the SUT containers the runner will
+start here). Keep them on a private link — none of these ports belong on the internet.
+
+**Machine A — orchestrator and load generator.** Zrk, the benchmark control plane, nothing else.
+
+```sh
+# on machine A
+git clone <this repository> && cd breeze-benchmarker
+export BENCH_DUT_HOST=10.0.0.7                              # machine B
+export BENCH_DUT_AGENT_URL=http://10.0.0.7:8100
+export BENCH_DUT_AGENT_TOKEN=<the token from machine B>
+export DOCKER_HOST=ssh://bench@10.0.0.7                     # SUT containers are built and run on B
+ssh bench@10.0.0.7 true                                     # key-based login must already work
+
+docker compose -f docker-compose.yml -f docker-compose.isolated.yml \
+    --profile bench run --rm --no-deps runner run -mode full
+```
+
+`--no-deps` matters: PostgreSQL runs on machine B, so machine A must not start one of its own.
+
+At start-up the runner logs `isolated DUT measurement` with the agent URL, the DUT's hostname, CPU model and package
+count. If it logs `energy will be measured on the machine that also runs the load generator` instead, the agent was not
+reachable and the run will be marked `shared_host_estimate` — the performance numbers are still valid.
+
+Verify afterwards:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint cat runner /results/results.json \
+  | python3 -c 'import json,sys; e=json.load(sys.stdin)["energy"]; print(e["quality"], e["dut_host"], e["loadgen_host"], e["rapl_domains"])'
+# isolated_dut_hardware dut-01 loadgen-01 ['package-0', 'package-0/dram', 'package-1']
+```
+
+**Energy-specific run settings** (all part of the result fingerprint, so changing one re-measures):
+
+```sh
+... runner run -mode full \
+    -energy-duration 60 -energy-rounds 5 -idle-windows 3 -idle-window-seconds 10
+```
+
+**Single-machine fallback.** Everything still works on one machine — `make bench` as before. The energy figures are then
+published as `shared_host_estimate` and the dashboard says so on every list that shows them.
+
+### Requirements
+
+Native Linux on the **device under test** (not Docker Desktop, WSL2, macOS or most VMs / cloud instances) with Intel or
+AMD RAPL through `powercap`, cgroup v2, and the agent as root (since Linux 5.10 the counters are root-only). Where they
+are missing, the energy metrics are *n/a* with the reason, the energy columns and metric tabs are left out of the tables
+and the comparison, and everything else is measured normally. `results.json` records `environment.power_available`,
+`power_reason` and the whole `energy` block.
+
+On a single-machine run the counters are usually already visible inside the runner container; if the runner logs
+`power/energy metrics disabled` although the host has RAPL, bind-mount them with `docker-compose.power.yml`:
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm runner run
 ```
 
-**Check before a long run** (on the benchmark host):
+**Check before a long run** (on the device under test):
 
 ```sh
 ls /sys/class/powercap/                                # one intel-rapl:N per CPU package
+cat /sys/class/powercap/intel-rapl:0/name              # package-0
 sudo cat /sys/class/powercap/intel-rapl:0/energy_uj    # a number; run it twice, it must grow
-docker run --rm alpine cat /sys/class/powercap/intel-rapl:0/energy_uj   # what a container (the runner) sees
+mount | grep cgroup2                                   # cgroup v2 must be mounted
 ```
 
-**Self-test of the model** (`benchd energycheck`, about two minutes; needs the host otherwise idle and at least 2 logical CPUs
-for its last phase). It burns known CPU loads and checks, with the same function the benchmark uses (`runner.AttributeEnergy`):
+### Self-test: `benchd energycheck`
 
-* **idle**: three windows of nothing give the baseline; its spread must stay under 10 % and the host must be quiet (< 0.3 busy CPUs),
-* **A, zero load**: a window with no load attributes (almost) nothing,
-* **B, load**: attributed power grows with the number of busy threads, and with nothing else running the CPU share is >= 85 %,
-* **C, a neighbour**: the same load next to child processes that burn CPU: the two shares add up to at most 100 %, at most 15 %
-  of the busy time is unaccounted for, what is billed to both never exceeds the dynamic power, and what is billed to the first
-  consumer stays within 0.75..1.25 of what it was billed alone.
+About two minutes; needs the host otherwise idle and at least 2 logical CPUs for its last phase. It burns known CPU
+loads and reports two separate groups of checks:
+
+* **`D*` — isolated DUT, the hardware path.** The idle baseline is steady and the host is quiet; dynamic package energy
+  rises with the number of busy threads; dynamic power per busy thread stays consistent; a zero-load window produces
+  (almost) no dynamic energy.
+* **`S*` — shared host, the legacy estimate.** The shares of two consumers add up to at most 1 and explain the busy time;
+  what is billed to both never exceeds the dynamic power; and the check **reports the error** a neighbouring consumer
+  (exactly what a colocated Zrk is) introduces into the estimate.
 
 ```sh
-docker compose --profile bench run --rm --no-deps runner energycheck          # same files as a benchmark run sees
-# if the runner cannot see the counters, add the override:  docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm --no-deps runner energycheck
-# or, on the host with a built binary:  sudo benchd energycheck -seconds 8 -max-threads 4
+docker compose --profile bench run --rm --no-deps runner energycheck
+# on the device under test with a built binary:  sudo benchd energycheck -seconds 8 -max-threads 4
 ```
 
 Exit code 0 = every check passed, 1 = some `WARN` lines (do not trust energy figures from this machine until they are
-understood), 2 = it cannot run (no RAPL: the reason is printed). It is a plausibility check of the model, not a calibration
-against a wattmeter: for that, compare `total_energy_j` of an idle and a loaded run with a wall-socket meter.
+understood), 2 = it cannot run (no RAPL: the reason is printed).
+
+**Synthetic CPU load cannot establish absolute accuracy.** `energycheck` shows the plumbing is consistent, nothing more.
+
+### Calibration against an external meter
+
+If you have a wall-socket meter, a metered PDU outlet or a BMC power sensor, validate the counters like this:
+
+1. Attach the meter to the **device under test** only and expose it at `BENCH_POWER_METER_URL`. Confirm one reading:
+   `curl -fsS -H "Authorization: Bearer $BENCH_POWER_METER_TOKEN" "$BENCH_POWER_METER_URL"`.
+2. With the machine idle and the services up, record 10 minutes of both: the meter's energy and `package_energy_j` from
+   `benchd agent` (`/v1/idle?seconds=60` repeated). Note the difference — it is the non-CPU floor of the machine
+   (disks, fans, PSU losses, DRAM outside the `dram` domain). It should be roughly constant.
+3. Run a fixed-rate benchmark long enough to move the meter well above its resolution (`-energy-duration 300`).
+4. Compare **deltas, not absolutes**: `wall_energy_j - idle_wall_energy_j` against `dynamic_package_energy_j`. On a
+   typical server the package should account for a large but clearly sub-unity fraction of the dynamic wall energy; a
+   stable ratio across load levels means the counters track real work. A ratio above 1, or one that changes sign or
+   drifts with load, means the package counters are not usable on that machine.
+5. Record the ratio with the run. It is a property of the machine, not of an implementation, and it does **not** license
+   scaling RAPL numbers into whole-system energy — report the meter's own figures for that.
+
+Compare implementations of one run on one machine; do not compare absolute joules between machines.
 
 ## Same queries (ORMs)
 
@@ -461,12 +647,19 @@ theme (toggle in the header; the system setting applies until you choose).
 * The nav and charts keep working across Breeze's SPA page swaps.
 
 `make export-file` writes `results/results.json`; `benchd export` re-renders it from the stored results (for example after
-upgrading the dashboard). The file layout is versioned (`"schema": 1`).
+upgrading the dashboard). The file layout is versioned (`"schema": 3`); the dashboard refuses a file it does not
+understand rather than rendering it wrongly.
 
 ## Runner CLI and API
 
 `benchd run [flags]` (one-shot; what `make bench` runs) · `benchd export` · `benchd validate -all | -kind -language -dir` ·
-`benchd serve` (the optional API).
+`benchd plan` · `benchd energycheck` · `benchd serve` (the optional API) ·
+`benchd agent` (**on the device under test**: serves that machine's RAPL, `/proc/stat` and cgroup v2 counters to the
+orchestrator; needs `BENCH_AGENT_TOKEN` and root).
+
+Agent routes (bearer token required except `/health`): `GET /health` · `GET /v1/host` (CPU, packages, RAPL domains,
+cgroup v2 availability, methodology) · `GET /v1/sample?sut=NAME&db=NAME` · `GET /v1/idle?seconds=S&sut=NAME`.
+The orchestrator refuses an agent whose protocol version or energy methodology differs from its own.
 
 API (selection; token required for all but `/health`): `GET /api/v1/{health,endpoints,languages,frameworks,orms}` ·
 `POST /validate` · `POST /rescan` · `POST /runs` · `GET /runs[?status=&limit=]` · `GET /runs/{id}[?suite=]` · `/status` ·
@@ -479,6 +672,14 @@ Unknown run fields are rejected. One run at a time.
 `make test` runs `go vet` and the engine's unit tests in the Go image: statistics, the contract and its checkers (random
 inputs, canned answers rejected), Zrk JSON/HdrHistogram/NDJSON parsing and wrk Lua API-compatible workload generation, the probe client, lint, staging, discovery, plan
 fingerprints and SQL cheating detection, sampler interpolation, window metric maths, ranking, export and the API.
+
+**Energy tests** (`internal/sysmetrics`, `internal/energy`, `internal/dut`, `internal/runner`): RAPL counter wrap-around
+per domain, multiple CPU packages, parent/child and `psys` double-count prevention, the same package seen through a
+second control type, counter read errors and a missing wrap point, cgroup v2 `cpu.stat` parsing including throttling,
+paired-baseline estimation and its stability gate, invalid and unstable baselines, zero successful requests,
+load-generator-limited and throttled rounds, measurement-window alignment, energy metric serialisation, snapshot and
+fingerprint invalidation, remote-versus-shared-host quality classification (a real `dut.Agent` over a real HTTP server
+read by a real `dut.Remote`), external-meter handling, and the dashboard's labels and warnings.
 `make lint` validates every implementation against its kit (no Docker socket or database needed).
 `make verify KIND=... LANGUAGE=... DIR=...` is the full contribution check (see "Contribution gate").
 
@@ -499,7 +700,9 @@ with reduced motion), the theme toggle, language-filtered medals and the energy 
 make a synthetic one so no benchmark has to run (**every number in it is invented; never publish it**):
 
 ```sh
-cd engine && go run ./cmd/mockresults -out ../results-mock            # add -power=false to mimic a host without RAPL
+cd engine && go run ./cmd/mockresults -out ../results-mock            # isolated DUT, hardware energy
+#   add -shared-host to mimic a run whose load generator shared the measured packages (estimates)
+#   add -power=false  to mimic a host without RAPL
 cd ../dashboard && go run . ../results-mock/results.json              # serves on :3000
 pip install playwright && playwright install chromium
 RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py     # MODE=nopower for the file without energy
@@ -507,13 +710,26 @@ RESULTS=results-mock/results.json MODE=power python dashboard/tests/ui_test.py  
 
 ## Limitations
 
-* One host: load generator, SUT and PostgreSQL share a machine and, by default, all of its cores; keep the host quiet
+* **Single-machine runs cannot measure an implementation's energy.** With the load generator on the SUT's machine the
+  RAPL package counters include Zrk, so those results are published as `shared_host_estimate` and are never ranked
+  against isolated-DUT measurements. Use the two-machine setup in [Energy](#energy) for a hardware measurement.
+* In the isolated topology the SUT's ports must be **published on the device under test** so the orchestrator can reach
+  them. `benchnet` on that machine is therefore not `internal`, which weakens the "benchmarked code has no network" part
+  of the sandbox to "no network if the DUT has none". Firewall the DUT, or keep the single-machine topology when that
+  guarantee matters more than energy accuracy.
+* One host (single-machine mode): load generator, SUT and PostgreSQL share a machine and, by default, all of its cores; keep the host quiet
   (or pin cores with `BENCH_SUT_CPUSET` / `BENCH_LOADGEN_CPUSET` to separate them).
 * This benchmark intentionally uses Zrk HTTP/1.1. Zrk supports HTTP/2 and HTTP/3, but HTTP/3 is experimental; protocol changes
   would change the benchmark contract. Lua request generation costs CPU on the load-generator side and is recorded in
   `workload.thread_share`.
-* Energy is modelled, needs native Linux with readable RAPL and is only comparable within one run on one machine (see
-  [Energy](#energy)); on Docker Desktop it is simply not available.
+* Energy needs native Linux with readable RAPL on the device under test and is only comparable within one run on one
+  machine (see [Energy](#energy)); on Docker Desktop it is simply not available. Even an isolated-DUT measurement covers
+  the **CPU packages**, not the whole server: whole-server figures require an external AC meter.
+* The idle baseline assumes the machine's idle draw during the workload equals the mean of the windows measured just
+  before and just after it. That is a model. It is the weakest remaining assumption in the derived metrics, which is
+  why the raw package counters are always published next to them and why the stability gate is strict.
+* Energy measurement adds roughly `2 x idle_windows x idle_window_seconds` (default ~32 s) per measured round. It runs
+  outside the measured window and cannot affect a performance number, and it is skipped when energy is unavailable.
 * `≥` on a capacity means Zrk was the bottleneck: the number is a floor. If it shows up often, give the load generator more
   CPU (`BENCH_LOADGEN_CPUSET`) or increase its thread count / connection count.
 * Zrk records wire timeouts in the latency histogram by default as well as counting them as errors; failed HTTP status

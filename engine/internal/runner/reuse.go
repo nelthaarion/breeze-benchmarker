@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"benchplatform/internal/config"
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
 	"benchplatform/internal/spec"
 )
@@ -42,9 +43,15 @@ import (
 //
 // Frameworks 6 / ORMs 7: persist native p90 alongside p50/p99 for every measured round.
 // Invalidate old fingerprints so partial mode cannot retain results without p90.
+//
+// Frameworks 7 / ORMs 9 (energy methodology 3): the energy measurement was redesigned. The primary
+// quantity is the DUT's CPU package energy read from hardware counters, every window gets its own
+// paired before/after idle baseline with a stability gate, the measurement quality and topology are
+// recorded, and the old CPU-time-share attribution is demoted to a labelled estimate. Results taken
+// with the previous methodology cannot be mixed with these, so every stored fingerprint is invalidated.
 const (
-	frameworkMethodVersion = 6
-	ormMethodVersion       = 8
+	frameworkMethodVersion = 7
+	ormMethodVersion       = 9
 )
 
 // methodVersionOf is the method version of a suite's results.
@@ -75,6 +82,12 @@ func settingsSignature(cfg model.RunConfig, sqlMode, kind string) string {
 	fmt.Fprintf(h, "threads=%d|duration=%d|rounds=%d|capacity_rounds=%d|levels=%v|cooldown=%d|zrk_warmup=%d|payload=%d|max_err=%g|probe=%d|audit=%d",
 		threads, cfg.DurationSec, cfg.Rounds, cfg.CapacityRounds, cfg.LoadLevels, cooldown, warmupSec,
 		cfg.PayloadValues, cfg.MaxErrorRate, probe, cfg.AuditCases)
+	// Energy settings change what an energy number means (how long the window is, how many
+	// repetitions average out the noise, how the idle baseline is established and how strict its
+	// stability gate is), so a stored result taken under other settings must not be reused.
+	fmt.Fprintf(h, "|energy_method=%s|energy_duration=%d|energy_rounds=%d|idle_windows=%d|idle_window=%d|idle_spread=%g|idle_drift=%g",
+		energy.Name, cfg.EnergyDuration(), cfg.EnergyRoundCount(), cfg.IdleWindows, cfg.IdleWindowSec,
+		cfg.IdleMaxSpread, cfg.IdleMaxDrift)
 	if kind == config.KindORM {
 		fmt.Fprintf(h, "|sql=%s|driver=orm-direct-v1|concurrency=%d", sqlMode, cfg.ConnectionsFor(kind)[0])
 	}

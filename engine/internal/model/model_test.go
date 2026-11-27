@@ -1,6 +1,10 @@
 package model
 
-import "testing"
+import (
+	"testing"
+
+	"benchplatform/internal/energy"
+)
 
 func TestNormalizeDefaultsToPartialModeAndScalesThreads(t *testing.T) {
 	var c RunConfig
@@ -80,6 +84,133 @@ func TestEnvironmentSignature(t *testing.T) {
 	var none *Environment
 	if none.Signature(true) != "" {
 		t.Fatal("unknown environment has no signature")
+	}
+}
+
+// Results measured with an isolated load generator and results measured on a shared host are
+// different experiments. They must never be pooled, reused for one another or ranked together.
+func TestEnergyTopologyIsPartOfTheEnvironmentSignature(t *testing.T) {
+	isolated := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000,
+		EnergyMethodology: energy.Name, EnergyQuality: energy.QualityIsolatedDUT,
+		DUTHost: "dut-01", DUTCPUModel: "cpu", CPUPackages: 2, LoadgenIsolated: true, LoadgenHost: "loadgen-01"}
+
+	shared := *isolated
+	shared.EnergyQuality, shared.LoadgenIsolated, shared.DUTHost = energy.QualitySharedHost, false, "loadgen-01"
+	if isolated.Signature(false) == shared.Signature(false) {
+		t.Fatal("an isolated-DUT run and a shared-host run must not share a signature")
+	}
+
+	otherDUT := *isolated
+	otherDUT.DUTHost = "dut-02"
+	if isolated.Signature(false) == otherDUT.Signature(false) {
+		t.Fatal("measuring a different machine is a different experiment")
+	}
+
+	otherMethodology := *isolated
+	otherMethodology.EnergyMethodology = "breeze-energy/2"
+	if isolated.Signature(false) == otherMethodology.Signature(false) {
+		t.Fatal("a different energy methodology must invalidate the signature")
+	}
+
+	withMeter := *isolated
+	withMeter.ExternalMeter = "lab PDU"
+	if isolated.Signature(false) == withMeter.Signature(false) {
+		t.Fatal("attaching an external meter changes what is reported")
+	}
+
+	// It applies to the ORM signature too.
+	if isolated.Signature(true) == shared.Signature(true) {
+		t.Fatal("the ORM signature must also separate the topologies")
+	}
+}
+
+func TestEnergySettingsAreValidatedAndDefaulted(t *testing.T) {
+	var c RunConfig
+	if err := c.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.EnergyDurationSec != 30 || c.IdleWindows != 2 || c.IdleWindowSec != 8 {
+		t.Fatalf("energy defaults: duration=%d idle_windows=%d idle_window=%d", c.EnergyDurationSec, c.IdleWindows, c.IdleWindowSec)
+	}
+	if c.EnergyRoundCount() < 3 {
+		t.Fatalf("energy needs repetitions to average out counter noise, got %d", c.EnergyRoundCount())
+	}
+	if c.EnergyDuration() != 30 {
+		t.Fatalf("energy window %d", c.EnergyDuration())
+	}
+	if p := c.BaselinePolicy(); p.MinWindowsPerSide != 2 || p.MaxSpreadRatio <= 0 || p.MaxDriftRatio <= 0 {
+		t.Fatalf("baseline policy %+v", p)
+	}
+	for _, bad := range []RunConfig{
+		{EnergyDurationSec: 5}, {EnergyDurationSec: 99999}, {EnergyRounds: 500},
+		{IdleWindows: 99}, {IdleWindowSec: 1}, {IdleMaxSpread: 2}, {IdleMaxDrift: -1},
+	} {
+		if err := bad.Normalize(); err == nil {
+			t.Errorf("%+v should not validate", bad)
+		}
+	}
+}
+
+// A run that does not ask for energy settings must still fall back to the plain duration.
+func TestEnergyDurationFallsBackToTheMeasurementDuration(t *testing.T) {
+	c := RunConfig{DurationSec: 45}
+	if c.EnergyDuration() != 45 {
+		t.Fatalf("without an explicit energy duration the normal one is used, got %d", c.EnergyDuration())
+	}
+	if c.EnergyRoundCount() != 0 {
+		t.Fatalf("rounds fall through too, got %d", c.EnergyRoundCount())
+	}
+}
+
+func TestMetricKindsSeparateMeasurementsFromEstimates(t *testing.T) {
+	if KindOf(MPackageJ) != KindMeasurement {
+		t.Fatal("package energy is read from hardware")
+	}
+	if KindOf(MDynPackageJ) != KindDerived || KindOf(MEnergyPerSuccess) != KindDerived {
+		t.Fatal("anything that subtracts the baseline is derived")
+	}
+	for _, k := range []string{MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp} {
+		if KindOf(k) != KindEstimate {
+			t.Errorf("%s is the deprecated CPU-share estimate", k)
+		}
+	}
+	if KindOf(MThroughput) != KindMeasurement {
+		t.Fatal("non-energy metrics default to measurement")
+	}
+	if IsEnergyMetric(MThroughput) || !IsEnergyMetric(MEnergyPerSuccess) {
+		t.Fatal("IsEnergyMetric must identify exactly the energy keys")
+	}
+}
+
+func TestEveryEnergyMetricHasAUnitAndIsOrdered(t *testing.T) {
+	for _, k := range []string{MPackageJ, MPackageW, MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ,
+		MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M, MWallEnergyJ, MWallPowerW} {
+		if Units[k] == "" {
+			t.Errorf("%s has no unit", k)
+		}
+		if !IsMetric(k) {
+			t.Errorf("%s is not recognised as a metric", k)
+		}
+		found := false
+		for _, o := range MetricOrder {
+			found = found || o == k
+		}
+		if !found {
+			t.Errorf("%s is missing from MetricOrder, so it would never be exported", k)
+		}
+	}
+}
+
+func TestUnmeasuredEnergyCarriesTheReasonAndNoValues(t *testing.T) {
+	em := Unmeasured("no powercap", energy.QualityUnavailable)
+	if em.Quality != energy.QualityUnavailable || em.Unavailable != "no powercap" {
+		t.Fatalf("%+v", em)
+	}
+	if em.PackageEnergyJ != 0 || em.DynamicPackageJ != 0 || em.Source != EnergySourceNone {
+		t.Fatalf("an unmeasured record must carry no numbers: %+v", em)
+	}
+	if em.Methodology != energy.Name {
+		t.Fatalf("even an unavailable record states the methodology, got %q", em.Methodology)
 	}
 }
 

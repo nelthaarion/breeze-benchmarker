@@ -23,6 +23,11 @@ const label = "benchplatform.sut=1"
 type Docker struct {
 	hc                            *http.Client
 	Network, CPUs, Memory, CPUSet string
+	// PublishBind is the interface the SUT's ports are published on. It is only set in the isolated
+	// topology, where the orchestrator lives on another machine and cannot resolve the container
+	// name on the device under test's network. Empty means nothing is published, which keeps the
+	// same-host sandbox exactly as it was: the SUT is reachable only from the internal network.
+	PublishBind string
 }
 
 func NewDocker(sock string) *Docker {
@@ -160,6 +165,10 @@ func (d *Docker) Run(ctx context.Context, name, image string, env map[string]str
 	if d.CPUSet != "" {
 		args = append(args, "--cpuset-cpus", d.CPUSet)
 	}
+	if d.PublishBind != "" {
+		// Only the contract port and the platform's stats port, on one named interface.
+		args = append(args, "-p", d.PublishBind+":8080:8080", "-p", d.PublishBind+":9100:9100")
+	}
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
@@ -268,6 +277,20 @@ func (d *Docker) Info(ctx context.Context) (Info, error) {
 	var i Info
 	err = json.Unmarshal([]byte(out), &i)
 	return i, err
+}
+
+// ContainerID resolves a container name to its full id. The cgroup directory of a container is
+// named after the id, not the name, so the agent needs this to find it.
+func (d *Docker) ContainerID(ctx context.Context, name string) (string, error) {
+	out, err := d.cli(ctx, "container", "inspect", "--format", "{{.Id}}", name)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(out)
+	if id == "" {
+		return "", fmt.Errorf("docker reported no id for container %q", name)
+	}
+	return id, nil
 }
 
 // FindContainer returns the id of the running container of a Compose service ("" if there is none).

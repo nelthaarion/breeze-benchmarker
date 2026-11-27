@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"benchplatform/internal/config"
+	"benchplatform/internal/dut"
+	"benchplatform/internal/energy"
 	"benchplatform/internal/lint"
 	"benchplatform/internal/model"
 	"benchplatform/internal/platform"
@@ -41,17 +43,77 @@ import (
 )
 
 type Runner struct {
-	P          platform.Config
-	D          *sysmetrics.Docker
-	Reg        *config.Registry
-	St         *store.Store
-	RAPL       *sysmetrics.RAPL // nil when unavailable
-	RAPLReason string
-	DB         *sqlaudit.DB
-	Canon      *sqlaudit.File // canonical SQL; nil if it could not be prepared
-	CanonErr   string
-	Log        *slog.Logger
-	dbCont     string // PostgreSQL container id, looked up once (its CPU time is part of an ORM's energy)
+	P   platform.Config
+	D   *sysmetrics.Docker
+	Reg *config.Registry
+	St  *store.Store
+
+	// DUT is the measurement source of the device under test. In the isolated topology it is a
+	// client of the agent running on the other machine; otherwise it reads this machine, and every
+	// energy result it produces is marked `shared_host_estimate` because Zrk runs here too.
+	DUT         dut.Source
+	DUTInfo     dut.HostInfo
+	LoadgenHost string // identity of the machine that generates load
+	MeterName   string // external AC power meter, "" when none is attached
+
+	DB       *sqlaudit.DB
+	Canon    *sqlaudit.File // canonical SQL; nil if it could not be prepared
+	CanonErr string
+	Log      *slog.Logger
+	dbCont   string // PostgreSQL container id, looked up once (its CPU time is a diagnostic for ORM runs)
+}
+
+// energyAvailable reports whether hardware energy counters can be read on the DUT.
+func (r *Runner) energyAvailable() bool { return r.DUT != nil && r.DUTInfo.RAPLAvailable }
+
+// energyReason explains why energy is unavailable ("" when it is available).
+func (r *Runner) energyReason() string {
+	switch {
+	case r.DUT == nil:
+		return "no device-under-test measurement source is configured"
+	case !r.DUTInfo.RAPLAvailable:
+		return r.DUTInfo.RAPLReason
+	default:
+		return ""
+	}
+}
+
+// isolated reports whether the load generator runs on a different machine than the one measured.
+func (r *Runner) isolated() bool { return r.DUT != nil && r.DUT.Isolated() }
+
+// measuredSeconds is the length of one measured window.
+//
+// Matched fixed-rate levels are the energy-efficiency comparison, and energy needs a longer window
+// than latency does: the counters are coarse and the idle baseline has to be re-established around
+// every workload. So when energy is being collected, fixed-rate runs use the energy window length.
+// Capacity runs keep the normal duration: finding the throughput ceiling is a different question and
+// a separate energy category.
+func (r *Runner) measuredSeconds(cfg model.RunConfig, rate int) int {
+	if rate > 0 && r.energyAvailable() {
+		return cfg.EnergyDuration()
+	}
+	return cfg.DurationSec
+}
+
+// fixedRounds is how many repetitions each fixed-rate level gets. Energy averages out over
+// repetitions, so an energy run takes more of them.
+func (r *Runner) fixedRounds(cfg model.RunConfig) int {
+	if r.energyAvailable() {
+		return cfg.EnergyRoundCount()
+	}
+	return cfg.Rounds
+}
+
+// bestQuality is the best measurement quality this runner's topology can produce.
+func (r *Runner) bestQuality() energy.Quality {
+	switch {
+	case !r.energyAvailable():
+		return energy.QualityUnavailable
+	case r.isolated():
+		return energy.QualityIsolatedDUT
+	default:
+		return energy.QualitySharedHost
+	}
 }
 
 // session is one running container of one implementation.
@@ -155,7 +217,7 @@ func (r *Runner) resolve(cfg model.RunConfig) ([]*config.Implementation, error) 
 
 func (r *Runner) stagesFor(cfg model.RunConfig, impl *config.Implementation) int {
 	eps := len(spec.BySuite(impl.Kind, cfg.Endpoints)) * len(cfg.ConnectionsFor(impl.Kind))
-	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*cfg.Rounds) // build + audit + Zrk runs
+	return 2 + eps*(cfg.CapacityRounds+len(cfg.LoadLevels)*r.fixedRounds(cfg)) // build + audit + Zrk runs
 }
 
 func (r *Runner) newResult(impl *config.Implementation) *model.IntegrationResult {
@@ -521,7 +583,14 @@ func (r *Runner) withSession(ctx context.Context, run *model.Run, impl *config.I
 		return err
 	}
 
-	s := &session{run: run, impl: impl, ir: ir, suite: impl.Kind, cname: cname, addr: cname + ":8080", stats: cname + ":9100",
+	// Same-host topology: reach the SUT by its container name on the shared internal network.
+	// Isolated topology: the container was created on the device under test, so it is reached at
+	// that machine's address on the ports the runner asked Docker to publish there.
+	host := cname
+	if r.P.SUTHost != "" {
+		host = r.P.SUTHost
+	}
+	s := &session{run: run, impl: impl, ir: ir, suite: impl.Kind, cname: cname, addr: host + ":8080", stats: host + ":9100",
 		sqlMode: r.sqlMode(run.Config), sqlProblems: map[string][]string{}, canon: map[string][]sqlaudit.Canon{}}
 	if r.Canon != nil {
 		s.canon = r.Canon.Endpoints
@@ -589,24 +658,55 @@ func (r *Runner) watchdog(ctx context.Context, cname string, cancel context.Canc
 	}
 }
 
-func (r *Runner) idlePower(ctx context.Context, d time.Duration) model.Metric {
-	if r.RAPL == nil {
-		return model.Unavailable(model.MPower, r.RAPLReason)
+// idlePower is the PREFLIGHT idle reading taken once during the audit. Since methodology v3 it is
+// only a sanity check that the counters work and that the machine is quiet: every measured window
+// gets its own paired baseline (see baselineAround).
+func (r *Runner) idlePower(ctx context.Context, s *session, d time.Duration) model.Metric {
+	if !r.energyAvailable() {
+		return model.Unavailable(model.MPower, r.energyReason())
 	}
-	a, err := r.RAPL.Read()
+	w, err := dut.MeasureIdle(ctx, r.DUT, d, r.targetsOf(ctx, s), "preflight")
 	if err != nil {
-		return model.Unavailable(model.MPower, "RAPL read failed: "+err.Error())
+		return model.Unavailable(model.MPower, "idle preflight failed: "+err.Error())
 	}
-	t0 := time.Now()
-	sleepCtx(ctx, d)
-	b, err := r.RAPL.Read()
-	if err != nil {
-		return model.Unavailable(model.MPower, "RAPL read failed: "+err.Error())
+	return model.Measured(model.MPower, w.PowerW(),
+		"preflight idle reading of the DUT CPU packages with the service up and unloaded (not the baseline any figure is computed against)")
+}
+
+// targetsOf names the containers whose cgroups the DUT should read for this session.
+func (r *Runner) targetsOf(ctx context.Context, s *session) dut.Targets {
+	t := dut.Targets{SUT: s.cname}
+	if s.suite == model.SuiteORM {
+		t.DB = r.dbContainer(ctx)
 	}
-	if j, w := r.RAPL.Joules(a, b), time.Since(t0).Seconds(); j > 0 && w > 0 {
-		return model.Measured(model.MPower, j/w, "idle baseline, "+srcRAPL)
+	return t
+}
+
+// baselineAround measures the paired idle baseline of one workload.
+//
+// The sequence the methodology requires is: the SUT and its dependencies are already up, warm-up has
+// finished, then idle windows are measured immediately BEFORE the workload and immediately AFTER it.
+// Nothing is stopped in between - the service stays running and warm, which is what makes the
+// subtraction meaningful. `before` is passed back in so the two sides can be combined.
+func (r *Runner) measureIdleWindows(ctx context.Context, s *session, when string) []energy.IdleWindow {
+	if !r.energyAvailable() {
+		return nil
 	}
-	return model.Unavailable(model.MPower, "RAPL counter did not advance")
+	cfg := s.run.Config
+	n, sec := cfg.IdleWindows, cfg.IdleWindowSec
+	if n <= 0 {
+		n = 2
+	}
+	if sec <= 0 {
+		sec = 8
+	}
+	// Let the transient after the warm-up (or after the load) decay before the first window.
+	sleepCtx(ctx, time.Second)
+	windows, err := dut.MeasureIdleSeries(ctx, r.DUT, n, time.Duration(sec)*time.Second, r.targetsOf(ctx, s), when)
+	if err != nil && ctx.Err() == nil {
+		r.Log.Warn("idle baseline window failed", "impl", s.impl.ID, "when", when, "err", err)
+	}
+	return windows
 }
 
 // audit verifies the implementation before a single benchmark request is sent.
@@ -665,7 +765,7 @@ func (r *Runner) audit(ctx context.Context, s *session, eps []spec.Endpoint) {
 			a.SQL[ep.ID] = &sa
 		}
 	}
-	a.IdlePower = r.idlePower(ctx, 6*time.Second) // long enough for a steady reading: every attributed energy figure subtracts it
+	a.IdlePower = r.idlePower(ctx, s, 6*time.Second) // preflight only; the real baselines are measured around every workload
 	s.run.Progress.Done++
 	r.save(s.run)
 }
@@ -699,7 +799,7 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 		r.audit(ctx, s, eps)
 	}
 	cooldown := time.Duration(*cfg.CooldownSec) * time.Second
-	perEndpoint := cfg.CapacityRounds + len(cfg.LoadLevels)*cfg.Rounds
+	perEndpoint := cfg.CapacityRounds + len(cfg.LoadLevels)*r.fixedRounds(cfg)
 	for _, ep := range eps {
 		for _, conns := range cfg.ConnectionsFor(s.suite) {
 			if findEndpoint(s.ir, ep.ID, conns) != nil {
@@ -796,19 +896,20 @@ func (r *Runner) phaseB(ctx context.Context, s *session, refs map[string]float64
 		}
 		if s.ir.Reused {
 			if ratesMatch(er, ref, cfg.LoadLevels) {
-				s.run.Progress.Done += len(cfg.LoadLevels) * cfg.Rounds // kept: measured at exactly this offered load
+				s.run.Progress.Done += len(cfg.LoadLevels) * r.fixedRounds(cfg) // kept: measured at exactly this offered load
 				continue
 			}
 			er.Levels = capacityOnly(er.Levels) // measured at another offered load: stale, measure again
 		}
+		rounds := r.fixedRounds(cfg)
 		for _, f := range cfg.LoadLevels {
 			if ctx.Err() != nil || !er.Valid {
 				break
 			}
 			rate := targetRate(f, ref)
-			var rounds []model.RoundResult
-			for i := 1; i <= cfg.Rounds && ctx.Err() == nil; i++ {
-				s.run.Progress.Current = fmt.Sprintf("%s: %s @ %d req/s (%.0f%% of reference) round %d/%d", s.impl.ID, er.Endpoint, rate, f*100, i, cfg.Rounds)
+			var measured []model.RoundResult
+			for i := 1; i <= rounds && ctx.Err() == nil; i++ {
+				s.run.Progress.Current = fmt.Sprintf("%s: %s @ %d req/s (%.0f%% of reference) round %d/%d", s.impl.ID, er.Endpoint, rate, f*100, i, rounds)
 				r.save(s.run)
 				rr, err := r.invoke(ctx, s, ep, er.Connections, rate)
 				s.run.Progress.Done++
@@ -817,14 +918,14 @@ func (r *Runner) phaseB(ctx context.Context, s *session, refs map[string]float64
 					break
 				}
 				rr.Round = i
-				rounds = append(rounds, rr)
+				measured = append(measured, rr)
 				if rr.Probes.Failed > 0 {
 					break
 				}
 				sleepCtx(ctx, cooldown)
 			}
-			if len(rounds) > 0 {
-				er.Levels = append(er.Levels, levelOf("fixed", f, float64(rate), rounds))
+			if len(measured) > 0 {
+				er.Levels = append(er.Levels, levelOf("fixed", f, float64(rate), measured))
 			}
 			judge(er, cfg, s.sqlProblems[er.Endpoint], s.enforce())
 		}

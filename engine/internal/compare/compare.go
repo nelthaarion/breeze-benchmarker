@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
 	"benchplatform/internal/spec"
 )
@@ -34,6 +35,10 @@ type Entry struct {
 	LoadgenBound bool    `json:"loadgen_bound,omitempty"`
 	Reason      string   `json:"reason,omitempty"`
 	Source      string   `json:"source,omitempty"`
+	// MetricKind and EnergyQuality travel with the number so no consumer can present an estimate
+	// as a measurement, or a shared-host figure as an isolated-DUT one.
+	MetricKind    string `json:"metric_kind,omitempty"`
+	EnergyQuality string `json:"energy_quality,omitempty"`
 }
 
 type Result struct {
@@ -45,6 +50,10 @@ type Result struct {
 	HigherIsBetter bool     `json:"higher_is_better"`
 	Entries        []Entry  `json:"entries"`
 	Warnings       []string `json:"warnings,omitempty"`
+	// MetricKind is "measurement", "derived" or "estimate"; RankedQuality is the energy measurement
+	// quality the ranking was produced at (empty for non-energy metrics).
+	MetricKind    string `json:"metric_kind,omitempty"`
+	RankedQuality string `json:"ranked_energy_quality,omitempty"`
 }
 
 func checkSuite(suite string) error {
@@ -112,7 +121,7 @@ func Endpoint(runs []*model.Run, suite, endpoint, metric string, conns int, leve
 		return nil, fmt.Errorf("unknown metric %q", metric)
 	}
 	res := &Result{Suite: suite, Endpoint: endpoint, Metric: metric, Connections: conns, Level: level,
-		HigherIsBetter: model.HigherIsBetter(metric), Entries: []Entry{}}
+		HigherIsBetter: model.HigherIsBetter(metric), Entries: []Entry{}, MetricKind: model.KindOf(metric)}
 	seen, runIDs := map[string]bool{}, map[string]bool{}
 	for _, run := range runs {
 		for _, ir := range run.Integrations {
@@ -136,20 +145,77 @@ func Endpoint(runs []*model.Run, suite, endpoint, metric string, conns int, leve
 				s := ag.Summary
 				e.Value, e.Mean, e.CI95Low, e.CI95High, e.CV = &s.Median, &s.Mean, &s.CI95Low, &s.CI95High, &s.CV
 				e.Source, e.Saturated, e.LoadgenBound = ag.Source, l.Saturated, l.LoadgenBound
+				e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
 				if l.Kind == "fixed" {
 					res.Level = l.Fraction
 				}
 			} else if ag.Reason != "" {
 				e.Reason = ag.Reason
+				e.MetricKind, e.EnergyQuality = ag.Kind, ag.Quality
 			}
 			res.Entries = append(res.Entries, e)
 		}
+	}
+	if model.IsEnergyMetric(metric) {
+		gateEnergyQuality(res)
 	}
 	rank(res)
 	if len(runIDs) > 1 {
 		res.Warnings = append(res.Warnings, "entries come from different runs; hardware, load settings and time of day may differ")
 	}
 	return res, nil
+}
+
+// gateEnergyQuality makes sure an energy comparison contains exactly one measurement quality.
+//
+// A shared-host estimate and an isolated-DUT hardware measurement answer different questions and
+// carry errors of a different order; ranking them against each other would silently present the
+// estimate as a measurement. Only the best quality present is kept rankable; everything worse keeps
+// its value but is excluded from the ranking with a reason that says why.
+func gateEnergyQuality(res *Result) {
+	best := ""
+	rankOf := func(q string) int {
+		switch energy.Quality(q) {
+		case energy.QualityIsolatedDUT:
+			return 2
+		case energy.QualitySharedHost:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for _, e := range res.Entries {
+		if e.Value != nil && rankOf(e.EnergyQuality) > rankOf(best) {
+			best = e.EnergyQuality
+		}
+	}
+	res.RankedQuality = best
+	if rankOf(best) == 0 {
+		// Nothing trustworthy at all: no energy ranking is produced.
+		for i := range res.Entries {
+			if res.Entries[i].Value != nil {
+				res.Entries[i].Value = nil
+				if res.Entries[i].Reason == "" {
+					res.Entries[i].Reason = "energy measurement quality is 'unavailable': not comparable"
+				}
+			}
+		}
+		return
+	}
+	for i := range res.Entries {
+		e := &res.Entries[i]
+		if e.Value == nil || e.EnergyQuality == best {
+			continue
+		}
+		e.Value = nil
+		e.Reason = fmt.Sprintf("measured as %q while the comparison is %q: energy results from different "+
+			"measurement topologies are never ranked together", energy.Quality(e.EnergyQuality).Label(), energy.Quality(best).Label())
+	}
+	if best == string(energy.QualitySharedHost) {
+		res.Warnings = append(res.Warnings, "this energy comparison is a SHARED-HOST ESTIMATE: the load generator ran on "+
+			"the same CPU packages as the system under test, so the counters include it. Run the load generator on a "+
+			"separate machine (benchd agent on the DUT) for a hardware measurement.")
+	}
 }
 
 func rank(res *Result) {
@@ -267,15 +333,22 @@ func OverallRanking(run *model.Run, suite string, conns int, languages []string)
 // ---------------------------------------------------------------- dashboard report
 
 var ReportMetrics = []string{model.MThroughput, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MCPUPerReq, model.MCPUPercent,
-	model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes, model.MPower, model.MEnergyPerReq, model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp, model.MDBCalls, model.MErrorRate}
+	model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes,
+	model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyPerReq,
+	model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
+	model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+	model.MWallEnergyJ, model.MWallPowerW,
+	model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp, model.MDBCalls, model.MErrorRate}
 
 type Cell struct {
-	Value  *float64 `json:"value"`
-	Rank   int      `json:"rank,omitempty"`
-	Ratio  *float64 `json:"ratio_to_best,omitempty"`
-	Low    *float64 `json:"ci95_low,omitempty"`
-	High   *float64 `json:"ci95_high,omitempty"`
-	Reason string   `json:"reason,omitempty"`
+	Value   *float64 `json:"value"`
+	Rank    int      `json:"rank,omitempty"`
+	Ratio   *float64 `json:"ratio_to_best,omitempty"`
+	Low     *float64 `json:"ci95_low,omitempty"`
+	High    *float64 `json:"ci95_high,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+	Kind    string   `json:"kind,omitempty"`
+	Quality string   `json:"energy_quality,omitempty"`
 }
 
 type Row struct {
@@ -418,7 +491,8 @@ func BuildReport(run *model.Run, suite string, conns int, level float64, languag
 				if metric == model.MThroughput {
 					rows[e.ID].Saturated, rows[e.ID].LoadgenBound = e.Saturated, e.LoadgenBound
 				}
-				cells[e.ID][metric] = Cell{Value: e.Value, Rank: e.Rank, Ratio: e.RatioToBest, Low: e.CI95Low, High: e.CI95High, Reason: e.Reason}
+				cells[e.ID][metric] = Cell{Value: e.Value, Rank: e.Rank, Ratio: e.RatioToBest, Low: e.CI95Low,
+					High: e.CI95High, Reason: e.Reason, Kind: e.MetricKind, Quality: e.EnergyQuality}
 			}
 		}
 		if len(rows) == 0 {

@@ -4,8 +4,9 @@
 // columns) can be exercised in a browser without running a benchmark. The file is stamped as mock data in its
 // environment block and run id, and it must never be published or shown as a result.
 //
-//	go run ./cmd/mockresults -out ../results-mock            # with energy columns
-//	go run ./cmd/mockresults -out ../results-mock -power=false  # a host without RAPL
+//	go run ./cmd/mockresults -out ../results-mock                  # isolated DUT, hardware energy columns
+//	go run ./cmd/mockresults -out ../results-mock -shared-host     # the same numbers marked as estimates
+//	go run ./cmd/mockresults -out ../results-mock -power=false     # a host without RAPL
 //	./dashboard ../results-mock/results.json
 package main
 
@@ -18,6 +19,7 @@ import (
 	"os"
 	"time"
 
+	"benchplatform/internal/energy"
 	"benchplatform/internal/model"
 	"benchplatform/internal/publish"
 	"benchplatform/internal/spec"
@@ -83,13 +85,33 @@ func three(r *rand.Rand, v, spread float64) []float64 {
 func main() {
 	out := flag.String("out", "results-mock", "directory to write results.json into")
 	power := flag.Bool("power", true, "pretend the benchmark machine has readable RAPL counters (energy columns)")
+	shared := flag.Bool("shared-host", false, "pretend the load generator shared the measured CPU packages (shared_host_estimate)")
 	flag.Parse()
 
 	now := time.Now().UTC().Truncate(time.Second)
+	quality := energy.QualityIsolatedDUT
+	switch {
+	case !*power:
+		quality = energy.QualityUnavailable
+	case *shared:
+		quality = energy.QualitySharedHost
+	}
 	env := &model.Environment{Timestamp: now, CPUModel: "MOCK DATA - not a benchmark machine", LogicalCPUs: 16, MemTotalMB: 32768,
 		HostOS: "mock linux", Kernel: "0.0-mock", Arch: "amd64", DockerVersion: "mock", CgroupVersion: "v2", DockerNCPU: 16, DockerMemMB: 32768,
-		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.5", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power}
-	if !*power {
+		PostgresVersion: "17.x (mock)", ZrkVersion: "3.0.5", ZrkCommit: "0000000mock", SUTCPUs: "", SUTMemory: "2g", DBPoolSize: 32, PowerAvailable: *power,
+		EnergyMethodology: energy.Name, EnergyQuality: quality, CgroupV2: true,
+		LoadgenHost: "mock-loadgen", LoadgenIsolated: quality == energy.QualityIsolatedDUT}
+	if *power {
+		env.EnergyScope, env.EnergySource = model.ScopeDUTPackage, model.EnergySourceRAPL
+		env.CPUPackages, env.RAPLDomains = 2, []string{"package-0", "package-0/dram", "package-1", "package-1/dram"}
+		env.DUTHost, env.DUTCPUModel, env.DUTLogicalCPUs = "mock-dut", "MOCK DATA - not a benchmark machine", 16
+		if quality == energy.QualityIsolatedDUT {
+			env.DUTAgent = "remote DUT agent http://mock-dut:8100 (host mock-dut)"
+		} else {
+			env.DUTHost, env.DUTAgent = "mock-loadgen", "local counters on mock-loadgen"
+		}
+	} else {
+		env.EnergyScope, env.EnergySource = model.ScopeNone, model.EnergySourceNone
 		env.PowerReason = "RAPL counters are not readable here (virtual machine, Docker Desktop, macOS or Windows)"
 	}
 	run := &model.Run{ID: "mock-" + now.Format("20060102-150405"), Status: "completed", CreatedAt: now.Add(-3 * time.Hour), Environment: env}
@@ -202,28 +224,56 @@ func main() {
 						a[model.MDBCalls] = model.Aggregated{Unit: model.Units[model.MDBCalls], Reason: "framework suite has no database"}
 					}
 					a[model.MErrorRate] = agg(model.MErrorRate, "mock", 0, 0, 0)
-					energyKeys := []string{model.MPower, model.MEnergyJ, model.MEnergyWh, model.MEnergyPerReq, model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp}
+					energyKeys := []string{model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh,
+						model.MEnergyPerReq, model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
+						model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+						model.MWallEnergyJ, model.MWallPowerW,
+						model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp}
 					if *power {
-						pw := 22 + 55*util*(cores/8)
+						const idleW, window = 22.0, 20.0
+						pw := idleW + 55*util*(cores/8)
+						dynW := pw - idleW
 						share := 0.5 + 0.4*r.Float64()
-						attr := (pw - 22) * share
-						a[model.MPower] = agg(model.MPower, "mock", three(r, pw, 0.03)...)
-						a[model.MEnergyJ] = agg(model.MEnergyJ, "mock", three(r, pw*20, 0.03)...)
-						a[model.MEnergyWh] = agg(model.MEnergyWh, "mock", three(r, pw*20/3600, 0.03)...)
-						a[model.MEnergyPerReq] = agg(model.MEnergyPerReq, "mock", three(r, pw/target, 0.04)...)
-						a[model.MAttrPower] = agg(model.MAttrPower, "mock", three(r, attr, 0.05)...)
-						a[model.MAttrEnergyPerReq] = agg(model.MAttrEnergyPerReq, "mock", three(r, attr/target, 0.05)...)
+						attr := dynW * share
+						energyAgg := func(key string, v, spread float64) model.Aggregated {
+							x := agg(key, "mock", three(r, v, spread)...)
+							x.Quality = string(quality)
+							x.Kind = model.KindOf(key)
+							return x
+						}
+						a[model.MPackageJ] = energyAgg(model.MPackageJ, pw*window, 0.03)
+						a[model.MPackageW] = energyAgg(model.MPackageW, pw, 0.03)
+						a[model.MPower] = energyAgg(model.MPower, pw, 0.03)
+						a[model.MEnergyJ] = energyAgg(model.MEnergyJ, pw*window, 0.03)
+						a[model.MEnergyWh] = energyAgg(model.MEnergyWh, pw*window/3600, 0.03)
+						a[model.MEnergyPerReq] = energyAgg(model.MEnergyPerReq, pw/target, 0.04)
+						a[model.MIdlePowerBeforeW] = energyAgg(model.MIdlePowerBeforeW, idleW, 0.01)
+						a[model.MIdlePowerAfterW] = energyAgg(model.MIdlePowerAfterW, idleW, 0.01)
+						a[model.MIdleEnergyJ] = energyAgg(model.MIdleEnergyJ, idleW*window, 0.01)
+						a[model.MDynPackageJ] = energyAgg(model.MDynPackageJ, dynW*window, 0.04)
+						a[model.MDynPackageW] = energyAgg(model.MDynPackageW, dynW, 0.04)
+						a[model.MEnergyPerSuccess] = energyAgg(model.MEnergyPerSuccess, dynW/target, 0.04)
+						a[model.MEnergyPer1M] = energyAgg(model.MEnergyPer1M, dynW/target*1e6, 0.04)
+						a[model.MAttrPower] = energyAgg(model.MAttrPower, attr, 0.05)
+						a[model.MAttrEnergyPerReq] = energyAgg(model.MAttrEnergyPerReq, attr/target, 0.05)
+						for _, k := range []string{model.MWallEnergyJ, model.MWallPowerW} {
+							a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k),
+								Reason: "no external AC power meter is attached; whole-server energy is never derived from CPU counters"}
+						}
 						if im.kind == "orm" {
 							// the engine divides the per-request energy by the statements per request
-							a[model.MAttrEnergyPerOp] = agg(model.MAttrEnergyPerOp, "mock", three(r, attr/target/stmts, 0.05)...)
+							a[model.MAttrEnergyPerOp] = energyAgg(model.MAttrEnergyPerOp, attr/target/stmts, 0.05)
 						} else {
-							a[model.MAttrEnergyPerOp] = model.Aggregated{Unit: model.Units[model.MAttrEnergyPerOp], Reason: "framework suite has no database operations"}
+							a[model.MAttrEnergyPerOp] = model.Aggregated{Unit: model.Units[model.MAttrEnergyPerOp],
+								Kind: model.KindOf(model.MAttrEnergyPerOp), Reason: "framework suite has no database operations"}
 						}
 					} else {
 						for _, k := range energyKeys {
-							a[k] = model.Aggregated{Unit: model.Units[k], Reason: env.PowerReason}
+							a[k] = model.Aggregated{Unit: model.Units[k], Kind: model.KindOf(k), Reason: env.PowerReason}
 						}
 					}
+					lv.EnergyQuality = quality
+					lv.EnergyCategory = model.EnergyCategoryMatched
 					lv.Saturated = util >= 0.97
 					er.Levels = append(er.Levels, lv)
 				}

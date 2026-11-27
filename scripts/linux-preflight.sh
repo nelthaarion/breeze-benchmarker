@@ -232,7 +232,21 @@ Next:
 EOF
 if [ "$energy_ready" = 1 ]; then
   cat << EOF
-  ${compose} --profile bench run --rm --no-deps runner energycheck   # self-test of the energy model, host otherwise idle
+  ${compose} --profile bench run --rm --no-deps runner energycheck   # self-test of the energy measurement, host otherwise idle
+
+Energy measurement quality
+  Running the load generator on THIS machine makes every energy figure a 'shared_host_estimate':
+  the RAPL package counters include Zrk itself. For a hardware measurement of the workload, run
+  this machine as the device under test and drive it from a second machine:
+
+    here (the DUT):   export BENCH_AGENT_TOKEN=\$(openssl rand -hex 24)
+                      docker compose -f docker-compose.dut.yml up -d
+    on machine A:     export BENCH_DUT_HOST=<this machine>  BENCH_DUT_AGENT_URL=http://<this machine>:8100
+                      export BENCH_DUT_AGENT_TOKEN=<the same token>  DOCKER_HOST=ssh://user@<this machine>
+                      docker compose -f docker-compose.yml -f docker-compose.isolated.yml \\
+                          --profile bench run --rm --no-deps runner run -mode full
+
+  See README, "Energy", for the full procedure.
 EOF
   [ "$use_override" = 1 ] && echo "  (with the override, 'make bench' needs COMPOSE=\"${compose}\":  make bench COMPOSE=\"${compose}\")"
 fi

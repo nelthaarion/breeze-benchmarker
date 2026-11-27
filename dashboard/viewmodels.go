@@ -76,6 +76,11 @@ type Lane struct {
 	Scatter     string
 	Energy      []EnergyRow
 	EnergyNote  string
+	// EnergyTitle and EnergyQuality label the efficiency list so an estimate is never shown as a
+	// measurement, and a shared-host number is never shown as an isolated-DUT one.
+	EnergyTitle   string
+	EnergyQuality string
+	EnergyWarning string
 }
 
 type Winner struct {
@@ -450,26 +455,69 @@ type metricCol struct {
 	Short  string
 	Unit   string
 	Higher bool
+	// Note is shown with the column so a reader can never mistake what the number is: the CPU
+	// packages' energy, the part of it above idle, or the deprecated per-process estimate.
+	Note string
 }
 
+// allMetrics is the catalogue of columns. The energy entries are deliberately named after what they
+// physically are. "Energy per request" on its own used to mean the CPU-time-share estimate; it now
+// means dynamic DUT CPU package energy divided by successful requests, and the estimate is labelled.
 var allMetrics = []metricCol{
-	{"throughput_rps", "Capacity", "Capacity", "req/s", true},
-	{"latency_p50_ms", "Latency p50", "p50", "ms", false},
-	{"latency_p90_ms", "Latency p90", "p90", "ms", false},
-	{"latency_p95_ms", "Latency p95", "p95", "ms", false},
-	{"latency_p99_ms", "Latency p99", "p99", "ms", false},
-	{"cpu_time_per_request_us", "CPU time per request", "CPU / request", "µs", false},
-	{"memory_avg_mb", "Memory (average)", "Memory", "MB", false},
-	{"allocs_per_request", "Allocations per request", "Allocs / request", "", false},
-	{"attributed_energy_per_request_j", "Energy per request", "Energy / request", "mJ", false},
-	{"attributed_power_w", "Power draw", "Power", "W", false},
-	{"attributed_energy_per_operation_j", "Energy per database operation", "Energy / DB op", "mJ", false},
-	{"db_statements_per_request", "Database statements per request", "DB statements / request", "", false},
+	{Key: "throughput_rps", Label: "Capacity", Short: "Capacity", Unit: "req/s", Higher: true},
+	{Key: "latency_p50_ms", Label: "Latency p50", Short: "p50", Unit: "ms"},
+	{Key: "latency_p90_ms", Label: "Latency p90", Short: "p90", Unit: "ms"},
+	{Key: "latency_p95_ms", Label: "Latency p95", Short: "p95", Unit: "ms"},
+	{Key: "latency_p99_ms", Label: "Latency p99", Short: "p99", Unit: "ms"},
+	{Key: "cpu_time_per_request_us", Label: "CPU time per request", Short: "CPU / request", Unit: "µs"},
+	{Key: "memory_avg_mb", Label: "Memory (average)", Short: "Memory", Unit: "MB"},
+	{Key: "allocs_per_request", Label: "Allocations per request", Short: "Allocs / request", Unit: ""},
+	{Key: "energy_per_success_j", Label: "Dynamic energy per request", Short: "Energy / request", Unit: "mJ",
+		Note: "Dynamic DUT CPU package energy (hardware counters minus the paired idle baseline) divided by successful requests."},
+	{Key: "dynamic_package_energy_j", Label: "Dynamic package energy", Short: "Dynamic energy", Unit: "J",
+		Note: "CPU package energy of the measured window minus the idle energy of the same machine over the same time."},
+	{Key: "package_energy_j", Label: "CPU package energy", Short: "Package energy", Unit: "J",
+		Note: "Raw RAPL package counters of the device under test. Covers the framework, the kernel and colocated dependencies. Not per-process energy."},
+	{Key: "dynamic_package_power_w", Label: "Dynamic package power", Short: "Dynamic power", Unit: "W",
+		Note: "Dynamic package energy per second."},
+	{Key: "package_power_w", Label: "CPU package power", Short: "Package power", Unit: "W",
+		Note: "Raw RAPL package power of the device under test, including its idle draw."},
+	{Key: "wall_energy_j", Label: "Whole-server energy (AC meter)", Short: "Wall energy", Unit: "J",
+		Note: "Measured by an independent external AC power meter. Never derived from CPU counters."},
+	{Key: "attributed_energy_per_request_j", Label: "Estimated process attribution per request", Short: "Est. attribution / request", Unit: "mJ",
+		Note: "DEPRECATED ESTIMATE: dynamic package energy scaled by the SUT's share of CPU time. Equal CPU time is not equal energy."},
+	{Key: "attributed_power_w", Label: "Estimated process attribution (power)", Short: "Est. attribution", Unit: "W",
+		Note: "DEPRECATED ESTIMATE, see above."},
+	{Key: "attributed_energy_per_operation_j", Label: "Estimated attribution per database operation", Short: "Est. attribution / DB op", Unit: "mJ",
+		Note: "DEPRECATED ESTIMATE divided by statements per request."},
+	{Key: "db_statements_per_request", Label: "Database statements per request", Short: "DB statements / request", Unit: ""},
 }
 
 // ormOnly are the metrics that only exist for database-backed implementations.
 func ormOnly(key string) bool {
 	return key == "db_statements_per_request" || key == "attributed_energy_per_operation_j"
+}
+
+// energyMetric reports whether a column is governed by the energy methodology.
+func energyMetric(key string) bool {
+	switch key {
+	case "energy_per_success_j", "energy_per_1m_success_j", "dynamic_package_energy_j", "dynamic_package_power_w",
+		"package_energy_j", "package_power_w", "total_energy_j", "total_energy_wh", "energy_per_request_j",
+		"avg_power_w", "idle_power_before_w", "idle_power_after_w", "idle_energy_j",
+		"wall_energy_j", "wall_power_w",
+		"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j":
+		return true
+	}
+	return false
+}
+
+// estimateMetric reports whether a column is the deprecated CPU-share attribution.
+func estimateMetric(key string) bool {
+	switch key {
+	case "attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j":
+		return true
+	}
+	return false
 }
 
 // metricsFor lists the metrics a suite has (frameworks have no database).
@@ -492,11 +540,18 @@ func metricsFor(suite string) []metricCol {
 	return out
 }
 
-// tableCols are the columns of the per-endpoint table (p95 and the raw power draw stay in the comparison charts).
+// tableCols are the columns of the per-endpoint table. The absolute window energies, the raw power
+// draws and p95 stay in the comparison charts so the table keeps one energy column per question:
+// what a request costs (dynamic), and what the deprecated estimate claims.
 func tableCols(suite string) []metricCol {
+	skip := map[string]bool{
+		"latency_p95_ms": true, "attributed_power_w": true,
+		"package_power_w": true, "dynamic_package_power_w": true,
+		"package_energy_j": true, "dynamic_package_energy_j": true, "wall_energy_j": true,
+	}
 	var out []metricCol
 	for _, m := range metricsFor(suite) {
-		if m.Key != "latency_p95_ms" && m.Key != "attributed_power_w" {
+		if !skip[m.Key] {
 			out = append(out, m)
 		}
 	}
@@ -545,22 +600,87 @@ func envKV(e *Env) []KV {
 	if e.LoadgenCPUSet != "" {
 		load = "cores " + e.LoadgenCPUSet
 	}
-	power := "RAPL counters available"
+	power := "RAPL CPU package counters available"
 	if !e.PowerAvailable {
 		power = "not available"
 		if e.PowerReason != "" {
 			power += ": " + e.PowerReason
 		}
 	}
-	return []KV{
+	loadgen := "Zrk v" + e.ZrkVersion + " @ " + e.ZrkCommit + " (" + load + ")"
+	if e.LoadgenHost != "" {
+		loadgen += " on " + e.LoadgenHost
+	}
+	kv := []KV{
 		{"CPU", fmt.Sprintf("%s (%d logical)", e.CPUModel, e.LogicalCPUs)},
 		{"Memory", fmt.Sprintf("%d MB", e.MemTotalMB)},
 		{"Host", strings.TrimSpace(e.HostOS + " · kernel " + e.Kernel)},
 		{"Docker", e.DockerVersion},
 		{"PostgreSQL", e.PostgresVersion},
-		{"Load generator", "Zrk v" + e.ZrkVersion + " @ " + e.ZrkCommit + " (" + load + ")"},
+		{"Load generator", loadgen},
 		{"System under test", fmt.Sprintf("%s, %s RAM, %s, DB pool %d", cpus, e.SUTMemory, pin, e.DBPoolSize)},
 		{"Power / energy", power},
+	}
+	topology := "load generator shares the measured CPU packages with the system under test — energy figures are ESTIMATES"
+	if e.LoadgenIsolated {
+		topology = "isolated: the load generator runs on a separate machine, so nothing of the harness is on the measured packages"
+	}
+	kv = append(kv,
+		KV{"Energy methodology", nonEmpty(e.EnergyMethodology, "not recorded")},
+		KV{"Energy measurement", qualityText(e.EnergyQuality)},
+		KV{"Measurement topology", topology})
+	if e.DUTHost != "" {
+		dut := e.DUTHost
+		if e.DUTCPUModel != "" {
+			dut += " · " + e.DUTCPUModel
+		}
+		if e.DUTLogicalCPUs > 0 {
+			dut += fmt.Sprintf(" (%d logical)", e.DUTLogicalCPUs)
+		}
+		kv = append(kv, KV{"Device under test", dut})
+	}
+	if e.DUTAgent != "" {
+		kv = append(kv, KV{"DUT measurement agent", e.DUTAgent})
+	}
+	if e.CPUPackages > 0 {
+		domains := "none recorded"
+		if len(e.RAPLDomains) > 0 {
+			domains = strings.Join(e.RAPLDomains, ", ")
+		}
+		kv = append(kv, KV{"CPU packages measured", fmt.Sprintf("%d", e.CPUPackages)}, KV{"RAPL domains", domains})
+	}
+	kv = append(kv, KV{"cgroup v2 accounting", yesNo(e.CgroupV2)})
+	meter := "none (whole-server energy is never derived from CPU counters)"
+	if e.ExternalMeter != "" {
+		meter = e.ExternalMeter
+	}
+	kv = append(kv, KV{"External AC power meter", meter})
+	return kv
+}
+
+func nonEmpty(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "available"
+	}
+	return "not available"
+}
+
+// qualityText is the human-readable form of an energy measurement quality.
+func qualityText(q string) string {
+	switch q {
+	case qualityIsolated:
+		return "isolated DUT, hardware counters (comparable)"
+	case qualityShared:
+		return "shared host — ESTIMATE ONLY, not comparable with isolated-DUT measurements"
+	default:
+		return "unavailable"
 	}
 }
 
@@ -1189,7 +1309,43 @@ func scatterPayload(rep *Report, rows []LaneRow) string {
 	return payload(map[string]any{"points": pts, "xlabel": "Overall score (%)", "ylabel": "p99 latency (ms)"})
 }
 
-// energyRows ranks the implementations by the geometric mean of their attributed energy per request (mJ).
+// energyLane fills a lane's efficiency list, preferring the hardware measurement and falling back
+// to the deprecated estimate only when no measurement exists - and saying so either way.
+func energyLane(lane *Lane, rep *Report, all []LaneRow) {
+	quality := ""
+	if rep.Energy != nil {
+		quality = rep.Energy.Quality
+	}
+	lane.EnergyQuality = qualityText(quality)
+
+	if rows := energyRows(rep, all, "energy_per_success_j"); len(rows) > 0 {
+		lane.Energy = rows
+		lane.EnergyTitle = "Dynamic energy per request"
+		lane.EnergyNote = "Dynamic DUT CPU package energy (hardware counters minus the paired idle baseline) " +
+			"divided by successful requests. It is the energy of the whole CPU package attributable to the workload, not per-process energy."
+		if quality == qualityShared {
+			lane.EnergyWarning = "The load generator ran on the same CPU packages as the system under test, so these counters " +
+				"include it. Treat this list as an estimate and do not compare it with isolated-DUT results."
+		}
+		return
+	}
+	if rows := energyRows(rep, all, "attributed_energy_per_request_j"); len(rows) > 0 {
+		lane.Energy = rows
+		lane.EnergyTitle = "Estimated process attribution per request"
+		lane.EnergyNote = "DEPRECATED ESTIMATE: dynamic package energy scaled by the system under test's share of CPU time. " +
+			"CPU time is not energy, so this is a model, not a measurement."
+		lane.EnergyWarning = "No hardware energy measurement was available for this run; only the legacy estimate could be computed."
+		return
+	}
+	lane.EnergyTitle = "Energy per request"
+	lane.EnergyNote = "Energy needs a Linux device under test with readable RAPL package counters. " +
+		"For a measurement rather than an estimate, run the load generator on a separate machine and `benchd agent` on the DUT."
+	if rep.Energy != nil && rep.Energy.Reason != "" {
+		lane.EnergyNote += " Reason: " + rep.Energy.Reason
+	}
+}
+
+// energyRows ranks the implementations by the geometric mean of one energy metric (mJ per request).
 func energyRows(rep *Report, rows []LaneRow, key string) []EnergyRow {
 	type e struct {
 		r LaneRow
