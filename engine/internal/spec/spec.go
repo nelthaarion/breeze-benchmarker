@@ -2,6 +2,11 @@
 // exact request parameters. For each endpoint it can generate a *random* request together with a
 // checker that knows the only correct answer for that request. Randomised inputs (not a fixed
 // request) are what defeat canned or cached responses: the answer must be computed per request.
+//
+// The two cached_* endpoints are the exception that proves the rule: their contract is the same
+// computation, served from a bounded server-side cache. The audits still send random inputs, so a
+// canned response cannot pass; the load (zrk/lua.go) draws from a small deterministic pool so that
+// the measured window is cache hits once the engine's unsampled warm-up has filled them.
 package spec
 
 import (
@@ -269,6 +274,39 @@ func Catalog() []Endpoint {
 				c.Req.Header.Set("X-Bench-Id", id)
 				c.Req.Header.Set("X-Bench-Name", name)
 				return c
+			}},
+
+		{ID: "cached_plaintext", Name: "Cached plaintext", Suite: SuiteFramework, Method: "GET", Path: "/cached-plaintext", Static: true,
+			New: func(g *Gen) Case {
+				return get("/cached-plaintext", func(r Response) error {
+					if err := wantStatus(r, 200); err != nil {
+						return err
+					}
+					if err := wantCT(r, "text/plain"); err != nil {
+						return err
+					}
+					if got := strings.TrimSpace(string(r.Body)); got != "Hello, World!" {
+						return fmt.Errorf("body %q, want %q", got, "Hello, World!")
+					}
+					return nil
+				})
+			}},
+		{ID: "cached_query", Name: "Cached query parameters", Suite: SuiteFramework, Method: "GET", Path: "/cached-query",
+			New: func(g *Gen) Case {
+				name, age := g.Str(8, 24), g.Int(0, 1_000_000_000)
+				return get(fmt.Sprintf("/cached-query?name=%s&age=%d", name, age), func(r Response) error {
+					var v struct {
+						Name string `json:"name"`
+						Age  int    `json:"age"`
+					}
+					if err := okJSON(r, &v); err != nil {
+						return err
+					}
+					if v.Name != name || v.Age != age {
+						return fmt.Errorf("got %+v, want name=%s age=%d", v, name, age)
+					}
+					return nil
+				})
 			}},
 
 		{ID: "orm_single", Name: "Fetch one record", Suite: SuiteORM, Method: "GET", Path: "/orm/single",

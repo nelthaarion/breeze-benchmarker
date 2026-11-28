@@ -32,6 +32,9 @@ fn main() -> std::io::Result<()> {
     router.get("/plaintext", || async { "Hello, World!" });
     router.get("/json", || async { json(payload::message()) });
     router.get("/query", |req: Request| async move { json(payload::query(req.uri().query().unwrap_or(""))) });
+    // Replay the payload prepared before startup; cache the /query response bytes.
+    router.get("/cached-plaintext", || async { payload::CACHED_PLAINTEXT_STR });
+    router.get("/cached-query", |req: Request| async move { json(payload::cached_query(req.uri().query().unwrap_or(""))) });
     router.get("/route/{id}", |tako::extractors::path::Path(id): tako::extractors::path::Path<String>| async move {
         json(payload::route(&id))
     });

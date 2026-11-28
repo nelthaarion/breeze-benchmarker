@@ -60,6 +60,51 @@ impl ServerHook for Query {
     }
 }
 
+#[route("/cached-plaintext")]
+struct CachedPlain;
+
+impl ServerHook for CachedPlain {
+    async fn new(_: &mut Stream, _: &mut Context) -> Self {
+        Self
+    }
+
+    async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
+            return Status::Continue;
+        }
+        // Replay the payload prepared before startup, same bytes as /plaintext.
+        respond(ctx, "text/plain; charset=utf-8", payload::CACHED_PLAINTEXT.to_vec());
+        Status::Continue
+    }
+}
+
+#[route("/cached-query")]
+struct CachedQuery;
+
+impl ServerHook for CachedQuery {
+    async fn new(_: &mut Stream, _: &mut Context) -> Self {
+        Self
+    }
+
+    async fn handle(self, _: &mut Stream, ctx: &mut Context) -> Status {
+        let method = ctx.get_request().get_method().clone();
+        if !method.is_get() {
+            let status = if method.is_post() { 405 } else { 404 };
+            ctx.get_mut_response().set_status_code(status);
+            return Status::Continue;
+        }
+        // Reuse the query parsing exactly like the /query route, then cache.
+        let name = ctx.get_request().try_get_query_front("name").unwrap_or_default();
+        let age = ctx.get_request().try_get_query_front("age").unwrap_or_default();
+        let body = payload::cached_query_values(&name, &age);
+        respond(ctx, "application/json", body);
+        Status::Continue
+    }
+}
+
 #[route("/route/:id")]
 struct RouteId;
 

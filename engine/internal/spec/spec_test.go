@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -16,12 +19,56 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// referenceServer is a minimal correct implementation of the framework suite.
+// referenceServer is a minimal correct implementation of the framework suite. The cached routes
+// are implemented the way the contract means them: the plaintext payload is a package-level
+// string prepared before the server starts, and /cached-query keeps the serialized response of
+// each (name, age) pair in a bounded in-memory map. computeQuery is the "underlying computation"
+// (parameter parsing + JSON serialization) the cache exists to skip; cachedQueryComputations
+// counts its executions so tests can prove cache hits do not recompute.
+var cachedQueryComputations atomic.Int64
+
+var cachedPlaintext = "Hello, World!"
+
+func computeQuery(q url.Values) []byte {
+	cachedQueryComputations.Add(1)
+	age, _ := strconv.Atoi(q.Get("age"))
+	b, _ := json.Marshal(map[string]any{"name": q.Get("name"), "age": age})
+	return b
+}
+
+var (
+	queryCacheMu sync.Mutex
+	queryCache   = map[[2]string][]byte{}
+)
+
+func cachedQueryLookup(name, age string) ([]byte, bool) {
+	queryCacheMu.Lock()
+	defer queryCacheMu.Unlock()
+	b, ok := queryCache[[2]string{name, age}]
+	return b, ok
+}
+
+func cachedQueryStore(name, age string, body []byte) {
+	queryCacheMu.Lock()
+	defer queryCacheMu.Unlock()
+	if len(queryCache) >= 4096 { // bounded: evict one arbitrary entry when full
+		for k := range queryCache {
+			delete(queryCache, k)
+			break
+		}
+	}
+	queryCache[[2]string{name, age}] = body
+}
+
 func referenceServer() *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /plaintext", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "Hello, World!")
+	})
+	mux.HandleFunc("GET /cached-plaintext", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, cachedPlaintext)
 	})
 	mux.HandleFunc("GET /json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"message": "Hello, World!"})
@@ -29,6 +76,19 @@ func referenceServer() *httptest.Server {
 	mux.HandleFunc("GET /query", func(w http.ResponseWriter, r *http.Request) {
 		age, _ := strconv.Atoi(r.URL.Query().Get("age"))
 		writeJSON(w, map[string]any{"name": r.URL.Query().Get("name"), "age": age})
+	})
+	mux.HandleFunc("GET /cached-query", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		name, age := q.Get("name"), q.Get("age")
+		if body, ok := cachedQueryLookup(name, age); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+			return
+		}
+		body := computeQuery(q)
+		cachedQueryStore(name, age, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
 	})
 	mux.HandleFunc("GET /route/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(r.PathValue("id"))
@@ -113,10 +173,11 @@ func TestCheckersRejectCannedAnswers(t *testing.T) {
 	g := NewGen(7, Params{PayloadValues: 10}, "t")
 	h := http.Header{"Content-Type": []string{"application/json"}}
 	canned := map[string]string{
-		"query":     `{"name":"canned","age":1}`,
-		"route":     `{"id":1}`,
-		"json_post": `{"name":"alice","count":10,"sum":45}`,
-		"headers":   `{"id":"1","name":"bench"}`,
+		"query":        `{"name":"canned","age":1}`,
+		"cached_query": `{"name":"canned","age":1}`,
+		"route":        `{"id":1}`,
+		"json_post":    `{"name":"alice","count":10,"sum":45}`,
+		"headers":      `{"id":"1","name":"bench"}`,
 	}
 	for id, body := range canned {
 		var ep Endpoint
@@ -166,13 +227,79 @@ func TestORMCheckers(t *testing.T) {
 }
 
 func TestCatalogShape(t *testing.T) {
-	if len(Catalog()) != 14 || len(BySuite(SuiteFramework, nil)) != 6 || len(BySuite(SuiteORM, nil)) != 8 {
-		t.Fatalf("expected 6+8 endpoints, got %d", len(Catalog()))
+	if len(Catalog()) != 16 || len(BySuite(SuiteFramework, nil)) != 8 || len(BySuite(SuiteORM, nil)) != 8 {
+		t.Fatalf("expected 8+8 endpoints, got %d", len(Catalog()))
 	}
 	if got := BySuite(SuiteORM, []string{"orm_single"}); len(got) != 1 {
 		t.Fatalf("filter failed: %v", got)
 	}
 	if !ValidID("json_post") || ValidID("nope") {
 		t.Error("ValidID wrong")
+	}
+}
+
+// TestCachedQuerySkipsComputationOnHits is the instrumentation the contract asks for: the reference
+// implementation counts how often the underlying query computation (parsing + serialization) runs.
+// Requests repeated with the same (name, age) key must be served from the cache without computing
+// again; random keys must compute exactly once each and still answer correctly.
+func TestCachedQuerySkipsComputationOnHits(t *testing.T) {
+	queryCacheMu.Lock()
+	for k := range queryCache {
+		delete(queryCache, k)
+	}
+	queryCacheMu.Unlock()
+	cachedQueryComputations.Store(0)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/cached-query" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		name, age := q.Get("name"), q.Get("age")
+		if body, ok := cachedQueryLookup(name, age); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+			return
+		}
+		body := computeQuery(q)
+		cachedQueryStore(name, age, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	g := NewGen(11, Params{}, "t")
+	byID := map[string]Endpoint{}
+	for _, e := range Catalog() {
+		byID[e.ID] = e
+	}
+
+	// The zrk workload shape: a small pool of keys, requested many times over.
+	const poolSize = 64
+	cases := make([]Case, poolSize)
+	for i := range cases {
+		cases[i] = byID["cached_query"].New(g)
+	}
+	for round := 0; round < 10; round++ {
+		for _, c := range cases {
+			if err := c.Check(do(t, srv.URL, c.Req)); err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+	}
+	if got := cachedQueryComputations.Load(); got != poolSize {
+		t.Fatalf("%d pool keys requested 10x each must compute exactly once per key, got %d computations", poolSize, got)
+	}
+
+	// Random audit keys still compute (exactly once) and answer correctly.
+	for i := 0; i < 20; i++ {
+		c := byID["cached_query"].New(g)
+		if err := c.Check(do(t, srv.URL, c.Req)); err != nil {
+			t.Fatalf("random case %d: %v", i, err)
+		}
+	}
+	if got := cachedQueryComputations.Load(); got != poolSize+20 {
+		t.Fatalf("expected exactly one computation per distinct key (%d), got %d", poolSize+20, got)
 	}
 }

@@ -61,6 +61,7 @@ var orms = []impl{
 // epFactor: how much slower than the fastest endpoint each endpoint is (invented).
 var epFactor = map[string]float64{
 	"plaintext": 1.0, "json": 0.82, "query": 0.55, "route": 0.74, "json_post": 0.38, "headers": 0.6,
+	"cached_plaintext": 1.05, "cached_query": 0.62,
 	"orm_single": 1.0, "orm_multiple": 0.46, "orm_complex": 0.12, "orm_insert": 0.62, "orm_bulk_insert": 0.18, "orm_update": 0.58, "orm_delete": 0.7, "orm_relations": 0.35,
 }
 

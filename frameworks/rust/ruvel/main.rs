@@ -24,6 +24,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 router.get("/query", |req: Request| async move {
                     json(payload::query(&req.query))
                 });
+                // Replay the payload prepared before startup; cache the /query response bytes.
+                router.get("/cached-plaintext", |_req| async move {
+                    text(payload::CACHED_PLAINTEXT.to_vec())
+                });
+                router.get("/cached-query", |req: Request| async move {
+                    json(payload::cached_query(&req.query))
+                });
                 router.get("/route/{id}", |req: Request| async move {
                     json(payload::route(req.param("id").unwrap_or("0")))
                 });

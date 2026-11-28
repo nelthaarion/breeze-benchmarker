@@ -14,6 +14,8 @@ proc onRequest(req: Request): Future[void] =
     of "/plaintext": req.send(Http200, "Hello, World!", "Content-Type: text/plain; charset=utf-8\c\L")
     of "/json": req.send(Http200, messageJson(), J)
     of "/query": req.send(Http200, queryJson(q), J)
+    of "/cached-plaintext": req.send(Http200, cachedPlaintext, "Content-Type: text/plain; charset=utf-8\c\L")
+    of "/cached-query": req.send(Http200, cachedQueryJson(q), J)
     of "/headers":
       var id, name: string
       if req.headers.isSome:
@@ -23,7 +25,7 @@ proc onRequest(req: Request): Future[void] =
     else:
       if path.startsWith("/route/") and path.len > 7 and '/' notin path[7 .. ^1]:
         req.send(Http200, routeJson(path[7 .. ^1]), J)
-      elif path in ["/json", "/query", "/headers", "/plaintext"]: req.send(Http405)
+      elif path in ["/json", "/query", "/headers", "/plaintext", "/cached-plaintext", "/cached-query"]: req.send(Http405)
       else: req.send(Http404)
   elif m == HttpPost and path == "/json":
     var ok = false

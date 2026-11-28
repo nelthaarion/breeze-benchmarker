@@ -45,8 +45,12 @@ import (
 // native ZRK HdrHistograms are persisted and merged across rounds for pooled latency percentiles.
 // ORM direct drivers use the same offered-rate schedule and a mergeable native histogram; Zrk is
 // never used for ORM operations.
+//
+// Frameworks 11: two new contract endpoints, cached-plaintext and cached-query, with their own audits
+// (the unknown-route allowance set grew) and a pool-based load script. Every implementation's source
+// changed with the new routes, so all framework results are re-measured rather than carried over.
 const (
-	frameworkMethodVersion = 10
+	frameworkMethodVersion = 11
 	ormMethodVersion       = 12
 )
 

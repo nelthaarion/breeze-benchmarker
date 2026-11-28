@@ -76,7 +76,7 @@ func TestContractAndDiscoveryWithoutRestart(t *testing.T) {
 	var eps struct {
 		Endpoints []map[string]any `json:"endpoints"`
 	}
-	if err := json.Unmarshal([]byte(body), &eps); err != nil || len(eps.Endpoints) != 14 {
+	if err := json.Unmarshal([]byte(body), &eps); err != nil || len(eps.Endpoints) != 16 {
 		t.Fatalf("%v %s", err, body)
 	}
 	count := func() int {

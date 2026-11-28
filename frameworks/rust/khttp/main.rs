@@ -20,6 +20,17 @@ fn main() {
         h.add(Headers::CONTENT_TYPE, b"application/json");
         res.ok(&h, payload::query(ctx.uri.query().unwrap_or("")))
     });
+    // Replay the payload prepared before startup; cache the /query response bytes.
+    app.route(Get, "/cached-plaintext", |_, res| {
+        let mut h = Headers::new();
+        h.add(Headers::CONTENT_TYPE, b"text/plain; charset=utf-8");
+        res.ok(&h, payload::CACHED_PLAINTEXT)
+    });
+    app.route(Get, "/cached-query", |ctx, res| {
+        let mut h = Headers::new();
+        h.add(Headers::CONTENT_TYPE, b"application/json");
+        res.ok(&h, payload::cached_query(ctx.uri.query().unwrap_or("")))
+    });
     app.route(Get, "/route/:id", |ctx, res| {
         let mut h = Headers::new();
         h.add(Headers::CONTENT_TYPE, b"application/json");

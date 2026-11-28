@@ -50,6 +50,22 @@ end
 
 var luaRequest = map[string]string{
 	"query": `return wrk.format("GET", fmt("/query?name=%s&age=%d", rnd_str(rand(8, 24)), rand(0, 1000000000)))`,
+	// cached-query: the same parameter distribution as /query, but drawn from a deterministic pool
+	// of 256 (name, age) pairs that every thread shares (the pool is derived from the base seed
+	// alone, before init() re-seeds per thread). The engine's 5 s unsampled warm-up fills the
+	// implementation's cache for the whole pool, so the measured window exercises cache hits;
+	// integrity probes and audits still send random parameters and exercise the miss path.
+	"cached_query": `if pool == nil then
+    math.randomseed(seed)
+    local p = {}
+    for i = 1, 256 do
+      p[i] = fmt("/cached-query?name=%s&age=%d", rnd_str(rand(8, 24)), rand(0, 1000000000))
+    end
+    pool = p
+    math.randomseed(seed + (tid or 1) * 7919)
+    for _ = 1, 8 do rand() end
+  end
+  return wrk.format("GET", pool[rand(1, 256)])`,
 	"route": `return wrk.format("GET", fmt("/route/%d", rand(1, 2147483647)))`,
 	"json_post": `local vals = {}
   for i = 1, @N@ do vals[i] = rand(0, 1000000) end

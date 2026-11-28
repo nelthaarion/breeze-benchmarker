@@ -1,12 +1,56 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 )
+
+// cachedPlaintext is prepared before the server starts and kept in memory for
+// the life of the process; the /cached-plaintext handler only replays it.
+var cachedPlaintext = "Hello, World!"
+
+// queryKey covers every input the /cached-query response depends on: the exact
+// name and the parsed age, the same two parameters /query reads.
+type queryKey struct {
+	name string
+	age  int
+}
+
+// responseCache is a bounded, thread-safe cache of complete serialized JSON
+// responses (gin handlers run on many goroutines at once). One arbitrary
+// entry is evicted when the capacity is reached, which keeps memory bounded;
+// the benchmark's ~256-key working set never reaches it.
+type responseCache struct {
+	mu  sync.RWMutex
+	m   map[queryKey][]byte
+	cap int
+}
+
+var queryCache = &responseCache{m: make(map[queryKey][]byte), cap: 8192}
+
+func (c *responseCache) get(k queryKey) ([]byte, bool) {
+	c.mu.RLock()
+	v, ok := c.m[k]
+	c.mu.RUnlock()
+	return v, ok
+}
+
+func (c *responseCache) put(k queryKey, body []byte) {
+	c.mu.Lock()
+	if len(c.m) >= c.cap {
+		for old := range c.m { // bound the cache: drop one entry
+			delete(c.m, old)
+			break
+		}
+	}
+	c.m[k] = body
+	c.mu.Unlock()
+}
 
 func main() {
 	gin.SetMode(gin.ReleaseMode)
@@ -52,6 +96,25 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"id": id, "name": c.GetHeader("X-Bench-Name")})
 	})
 
+	r.GET("/cached-plaintext", func(c *gin.Context) {
+		c.String(http.StatusOK, cachedPlaintext)
+	})
+
+	r.GET("/cached-query", func(c *gin.Context) {
+		name := c.Query("name")
+		age, _ := strconv.Atoi(c.Query("age"))
+		key := queryKey{name: name, age: age}
+		if body, ok := queryCache.get(key); ok {
+			c.Data(http.StatusOK, "application/json", body)
+			return
+		}
+		// Miss: build the response exactly like /query (gin's JSON render
+		// marshals gin.H with encoding/json, so the bytes are identical),
+		// keep it, then replay it.
+		body, _ := json.Marshal(gin.H{"name": name, "age": age})
+		queryCache.put(key, body)
+		c.Data(http.StatusOK, "application/json", body)
+	})
 
 	port := os.Getenv("PORT")
 	if port == "" {

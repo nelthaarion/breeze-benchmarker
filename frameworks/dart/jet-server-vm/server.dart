@@ -31,6 +31,46 @@ Map<String, String> _query(String q) {
 
 int _int(String? v) => int.tryParse(v ?? '') ?? 0;
 
+// --- cached routes ---
+
+// The complete plaintext response - status line, headers and body together -
+// prepared once before the server starts accepting requests; the
+// /cached-plaintext handler only returns it.
+final Uint8List _cachedPlaintextResponse = _reply(
+  '200 OK',
+  'text/plain; charset=utf-8',
+  '',
+  'Hello, World!',
+);
+
+// A bounded cache of complete responses for /cached-query: the full response
+// bytes (status line, headers, body) the /query computation would produce,
+// keyed by every input the response depends on (the exact name and the parsed
+// age, the same two parameters /query reads). Dart isolates share no memory
+// and one runs per CPU, so this top-level map is single-threaded per isolate
+// and needs no lock. One arbitrary entry is evicted when the capacity is
+// reached, which bounds memory; the benchmark's ~256-key working set never
+// reaches it.
+const int _queryCacheCap = 8192;
+final Map<String, Uint8List> _queryCache = <String, Uint8List>{};
+
+Uint8List _cachedQuery(String q) {
+  final p = _query(q);
+  final name = p['name'] ?? '';
+  final age = _int(p['age']);
+  final key = '$name\x01$age';
+  final hit = _queryCache[key];
+  if (hit != null) return hit;
+  // Miss: build the response exactly like /query does, keep it, return it.
+  final body = _json(jsonEncode({'name': name, 'age': age}));
+  if (_queryCache.length >= _queryCacheCap) {
+    // bound the cache: drop one arbitrary entry
+    _queryCache.remove(_queryCache.keys.first);
+  }
+  _queryCache[key] = body;
+  return body;
+}
+
 Uint8List handleRequest(HttpRequest req) {
   final method = latin1.decode(
     req.buffer.sublist(req.method.start, req.method.start + req.method.len),
@@ -59,6 +99,10 @@ Uint8List handleRequest(HttpRequest req) {
         );
       case '/json':
         return _json(jsonEncode({'message': 'Hello, World!'}));
+      case '/cached-plaintext':
+        return _cachedPlaintextResponse;
+      case '/cached-query':
+        return _cachedQuery(q);
       case '/query':
         final p = _query(q);
         return _json(

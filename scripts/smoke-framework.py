@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the six benchmark routes on a running server, reusing one HTTP connection."""
+"""Check the eight benchmark routes on a running server, reusing one HTTP connection."""
 import argparse
 import http.client
 import json
@@ -26,8 +26,13 @@ def check(method, path, expected, request_headers=None, body=None, echo=None):
 
 try:
     check('GET', '/plaintext', 'Hello, World!')
+    check('GET', '/cached-plaintext', 'Hello, World!')
     check('GET', '/json', {'message': 'Hello, World!'})
     check('GET', '/query?name=Alice%20Smith&age=21', {'name': 'Alice Smith', 'age': 21})
+    # the cached query route: same semantics, and a repeat must be served from the cache
+    check('GET', '/cached-query?name=Alice%20Smith&age=21', {'name': 'Alice Smith', 'age': 21})
+    check('GET', '/cached-query?name=Alice%20Smith&age=21', {'name': 'Alice Smith', 'age': 21})
+    check('GET', '/cached-query?name=Bob&age=7', {'name': 'Bob', 'age': 7})
     check('GET', '/route/42', {'id': 42})
     for name, values in [('first', [1, 2]), ('second payload', [7, -5, 11]), ('x', [0])]:
         check('POST', '/json', {'name': name, 'count': len(values), 'sum': sum(values)},
@@ -37,4 +42,4 @@ try:
 finally:
     conn.close()
 
-print('PASS: all six routes, including repeated POSTs of varying lengths')
+print('PASS: all eight routes, including repeated POSTs of varying lengths and cached-query hits')

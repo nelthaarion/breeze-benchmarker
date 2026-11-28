@@ -229,14 +229,14 @@ type Metrics struct {
 	DurationSec    float64            `json:"measurement_duration_seconds"`
 	Successes      int64              `json:"successful_requests"`
 	// derived
-	IdlePowerBeforeW    float64 `json:"idle_power_before_w"`
-	IdlePowerAfterW     float64 `json:"idle_power_after_w"`
-	IdlePowerW          float64 `json:"idle_power_w"`
-	IdleEnergyJ         float64 `json:"idle_energy_j"`
-	DynamicPackageJ     float64 `json:"dynamic_package_energy_j"`
+	IdlePowerBeforeW     float64 `json:"idle_power_before_w"`
+	IdlePowerAfterW      float64 `json:"idle_power_after_w"`
+	IdlePowerW           float64 `json:"idle_power_w"`
+	IdleEnergyJ          float64 `json:"idle_energy_j"`
+	DynamicPackageJ      float64 `json:"dynamic_package_energy_j"`
 	DynamicPackagePowerW float64 `json:"dynamic_package_power_w"`
-	EnergyPerSuccessJ   float64 `json:"energy_per_success_j"`
-	EnergyPer1MSuccessJ float64 `json:"energy_per_1m_success_j"`
+	EnergyPerSuccessJ    float64 `json:"energy_per_success_j"`
+	EnergyPer1MSuccessJ  float64 `json:"energy_per_1m_success_j"`
 
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`

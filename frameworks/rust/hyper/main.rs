@@ -30,6 +30,15 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Response<Full<Byt
         (&Method::GET, "/plaintext") => reply(StatusCode::OK, "text/plain; charset=utf-8", b"Hello, World!".to_vec()),
         (&Method::GET, "/json") => json(payload::message()),
         (&Method::GET, "/query") => json(payload::query(q)),
+        (&Method::GET, "/cached-plaintext") => {
+            // Serve the prepared static payload without copying it.
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Full::new(Bytes::from_static(payload::CACHED_PLAINTEXT)))
+                .unwrap()
+        }
+        (&Method::GET, "/cached-query") => json(payload::cached_query(q)),
         (&Method::GET, p) if p.starts_with("/route/") && p.len() > 7 && !p[7..].contains('/') => json(payload::route(&p[7..])),
         (&Method::POST, "/json") => {
             let bytes = body.collect().await?.to_bytes();

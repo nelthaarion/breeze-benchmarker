@@ -43,6 +43,52 @@ async fn query(q: web::Query<Q>) -> web::Json<Q> {
     web::Json(q.into_inner())
 }
 
+// --- cached routes ---
+
+// The complete plaintext payload, prepared before the server starts (a static
+// in the binary) and kept in memory; the /cached-plaintext handler only replays it.
+const CACHED_PLAINTEXT: &str = "Hello, World!";
+
+// The key covers every input the /cached-query response depends on: the exact
+// name and the parsed age, the same two parameters /query reads.
+#[derive(PartialEq, Eq, Hash, Clone)]
+struct QueryKey {
+    name: String,
+    age: i64,
+}
+
+// A bounded, thread-safe cache of complete serialized JSON responses (actix
+// runs one worker per CPU). One arbitrary entry is evicted when the capacity
+// is reached; the benchmark's ~256-key working set never reaches it.
+struct CacheInner {
+    m: std::collections::HashMap<QueryKey, Vec<u8>>,
+}
+
+static QUERY_CACHE: std::sync::OnceLock<std::sync::Mutex<CacheInner>> = std::sync::OnceLock::new();
+const CACHE_CAP: usize = 8192;
+
+async fn cached_plaintext() -> &'static str {
+    CACHED_PLAINTEXT
+}
+
+async fn cached_query(q: web::Query<Q>) -> HttpResponse {
+    let key = QueryKey { name: q.name.clone(), age: q.age };
+    let cache = QUERY_CACHE.get_or_init(|| std::sync::Mutex::new(CacheInner { m: std::collections::HashMap::new() }));
+    if let Some(body) = cache.lock().unwrap().m.get(&key).cloned() {
+        return HttpResponse::Ok().content_type("application/json").body(body);
+    }
+    // Miss: serialize exactly like web::Json<Q> does (serde_json), keep it, replay it.
+    let body = serde_json::to_vec(&q.into_inner()).unwrap();
+    {
+        let mut g = cache.lock().unwrap();
+        if g.m.len() >= CACHE_CAP {
+            if let Some(old) = g.m.keys().next().cloned() { g.m.remove(&old); }
+        }
+        g.m.insert(key, body.clone());
+    }
+    HttpResponse::Ok().content_type("application/json").body(body)
+}
+
 async fn route(id: web::Path<i64>) -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({ "id": id.into_inner() }))
 }
@@ -68,6 +114,8 @@ async fn main() -> std::io::Result<()> {
             .route("/plaintext", web::get().to(plaintext))
             .route("/json", web::get().to(json))
             .route("/query", web::get().to(query))
+            .route("/cached-plaintext", web::get().to(cached_plaintext))
+            .route("/cached-query", web::get().to(cached_query))
             .route("/route/{id}", web::get().to(route))
             .route("/json", web::post().to(post_json))
             .route("/headers", web::get().to(headers))

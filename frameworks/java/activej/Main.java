@@ -13,9 +13,11 @@ import io.activej.reactor.Reactor;
 import io.activej.worker.annotation.Worker;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.nio.charset.StandardCharsets;
 
 import static io.activej.config.Config.ofSystemProperties;
@@ -85,6 +87,44 @@ public final class Main extends MultithreadedHttpServerLauncher {
             .build();
     }
 
+    // --- cached routes ---
+
+    // The complete plaintext payload, prepared before the server starts (a
+    // constant in the binary); the /cached-plaintext handler only replays it.
+    static final String CACHED_PLAINTEXT = "Hello, World!";
+
+    // The key covers every input the /cached-query response depends on: the exact
+    // name and the parsed age, the same two parameters query() reads.
+    record QueryKey(String name, long age) {}
+
+    // A bounded, thread-safe cache of complete serialized JSON responses. The
+    // servlet instance is created per worker (one event loop per CPU), and a
+    // ConcurrentHashMap keeps it correct regardless of how requests are
+    // dispatched. One arbitrary entry is evicted when the capacity is reached,
+    // which bounds memory; the benchmark's ~256-key working set never reaches it.
+    static final int QUERY_CACHE_CAP = 8192;
+    static final ConcurrentHashMap<QueryKey, byte[]> QUERY_CACHE = new ConcurrentHashMap<>();
+
+    // The /cached-query response: the cached serialized JSON for (name, age),
+    // built on a miss exactly like query() builds it.
+    static byte[] cachedQuery(String name, String age) {
+        QueryKey key = new QueryKey(name == null ? "" : name, num(age));
+        byte[] hit = QUERY_CACHE.get(key);
+        if (hit != null) {
+            return hit;
+        }
+        byte[] body = query(name, age);
+        if (QUERY_CACHE.size() >= QUERY_CACHE_CAP) {
+            // bound the cache: drop one arbitrary entry
+            Iterator<QueryKey> it = QUERY_CACHE.keySet().iterator();
+            if (it.hasNext()) {
+                QUERY_CACHE.remove(it.next());
+            }
+        }
+        QUERY_CACHE.put(key, body);
+        return body;
+    }
+
     @Provides
     @Worker
     AsyncServlet mainServlet(Reactor reactor) {
@@ -112,6 +152,11 @@ public final class Main extends MultithreadedHttpServerLauncher {
                     .withHeader(HttpHeaders.of("X-Echo-Id"), id == null ? "" : id)
                     .toPromise();
             })
+            .with(GET, "/cached-plaintext", request -> HttpResponse.ok200()
+                .withPlainText(CACHED_PLAINTEXT)
+                .toPromise())
+            .with(GET, "/cached-query", request -> jsonResponse(cachedQuery(
+                request.getQueryParameter("name"), request.getQueryParameter("age"))).toPromise())
             .build();
     }
 

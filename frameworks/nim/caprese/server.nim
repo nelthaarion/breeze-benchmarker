@@ -47,5 +47,11 @@ server("0.0.0.0", 8080):
       var ok = false
       let r = postJson(content, ok)
       if ok: r.addHeader(Status200, RawMimeType("application/json")).send else: "Bad Request".addHeader(Status400, RawMimeType("text/plain")).send
+    get "/cached-plaintext": cachedPlaintext.addHeader(Status200, RawMimeType("text/plain; charset=utf-8")).send
+    get "/cached-query":
+      cachedQueryJson("").addHeader(Status200, RawMimeType("application/json")).send
+    # The Caprese matcher compares the full request target, not only the path.
+    get "/cached-query?:rawQuery":
+      cachedQueryJson(rawQuery).addHeader(Status200, RawMimeType("application/json")).send
 
 serverStart()

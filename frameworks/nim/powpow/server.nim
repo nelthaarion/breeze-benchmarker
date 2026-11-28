@@ -16,6 +16,8 @@ proc handler(req: HttpRequest, res: HttpResponse) =
       of "/plaintext": res.header("Content-Type", "text/plain; charset=utf-8").status(Http200).send("Hello, World!")
       of "/json": res.header("Content-Type", "application/json").status(Http200).send(messageJson())
       of "/query": res.header("Content-Type", "application/json").status(Http200).send(queryJson(q))
+      of "/cached-plaintext": res.header("Content-Type", "text/plain; charset=utf-8").status(Http200).send(cachedPlaintext)
+      of "/cached-query": res.header("Content-Type", "application/json").status(Http200).send(cachedQueryJson(q))
       of "/headers":
         let id = req.getHeaderValue("x-bench-id")
         res.header("Content-Type", "application/json").header("X-Echo-Id", id).status(Http200).send(headersJson(id, req.getHeaderValue("x-bench-name")))

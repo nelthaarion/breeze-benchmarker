@@ -31,6 +31,15 @@ async fn query(ctx: &RequestContext<'_, '_>) -> Response<String> {
     json(payload::query(ctx.uri().query().unwrap_or("")))
 }
 
+// Replay the payload prepared before startup; cache the /query response bytes.
+async fn cached_plaintext() -> Response<String> {
+    reply(StatusCode::OK, "text/plain; charset=utf-8", payload::CACHED_PLAINTEXT.to_vec())
+}
+
+async fn cached_query(ctx: &RequestContext<'_, '_>) -> Response<String> {
+    json(payload::cached_query(ctx.uri().query().unwrap_or("")))
+}
+
 async fn route<'s, 'r>(params: &PathParams<'s, 'r>) -> Response<String> {
     json(payload::route(params.get("id").unwrap_or("0")))
 }
@@ -63,6 +72,8 @@ async fn main() {
         .route("/plaintext", get(plaintext))
         .route("/json", get(message))
         .route("/query", get(query))
+        .route("/cached-plaintext", get(cached_plaintext))
+        .route("/cached-query", get(cached_query))
         .route("/route/{id}", get(route))
         .route("/json", post(post_json))
         .route("/headers", get(headers))

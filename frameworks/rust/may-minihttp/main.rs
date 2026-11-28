@@ -47,6 +47,12 @@ impl HttpService for Svc {
             }
             ("GET", "/json") => json(rsp, payload::message()),
             ("GET", "/query") => json(rsp, payload::query(q)),
+            ("GET", "/cached-plaintext") => {
+                rsp.header("Content-Type: text/plain; charset=utf-8");
+                // rsp.body takes &'static str, so replay the prepared &str constant.
+                rsp.body(payload::CACHED_PLAINTEXT_STR);
+            }
+            ("GET", "/cached-query") => json(rsp, payload::cached_query(q)),
             ("GET", p) if p.starts_with("/route/") && p.len() > 7 && !p[7..].contains('/') => json(rsp, payload::route(&p[7..])),
             ("POST", "/json") => {
                 let mut buf = Vec::new();

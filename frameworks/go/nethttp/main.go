@@ -6,11 +6,59 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 )
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// cachedPlaintext is prepared before the server starts and kept in memory for
+// the life of the process; the /cached-plaintext handler only replays it.
+var cachedPlaintext = "Hello, World!"
+
+// queryKey covers every input the /cached-query response depends on: the exact
+// name and the parsed age, the same two parameters /query reads.
+type queryKey struct {
+	name string
+	age  int
+}
+
+// responseCache is a bounded, thread-safe cache of complete serialized JSON
+// responses (net/http handlers run on many goroutines at once). One arbitrary
+// entry is evicted when the capacity is reached, which keeps memory bounded;
+// the benchmark's ~256-key working set never reaches it.
+type responseCache struct {
+	mu  sync.RWMutex
+	m   map[queryKey][]byte
+	cap int
+}
+
+var queryCache = &responseCache{m: make(map[queryKey][]byte), cap: 8192}
+
+func (c *responseCache) get(k queryKey) ([]byte, bool) {
+	c.mu.RLock()
+	v, ok := c.m[k]
+	c.mu.RUnlock()
+	return v, ok
+}
+
+func (c *responseCache) put(k queryKey, body []byte) {
+	c.mu.Lock()
+	if len(c.m) >= c.cap {
+		for old := range c.m { // bound the cache: drop one entry
+			delete(c.m, old)
+			break
+		}
+	}
+	c.m[k] = body
+	c.mu.Unlock()
+}
+
+func writeCachedJSON(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
 }
 
 func main() {
@@ -58,6 +106,25 @@ func main() {
 		writeJSON(w, map[string]string{"id": id, "name": r.Header.Get("X-Bench-Name")})
 	})
 
+	mux.HandleFunc("GET /cached-plaintext", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, cachedPlaintext)
+	})
+
+	mux.HandleFunc("GET /cached-query", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		name := q.Get("name")
+		age, _ := strconv.Atoi(q.Get("age"))
+		key := queryKey{name: name, age: age}
+		if body, ok := queryCache.get(key); ok {
+			writeCachedJSON(w, body)
+			return
+		}
+		// Miss: build the response exactly like /query does, keep it, then replay it.
+		body, _ := json.Marshal(map[string]any{"name": name, "age": age})
+		queryCache.put(key, body)
+		writeCachedJSON(w, body)
+	})
 
 	port := os.Getenv("PORT")
 	if port == "" {
