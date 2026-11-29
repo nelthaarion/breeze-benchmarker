@@ -71,10 +71,10 @@ type sampler struct {
 	dbcpu                        series // cumulative CPU seconds of the PostgreSQL container (ORM runs)
 	db                           []dbSnap
 
-	raw        []dut.Sample // every DUT reading, in order, including the bracketing ones
-	info       dut.HostInfo
-	errors     []string
-	targets    dut.Targets
+	raw     []dut.Sample // every DUT reading, in order, including the bracketing ones
+	info    dut.HostInfo
+	errors  []string
+	targets dut.Targets
 	dbRequired bool // ORM measurement: PostgreSQL must be present and sampled on both sides
 }
 
@@ -171,6 +171,8 @@ func (s *sampler) hostBusyDelta(w0, w1 time.Time) (delta, seconds float64, ok bo
 	}
 	return after.HostBusySeconds - before.HostBusySeconds, seconds, true
 }
+
+
 
 // procsPeak is the largest process count observed in the SUT's cgroup sub-tree.
 func (s *sampler) procsPeak() int {

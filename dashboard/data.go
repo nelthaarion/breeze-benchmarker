@@ -327,8 +327,7 @@ func (s *Store) Get() (*Bundle, error) {
 
 // The engine stores energy in joules; a request costs millijoules, so the dashboard shows mJ.
 // Only PER-REQUEST figures are rescaled; absolute window energies stay in joules.
-var jouleKeys = []string{"energy_per_success_j", "energy_per_request_j",
-	"attributed_energy_per_request_j", "attributed_energy_per_operation_j"}
+var jouleKeys = []string{"energy_per_success_j", "energy_per_request_j", "attributed_energy_per_operation_j"}
 
 func milli(v *float64) *float64 {
 	if v == nil {

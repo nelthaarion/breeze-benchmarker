@@ -52,10 +52,10 @@ const (
 
 // Domain is one powercap energy domain.
 type Domain struct {
-	ID      string     `json:"id"`   // directory name, e.g. "intel-rapl:0:1"
-	Name    string     `json:"name"` // contents of its name file, e.g. "package-0", "dram", "psys"
-	Key     string     `json:"key"`  // stable reporting key, e.g. "package-0", "package-0/dram"
-	Role    DomainRole `json:"role"` //
+	ID      string     `json:"id"`      // directory name, e.g. "intel-rapl:0:1"
+	Name    string     `json:"name"`    // contents of its name file, e.g. "package-0", "dram", "psys"
+	Key     string     `json:"key"`     // stable reporting key, e.g. "package-0", "package-0/dram"
+	Role    DomainRole `json:"role"`    //
 	Parent  string     `json:"parent,omitempty"`
 	Package int        `json:"package"` // index of the owning physical package, -1 when unknown
 	MaxUJ   uint64     `json:"max_energy_range_uj"`
@@ -73,13 +73,13 @@ type Reading struct {
 
 // Delta is the energy between two readings.
 type Delta struct {
-	Seconds     float64            `json:"seconds"`
-	PackageJ    float64            `json:"package_energy_j"` // THE measurement: sum over physical packages
-	Packages    int                `json:"packages"`
-	PerDomainJ  map[string]float64 `json:"per_domain_j"` // every readable domain, including the ones not summed
-	Wrapped     []string           `json:"wrapped,omitempty"`
-	PlatformJ   float64            `json:"platform_energy_j,omitempty"` // psys, when present; never part of PackageJ
-	HasPlatform bool               `json:"has_platform,omitempty"`
+	Seconds    float64            `json:"seconds"`
+	PackageJ   float64            `json:"package_energy_j"` // THE measurement: sum over physical packages
+	Packages   int                `json:"packages"`
+	PerDomainJ map[string]float64 `json:"per_domain_j"` // every readable domain, including the ones not summed
+	Wrapped    []string           `json:"wrapped,omitempty"`
+	PlatformJ  float64            `json:"platform_energy_j,omitempty"` // psys, when present; never part of PackageJ
+	HasPlatform bool              `json:"has_platform,omitempty"`
 }
 
 func readUint(path string) (uint64, error) {

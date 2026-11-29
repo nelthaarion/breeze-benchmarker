@@ -384,10 +384,8 @@ def t_language_medals(b, profile):
 
 def t_energy(b, profile):
     t, c = Test("energy", profile[0]), Ctx(b, profile)
-    # Energy methodology v3: the ranked figure is the hardware measurement (dynamic DUT CPU package
-    # energy per successful request). The CPU-share attribution is retained as a labelled estimate.
+    # Energy methodology v3: only hardware-derived energy and independent AC-meter readings are shown.
     key_req, key_op = "energy_per_success_j", "attributed_energy_per_operation_j"
-    key_est = "attributed_energy_per_request_j"
     bad = re.compile(r"\b(NaN|undefined|Infinity|\[object)\b")
     for p in PAGES:
         txt = c.open(p, 200).inner_text("body")
@@ -403,8 +401,8 @@ def t_energy(b, profile):
         idx = next((i for i, h in enumerate(hd) if h["label"].startswith("Energy / request")), -1)
         t.check(idx >= 0 and hd[idx]["unit"] == "mJ", "framework endpoint page has an 'Energy / request' column in mJ (%s)" % hd)
         t.check(not any(h["label"].startswith("Energy / DB op") for h in hd), "framework page has no per-database-operation column")
-        t.check(any(h["label"].startswith("Est. attribution") for h in hd),
-                "the deprecated CPU-share attribution is shown as an estimate, under its own label (%s)" % [h["label"] for h in hd])
+        t.check(not any(h["label"].startswith("Est. attribution") for h in hd),
+                "deprecated CPU-share request/power estimates are hidden (%s)" % [h["label"] for h in hd])
         t.check(not any(h["label"] in ("Package energy", "Dynamic energy", "Package power") for h in hd),
                 "absolute window energies stay in the comparison charts, not the endpoint table (%s)" % [h["label"] for h in hd])
         if idx >= 0:

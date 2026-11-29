@@ -85,15 +85,19 @@ func (c *responseCache) put(k queryKey, body []byte) {
 func main() {
 	router := breeze.NewRouter()
 
-	router.Handle(breeze.GET, "/plaintext", func(ctx *breeze.Context) error {
+	// /plaintext stays on the Worker Pool on purpose: it is the original,
+	// non-cached plaintext workload and must keep its blocking dispatch
+	// (Router.HandleBlocking) rather than follow the Inline execution
+	// path the cached routes measure.
+	router.HandleBlocking(breeze.GET, "/plaintext", func(ctx *breeze.Context) error {
 		return ctx.WriteString("Hello, World!")
 	})
 
-	router.Handle(breeze.GET, "/json", func(ctx *breeze.Context) error {
+	router.HandleBlocking(breeze.GET, "/json", func(ctx *breeze.Context) error {
 		return ctx.JSON(map[string]any{"message": "Hello, World!"})
 	})
 
-	router.Handle(breeze.GET, "/query", func(ctx *breeze.Context) error {
+	router.HandleBlocking(breeze.GET, "/query", func(ctx *breeze.Context) error {
 		age, _ := strconv.Atoi(ctx.Query("age"))
 		return ctx.JSON(map[string]any{
 			"name": ctx.Query("name"),
@@ -101,12 +105,12 @@ func main() {
 		})
 	})
 
-	router.Handle(breeze.GET, "/route/:id", func(ctx *breeze.Context) error {
+	router.HandleBlocking(breeze.GET, "/route/:id", func(ctx *breeze.Context) error {
 		id, _ := strconv.Atoi(ctx.Param("id"))
 		return ctx.JSON(map[string]any{"id": id})
 	})
 
-	router.Handle(breeze.POST, "/json", func(ctx *breeze.Context) error {
+	router.HandleBlocking(breeze.POST, "/json", func(ctx *breeze.Context) error {
 		var in createJSONInput
 		if err := ctx.Bind(&in); err != nil {
 			// Breeze.Bind has already written the 400/422 response.
@@ -124,7 +128,7 @@ func main() {
 		})
 	})
 
-	router.Handle(breeze.GET, "/headers", func(ctx *breeze.Context) error {
+	router.HandleBlocking(breeze.GET, "/headers", func(ctx *breeze.Context) error {
 		// Breeze stores parsed request header names in lowercase.
 		// Clone the value because SetZeroCopyHeaders makes request-header
 		// strings valid only until this handler returns.
@@ -144,8 +148,8 @@ func main() {
 	// execution path: the whole middleware chain runs on the gnet event loop
 	// that read the request and the response goes out with a direct write
 	// (see Breeze.SetInlineExecution). HandleBlocking is deliberately NOT
-	// used: the cached handlers are pure in-memory work, exactly what Inline
-	// execution is for.
+	// used here, in contrast to /plaintext above: the cached handlers are
+	// pure in-memory work, exactly what Inline execution is for.
 	router.Handle(breeze.GET, "/cached-plaintext", func(ctx *breeze.Context) error {
 		// WriteString copies the prepared payload into the reusable per-context
 		// body buffer and takes the pre-rendered text/plain fast path.

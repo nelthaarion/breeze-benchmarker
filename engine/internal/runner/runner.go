@@ -261,15 +261,15 @@ func (r *Runner) buildAll(ctx context.Context, run *model.Run, targets []*config
 }
 
 // previous returns the stored result of every implementation (empty in full mode).
-func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationResult, model.RunConfig) {
+func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationResult, model.RunConfig, *model.Environment) {
 	out := map[string]*model.IntegrationResult{}
 	if cfg.Mode != model.ModePartial || r.St == nil {
-		return out, model.RunConfig{}
+		return out, model.RunConfig{}, nil
 	}
 	snap, err := r.St.LoadSnapshot()
 	if err != nil {
 		r.Log.Warn("ignoring unreadable snapshot: everything is measured again", "err", err)
-		return out, model.RunConfig{}
+		return out, model.RunConfig{}, nil
 	}
 	if snap != nil {
 		for _, ir := range snap.Integrations {
@@ -277,9 +277,9 @@ func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationRes
 				out[ir.Kind+"/"+ir.ID] = ir
 			}
 		}
-		return out, snap.Config
+		return out, snap.Config, snap.Environment
 	}
-	return out, model.RunConfig{}
+	return out, model.RunConfig{}, nil
 }
 
 // Execute runs a benchmark to completion (or until ctx is cancelled), persisting progress.
@@ -347,12 +347,13 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 	if ctx.Err() != nil {
 		return
 	}
-	prev, previousConfig := r.previous(run.Config)
+	prev, previousConfig, previousEnv := r.previous(run.Config)
 	var ok []*built
 	for _, b := range builds {
 		started := time.Now().UTC()
 		b.ir.MeasuredRun, b.ir.MeasuredAt = run.ID, &started
 		b.ir.EnvSig = run.Environment.Signature(b.impl.Kind == config.KindORM)
+		b.ir.EnergySig = run.Environment.EnergySignature()
 		if b.err != nil {
 			b.ir.Status, b.ir.Error = "failed", b.err.Error()
 			run.Progress.Done += r.stagesFor(run.Config, b.impl) - 1
@@ -431,7 +432,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 				if old == nil || old.Kind != suite || old.Status != "ok" || old.Fingerprint == "" || !settingsMatch {
 					continue
 				}
-				if old.EnvSig != run.Environment.Signature(old.Kind == config.KindORM) {
+				if !model.PerformanceCompatible(old.EnvSig, previousEnv, run.Environment, old.Kind == config.KindORM) {
 					continue
 				}
 				compatiblePrevious = append(compatiblePrevious, old)
@@ -507,7 +508,8 @@ func (r *Runner) build(ctx context.Context, run *model.Run, impl *config.Impleme
 
 	orm := impl.Kind == config.KindORM
 	ir.EnvSig = run.Environment.Signature(orm)
-	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, st.CodeSHA256, st.KitSHA256, ir.Runtime, deps, ir.EnvSig,
+	ir.EnergySig = run.Environment.EnergySignature()
+	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, st.CodeSHA256, st.KitSHA256, ir.Runtime, deps, ir.EnvSig, ir.EnergySig,
 		settingsSignature(run.Config, r.sqlMode(run.Config), impl.Kind)}
 	if orm {
 		// the canonical SQL and the database scripts (schema, seed, reset) shape every ORM number

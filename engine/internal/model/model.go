@@ -607,10 +607,33 @@ type Environment struct {
 // leaves out the kernel and Docker versions so a routine system update does not discard results, and it
 // includes PostgreSQL only for ORMs: framework containers never see a database.
 //
-// It also covers the energy measurement topology. Results measured with an isolated load generator
-// and results measured on a shared host are different experiments and must never be pooled, so a
-// change of topology (or of the measured machine) gives a different signature.
+// Energy topology is deliberately excluded; it has its own EnergySignature so changes in RAPL
+// availability cannot discard otherwise comparable performance results.
 func (e *Environment) Signature(withDB bool) string {
+	return e.signature(withDB, false)
+}
+
+// LegacySignature reproduces the pre-split signature stored by older snapshots. It is used only
+// to recognize compatible historical performance data during migration.
+func (e *Environment) LegacySignature(withDB bool) string {
+	return e.signature(withDB, true)
+}
+
+// EnergySignature identifies the energy measurement topology independently from performance
+// comparability. A change in RAPL availability/quality must trigger a fresh measurement for the
+// selected implementation, but must not erase unrelated implementations' RPS/latency data.
+func (e *Environment) EnergySignature() string {
+	if e == nil {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "energy=%s|quality=%s|scope=%s|source=%s|dut=%s|dutcpu=%s|dutn=%d|pkgs=%d|domains=%v|isolated=%t|loadgen=%s|meter=%s",
+		e.EnergyMethodology, e.EnergyQuality, e.EnergyScope, e.EnergySource, e.DUTHost, e.DUTCPUModel,
+		e.DUTLogicalCPUs, e.CPUPackages, e.RAPLDomains, e.LoadgenIsolated, e.LoadgenHost, e.ExternalMeter)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func (e *Environment) signature(withDB, includeEnergy bool) string {
 	if e == nil {
 		return ""
 	}
@@ -623,10 +646,29 @@ func (e *Environment) Signature(withDB bool) string {
 	if withDB {
 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
 	}
-	fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
-		e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
-		e.LoadgenHost, e.ExternalMeter)
+	if !includeEnergy {
+		// In remote-DUT mode CPUModel describes the runner, not the measured machine.
+		// Include the DUT identity and hardware in performance comparability.
+		fmt.Fprintf(h, "|dut=%s|dutcpu=%s|dutn=%d", e.DUTHost, e.DUTCPUModel, e.DUTLogicalCPUs)
+	}
+	if includeEnergy {
+		fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
+			e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
+			e.LoadgenHost, e.ExternalMeter)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// PerformanceCompatible accepts both current performance-only signatures and historical
+// pre-split signatures, but only when the old and new performance environments are identical.
+func PerformanceCompatible(storedSig string, previous, current *Environment, withDB bool) bool {
+	if previous == nil || current == nil || storedSig == "" {
+		return false
+	}
+	if previous.Signature(withDB) != current.Signature(withDB) {
+		return false
+	}
+	return storedSig == previous.Signature(withDB) || storedSig == previous.LegacySignature(withDB)
 }
 
 // IntegrationResult is one framework (kind=framework) or ORM (kind=orm) implementation.
@@ -653,8 +695,9 @@ type IntegrationResult struct {
 	// platform kit, dependencies, canonical SQL, measurement settings, benchmark machine); a partial run
 	// reuses a stored result only when the fingerprint is identical.
 	Fingerprint string     `json:"fingerprint,omitempty"`
-	EnvSig      string     `json:"env_signature,omitempty"` // benchmark machine; results of different machines are never mixed
-	MeasuredRun string     `json:"measured_run,omitempty"`  // id of the run that actually produced the numbers
+	EnvSig      string     `json:"env_signature,omitempty"` // performance environment; energy topology is tracked separately
+	EnergySig   string     `json:"energy_signature,omitempty"`
+	MeasuredRun string     `json:"measured_run,omitempty"` // id of the run that actually produced the numbers
 	MeasuredAt  *time.Time `json:"measured_at,omitempty"`
 	Reused      bool       `json:"reused,omitempty"` // true when this run carried the numbers over
 }

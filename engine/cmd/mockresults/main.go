@@ -144,7 +144,7 @@ func main() {
 			ir := &model.IntegrationResult{Kind: im.kind, ID: im.lang + "-" + im.dir, Language: im.lang, Name: im.name, Version: im.version,
 				Website: "https://example.invalid/" + im.dir, RawSQL: im.raw, Runtime: im.lang + " (mock)", Status: "ok",
 				SourceSHA256: fmt.Sprintf("%064x", seedOf(im.dir)), ImageID: fmt.Sprintf("sha256:%064x", seedOf("img", im.dir)),
-				Lint: &model.LintResult{OK: true, Files: 3, Bytes: 4096}, EnvSig: env.Signature(im.kind == "orm")}
+				Lint: &model.LintResult{OK: true, Files: 3, Bytes: 4096}, EnvSig: env.Signature(im.kind == "orm"), EnergySig: env.EnergySignature()}
 			t := now.Add(-2 * time.Hour)
 			ir.MeasuredAt = &t
 			au := &model.AuditResult{Ready: true, UnknownRoutes: model.Check{OK: true}, Conformance: map[string]*model.Conformance{}}

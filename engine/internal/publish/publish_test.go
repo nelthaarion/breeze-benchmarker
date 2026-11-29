@@ -52,6 +52,25 @@ func TestMergeKeepsOnlyComparableResultsOfRegisteredImplementations(t *testing.T
 	}
 }
 
+func TestMergeRetainsUnselectedLegacyResultsWhenOnlyEnergyTopologyChanges(t *testing.T) {
+	oldEnv := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, EnergyQuality: "unavailable", EnergyMethodology: "breeze-energy/3"}
+	newEnv := *oldEnv
+	newEnv.EnergyQuality = "shared_host_estimate"
+	old := result("framework", "go-gin", "go", oldEnv.LegacySignature(false))
+	newResult := result("framework", "go-breeze", "go", newEnv.Signature(false))
+	run := &model.Run{ID: "new", Environment: &newEnv, Integrations: []*model.IntegrationResult{newResult}}
+	prev := &model.Run{ID: "old", Environment: oldEnv, Integrations: []*model.IntegrationResult{old}}
+	snap := Merge(prev, run, map[string]bool{"framework/go-gin": true, "framework/go-breeze": true})
+	if len(snap.Integrations) != 2 {
+		t.Fatalf("expected selected new implementation plus retained old implementation; got %d", len(snap.Integrations))
+	}
+	for _, ir := range snap.Integrations {
+		if ir.ID == "go-gin" && ir.EnvSig != old.EnvSig {
+			t.Fatal("unselected historical result should be retained unchanged")
+		}
+	}
+}
+
 func TestMergeAppendsFilteredEndpointsOnlyForIdenticalFingerprint(t *testing.T) {
 	env := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8}
 	sig := env.Signature(false)

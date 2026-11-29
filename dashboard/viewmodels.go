@@ -455,14 +455,12 @@ type metricCol struct {
 	Short  string
 	Unit   string
 	Higher bool
-	// Note is shown with the column so a reader can never mistake what the number is: the CPU
-	// packages' energy, the part of it above idle, or the deprecated per-process estimate.
+	// Note is shown with the column so a reader can never mistake what the number represents.
 	Note string
 }
 
-// allMetrics is the catalogue of columns. The energy entries are deliberately named after what they
-// physically are. "Energy per request" on its own used to mean the CPU-time-share estimate; it now
-// means dynamic DUT CPU package energy divided by successful requests, and the estimate is labelled.
+// allMetrics is the catalogue of visible columns. Deprecated CPU-time-share request/power estimates
+// remain readable in historical snapshots but are intentionally not exposed in the dashboard.
 var allMetrics = []metricCol{
 	{Key: "throughput_rps", Label: "Capacity", Short: "Capacity", Unit: "req/s", Higher: true},
 	{Key: "latency_p50_ms", Label: "Latency p50", Short: "p50", Unit: "ms"},
@@ -485,10 +483,6 @@ var allMetrics = []metricCol{
 		Note: "Raw RAPL package power of the device under test, including its idle draw."},
 	{Key: "wall_energy_j", Label: "Whole-server energy (AC meter)", Short: "Wall energy", Unit: "J",
 		Note: "Measured by an independent external AC power meter. Never derived from CPU counters."},
-	{Key: "attributed_energy_per_request_j", Label: "Estimated process attribution per request", Short: "Est. attribution / request", Unit: "mJ",
-		Note: "DEPRECATED ESTIMATE: dynamic package energy scaled by the SUT's share of CPU time. Equal CPU time is not equal energy."},
-	{Key: "attributed_power_w", Label: "Estimated process attribution (power)", Short: "Est. attribution", Unit: "W",
-		Note: "DEPRECATED ESTIMATE, see above."},
 	{Key: "attributed_energy_per_operation_j", Label: "Estimated attribution per database operation", Short: "Est. attribution / DB op", Unit: "mJ",
 		Note: "DEPRECATED ESTIMATE divided by statements per request."},
 	{Key: "db_statements_per_request", Label: "Database statements per request", Short: "DB statements / request", Unit: ""},
@@ -541,12 +535,11 @@ func metricsFor(suite string) []metricCol {
 	return out
 }
 
-// tableCols are the columns of the per-endpoint table. The absolute window energies, the raw power
-// draws and p95 stay in the comparison charts so the table keeps one energy column per question:
-// what a request costs (dynamic), and what the deprecated estimate claims.
+// tableCols are the columns of the per-endpoint table. Absolute window energies and raw power draws
+// stay in comparison charts; the endpoint table shows per-request energy only.
 func tableCols(suite string) []metricCol {
 	skip := map[string]bool{
-		"latency_p95_ms": true, "attributed_power_w": true,
+		"latency_p95_ms":  true,
 		"package_power_w": true, "dynamic_package_power_w": true,
 		"package_energy_j": true, "dynamic_package_energy_j": true, "wall_energy_j": true,
 	}
@@ -1337,14 +1330,7 @@ func energyLane(lane *Lane, rep *Report, all []LaneRow) {
 		}
 		return
 	}
-	if rows := energyRows(rep, all, "attributed_energy_per_request_j"); len(rows) > 0 {
-		lane.Energy = rows
-		lane.EnergyTitle = "Estimated process attribution per request"
-		lane.EnergyNote = "DEPRECATED ESTIMATE: dynamic package energy scaled by the system under test's share of CPU time. " +
-			"CPU time is not energy, so this is a model, not a measurement."
-		lane.EnergyWarning = "No hardware energy measurement was available for this run; only the legacy estimate could be computed."
-		return
-	}
+
 	lane.EnergyTitle = "Energy per request"
 	lane.EnergyNote = "Energy needs a Linux device under test with readable RAPL package counters. " +
 		"For a measurement rather than an estimate, run the load generator on a separate machine and `benchd agent` on the DUT."

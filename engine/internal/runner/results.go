@@ -44,7 +44,8 @@ func (r *Runner) publishResults(run *model.Run) {
 			if ir == nil || !registered[ir.Kind+"/"+ir.ID] {
 				continue
 			}
-			if settingsSignature(oldConfig, r.sqlMode(oldConfig), ir.Kind) != settingsSignature(run.Config, r.sqlMode(run.Config), ir.Kind) {
+			if settingsSignature(oldConfig, r.sqlMode(oldConfig), ir.Kind) != settingsSignature(run.Config, r.sqlMode(run.Config), ir.Kind) ||
+				!model.PerformanceCompatible(ir.EnvSig, prev.Environment, run.Environment, ir.Kind == model.SuiteORM) {
 				registered[ir.Kind+"/"+ir.ID] = false
 			}
 		}

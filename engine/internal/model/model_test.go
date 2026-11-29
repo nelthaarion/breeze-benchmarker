@@ -87,40 +87,50 @@ func TestEnvironmentSignature(t *testing.T) {
 	}
 }
 
-// Results measured with an isolated load generator and results measured on a shared host are
-// different experiments. They must never be pooled, reused for one another or ranked together.
-func TestEnergyTopologyIsPartOfTheEnvironmentSignature(t *testing.T) {
+// Energy topology changes must not invalidate performance metrics, but they do get
+// a separate signature so selected implementations are remeasured for energy.
+func TestEnergyTopologyHasSeparateSignature(t *testing.T) {
 	isolated := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000,
 		EnergyMethodology: energy.Name, EnergyQuality: energy.QualityIsolatedDUT,
 		DUTHost: "dut-01", DUTCPUModel: "cpu", CPUPackages: 2, LoadgenIsolated: true, LoadgenHost: "loadgen-01"}
-
 	shared := *isolated
-	shared.EnergyQuality, shared.LoadgenIsolated, shared.DUTHost = energy.QualitySharedHost, false, "loadgen-01"
-	if isolated.Signature(false) == shared.Signature(false) {
-		t.Fatal("an isolated-DUT run and a shared-host run must not share a signature")
+	shared.EnergyQuality, shared.LoadgenIsolated = energy.QualitySharedHost, false
+	if isolated.Signature(false) != shared.Signature(false) {
+		t.Fatal("energy topology must not invalidate performance comparability")
 	}
-
+	if isolated.EnergySignature() == shared.EnergySignature() {
+		t.Fatal("different energy topologies must have different energy signatures")
+	}
+	otherCPU := *isolated
+	otherCPU.DUTCPUModel = "other cpu"
+	if isolated.Signature(false) == otherCPU.Signature(false) {
+		t.Fatal("a different DUT CPU must invalidate performance comparability")
+	}
 	otherDUT := *isolated
 	otherDUT.DUTHost = "dut-02"
 	if isolated.Signature(false) == otherDUT.Signature(false) {
-		t.Fatal("measuring a different machine is a different experiment")
+		t.Fatal("a different DUT must invalidate performance comparability")
 	}
-
-	otherMethodology := *isolated
-	otherMethodology.EnergyMethodology = "breeze-energy/2"
-	if isolated.Signature(false) == otherMethodology.Signature(false) {
-		t.Fatal("a different energy methodology must invalidate the signature")
+	withDB := *isolated
+	withDB.PostgresVersion = "18.1"
+	if isolated.Signature(true) == withDB.Signature(true) {
+		t.Fatal("ORM results depend on the PostgreSQL version")
 	}
-
-	withMeter := *isolated
-	withMeter.ExternalMeter = "lab PDU"
-	if isolated.Signature(false) == withMeter.Signature(false) {
-		t.Fatal("attaching an external meter changes what is reported")
+	if isolated.LegacySignature(false) == shared.LegacySignature(false) {
+		t.Fatal("legacy signatures must reproduce the old energy-sensitive behavior")
 	}
+}
 
-	// It applies to the ORM signature too.
-	if isolated.Signature(true) == shared.Signature(true) {
-		t.Fatal("the ORM signature must also separate the topologies")
+func TestPerformanceCompatibleMigratesLegacySignatures(t *testing.T) {
+	old := &Environment{CPUModel: "cpu", LogicalCPUs: 8, EnergyQuality: energy.QualityUnavailable}
+	current := *old
+	current.EnergyQuality = energy.QualitySharedHost
+	if !PerformanceCompatible(old.LegacySignature(false), old, &current, false) {
+		t.Fatal("legacy snapshot should remain compatible when only energy topology changes")
+	}
+	current.CPUModel = "different cpu"
+	if PerformanceCompatible(old.LegacySignature(false), old, &current, false) {
+		t.Fatal("different performance hardware must not be merged")
 	}
 }
 

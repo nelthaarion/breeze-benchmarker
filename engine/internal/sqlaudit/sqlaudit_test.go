@@ -56,8 +56,8 @@ func TestFingerprintSeesRealDifferences(t *testing.T) {
 
 func TestNormExpr(t *testing.T) {
 	cases := map[string]string{
-		`("User".id = $1)`:                  `(id = $1)`,
-		`public.users.id`:                   `id`,
+		`("User".id = $1)`:                 `(id = $1)`,
+		`public.users.id`:                  `id`,
 		`(p.published AND (p.views >= $1))`: `(published AND (views >= $1))`,
 		`nextval('users_id_seq'::regclass)`: `nextval('users_id_seq'::regclass)`,
 	}
@@ -105,11 +105,11 @@ func TestCheckCatchesCheating(t *testing.T) {
 		obs  []Delta
 		want string
 	}{
-		"cached results":   {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 30, Rows: 30}}, "cached or skipped"},
-		"n+1":              {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 300, Rows: 300}}, "extra queries"},
-		"different query":  {[]Delta{{Query: "SELECT id, email FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "not one of the canonical"},
-		"unsafe session":   {[]Delta{{Query: "SET synchronous_commit = off", Calls: 5}, {Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "unexpected non-query statement"},
-		"wrong row volume": {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 250}}, "rows per execution"},
+		"cached results":    {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 30, Rows: 30}}, "cached or skipped"},
+		"n+1":               {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 300, Rows: 300}}, "extra queries"},
+		"different query":   {[]Delta{{Query: "SELECT id, email FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "not one of the canonical"},
+		"unsafe session":    {[]Delta{{Query: "SET synchronous_commit = off", Calls: 5}, {Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "unexpected non-query statement"},
+		"wrong row volume":  {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 250}}, "rows per execution"},
 	}
 	for name, c := range cases {
 		a, _ := d.Check(ctx, canon, c.obs, 100, 0)

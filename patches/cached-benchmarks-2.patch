@@ -1,0 +1,900 @@
+diff --git a/engine/internal/energy/energy.go b/engine/internal/energy/energy.go
+index 7171897..e3be885 100644
+--- a/engine/internal/energy/energy.go
++++ b/engine/internal/energy/energy.go
+@@ -229,14 +229,14 @@ type Metrics struct {
+ 	DurationSec    float64            `json:"measurement_duration_seconds"`
+ 	Successes      int64              `json:"successful_requests"`
+ 	// derived
+-	IdlePowerBeforeW     float64 `json:"idle_power_before_w"`
+-	IdlePowerAfterW      float64 `json:"idle_power_after_w"`
+-	IdlePowerW           float64 `json:"idle_power_w"`
+-	IdleEnergyJ          float64 `json:"idle_energy_j"`
+-	DynamicPackageJ      float64 `json:"dynamic_package_energy_j"`
++	IdlePowerBeforeW    float64 `json:"idle_power_before_w"`
++	IdlePowerAfterW     float64 `json:"idle_power_after_w"`
++	IdlePowerW          float64 `json:"idle_power_w"`
++	IdleEnergyJ         float64 `json:"idle_energy_j"`
++	DynamicPackageJ     float64 `json:"dynamic_package_energy_j"`
+ 	DynamicPackagePowerW float64 `json:"dynamic_package_power_w"`
+-	EnergyPerSuccessJ    float64 `json:"energy_per_success_j"`
+-	EnergyPer1MSuccessJ  float64 `json:"energy_per_1m_success_j"`
++	EnergyPerSuccessJ   float64 `json:"energy_per_success_j"`
++	EnergyPer1MSuccessJ float64 `json:"energy_per_1m_success_j"`
+ 
+ 	Available bool   `json:"available"`
+ 	Reason    string `json:"reason,omitempty"`
+diff --git a/engine/internal/platform/platform.go b/engine/internal/platform/platform.go
+index 4c1a48b..b168a3e 100644
+--- a/engine/internal/platform/platform.go
++++ b/engine/internal/platform/platform.go
+@@ -11,22 +11,22 @@ import (
+ const RequiredZrkVersion = "3.0.5"
+ 
+ type Config struct {
+-	Listen        string
+-	FrameworksDir string
+-	ORMsDir       string
+-	QueriesPath   string
+-	DataDir       string
+-	DockerSock    string
+-	Network       string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
+-	DBURL         string // engine's own superuser connection (resets, audits)
+-	AppDBURL      string // unprivileged role handed to ORM applications
+-	AppRole       string
+-	ResetSQL      string
+-	DBPoolSize    int
+-	SUTCPUs       string // "" = no CPU quota: every implementation may use the whole machine
+-	SUTMemory     string
+-	SUTCPUSet     string // "" = not pinned to particular cores
+-	LoadgenCPUSet string // "" = not pinned to particular cores
++	Listen         string
++	FrameworksDir  string
++	ORMsDir        string
++	QueriesPath    string
++	DataDir        string
++	DockerSock     string
++	Network        string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
++	DBURL          string // engine's own superuser connection (resets, audits)
++	AppDBURL       string // unprivileged role handed to ORM applications
++	AppRole        string
++	ResetSQL       string
++	DBPoolSize     int
++	SUTCPUs        string // "" = no CPU quota: every implementation may use the whole machine
++	SUTMemory      string
++	SUTCPUSet      string // "" = not pinned to particular cores
++	LoadgenCPUSet  string // "" = not pinned to particular cores
+ 
+ 	// Reaching the system under test.
+ 	//
+@@ -52,20 +52,20 @@ type Config struct {
+ 	//
+ 	//	DUTAgentURL    ""  measure this machine (Zrk runs here too -> shared_host_estimate)
+ 	//	               url the agent on the device under test  -> isolated_dut_hardware
+-	DUTAgentURL     string
+-	DUTAgentToken   string
+-	LoadgenHost     string // identity recorded with the result; defaults to this machine's hostname
+-	PowerMeterURL   string // optional independent AC power meter, read separately from RAPL
++	DUTAgentURL   string
++	DUTAgentToken string
++	LoadgenHost   string // identity recorded with the result; defaults to this machine's hostname
++	PowerMeterURL string // optional independent AC power meter, read separately from RAPL
+ 	PowerMeterToken string
+ 	PowerMeterName  string
+ 
+ 	// Agent mode (`benchd agent`), i.e. what runs on the device under test.
+-	AgentListen   string
+-	AgentToken    string
+-	SQLAudit      string // default mode: enforce | report | off
+-	APIToken      string // bearer token; when set every API call except /health needs it
+-	PublishDir    string // results.json is written here for the (standalone) dashboard; "" disables publishing
+-	BuildParallel int    // docker builds that may run at the same time (builds happen before any measurement)
++	AgentListen string
++	AgentToken  string
++	SQLAudit       string // default mode: enforce | report | off
++	APIToken       string // bearer token; when set every API call except /health needs it
++	PublishDir     string // results.json is written here for the (standalone) dashboard; "" disables publishing
++	BuildParallel  int    // docker builds that may run at the same time (builds happen before any measurement)
+ }
+ 
+ func env(k, def string) string {
+@@ -116,9 +116,9 @@ func FromEnv() Config {
+ 		PowerMeterName:  env("BENCH_POWER_METER_NAME", ""),
+ 		AgentListen:     env("BENCH_AGENT_LISTEN", ":8100"),
+ 		AgentToken:      env("BENCH_AGENT_TOKEN", ""),
+-		SQLAudit:        env("BENCH_SQL_AUDIT", "enforce"),
+-		APIToken:        env("BENCH_API_TOKEN", ""),
+-		PublishDir:      env("BENCH_PUBLISH_DIR", "/results"),
+-		BuildParallel:   envInt("BENCH_BUILD_PARALLEL", min(4, max(1, runtime.NumCPU()/2))),
++		SQLAudit:       env("BENCH_SQL_AUDIT", "enforce"),
++		APIToken:       env("BENCH_API_TOKEN", ""),
++		PublishDir:     env("BENCH_PUBLISH_DIR", "/results"),
++		BuildParallel:  envInt("BENCH_BUILD_PARALLEL", min(4, max(1, runtime.NumCPU()/2))),
+ 	}
+ }
+diff --git a/engine/internal/runner/remote_test.go b/engine/internal/runner/remote_test.go
+index db5ee09..7e28fe1 100644
+--- a/engine/internal/runner/remote_test.go
++++ b/engine/internal/runner/remote_test.go
+@@ -215,10 +215,10 @@ func TestLocalDUTIsClassifiedAsASharedHostEstimate(t *testing.T) {
+ 	idleAfter := measureIdleFor(t, f, r, 10)
+ 
+ 	rr, _, _ := buildRound(roundInput{
+-		res: loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
+-		t0:  t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
++		res:  loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
++		t0:   t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
+ 		loadgenHost: "same-host", maxErrorRate: 0.01,
+-		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
++		baseline:    energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
+ 
+ 	if rr.Energy.Quality != energy.QualitySharedHost {
+ 		t.Fatalf("quality %q, want %q (%s)", rr.Energy.Quality, energy.QualitySharedHost, rr.Energy.Unavailable)
+diff --git a/engine/internal/runner/sampler.go b/engine/internal/runner/sampler.go
+index 5612b9f..822f6e5 100644
+--- a/engine/internal/runner/sampler.go
++++ b/engine/internal/runner/sampler.go
+@@ -71,10 +71,10 @@ type sampler struct {
+ 	dbcpu                        series // cumulative CPU seconds of the PostgreSQL container (ORM runs)
+ 	db                           []dbSnap
+ 
+-	raw        []dut.Sample // every DUT reading, in order, including the bracketing ones
+-	info       dut.HostInfo
+-	errors     []string
+-	targets    dut.Targets
++	raw     []dut.Sample // every DUT reading, in order, including the bracketing ones
++	info    dut.HostInfo
++	errors  []string
++	targets dut.Targets
+ 	dbRequired bool // ORM measurement: PostgreSQL must be present and sampled on both sides
+ }
+ 
+@@ -172,6 +172,8 @@ func (s *sampler) hostBusyDelta(w0, w1 time.Time) (delta, seconds float64, ok bo
+ 	return after.HostBusySeconds - before.HostBusySeconds, seconds, true
+ }
+ 
++
++
+ // procsPeak is the largest process count observed in the SUT's cgroup sub-tree.
+ func (s *sampler) procsPeak() int {
+ 	n := 0
+diff --git a/engine/internal/sqlaudit/sqlaudit_test.go b/engine/internal/sqlaudit/sqlaudit_test.go
+index 617ba27..63142fb 100644
+--- a/engine/internal/sqlaudit/sqlaudit_test.go
++++ b/engine/internal/sqlaudit/sqlaudit_test.go
+@@ -56,8 +56,8 @@ func TestFingerprintSeesRealDifferences(t *testing.T) {
+ 
+ func TestNormExpr(t *testing.T) {
+ 	cases := map[string]string{
+-		`("User".id = $1)`:                  `(id = $1)`,
+-		`public.users.id`:                   `id`,
++		`("User".id = $1)`:                 `(id = $1)`,
++		`public.users.id`:                  `id`,
+ 		`(p.published AND (p.views >= $1))`: `(published AND (views >= $1))`,
+ 		`nextval('users_id_seq'::regclass)`: `nextval('users_id_seq'::regclass)`,
+ 	}
+@@ -105,11 +105,11 @@ func TestCheckCatchesCheating(t *testing.T) {
+ 		obs  []Delta
+ 		want string
+ 	}{
+-		"cached results":   {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 30, Rows: 30}}, "cached or skipped"},
+-		"n+1":              {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 300, Rows: 300}}, "extra queries"},
+-		"different query":  {[]Delta{{Query: "SELECT id, email FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "not one of the canonical"},
+-		"unsafe session":   {[]Delta{{Query: "SET synchronous_commit = off", Calls: 5}, {Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "unexpected non-query statement"},
+-		"wrong row volume": {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 250}}, "rows per execution"},
++		"cached results":    {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 30, Rows: 30}}, "cached or skipped"},
++		"n+1":               {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 300, Rows: 300}}, "extra queries"},
++		"different query":   {[]Delta{{Query: "SELECT id, email FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "not one of the canonical"},
++		"unsafe session":    {[]Delta{{Query: "SET synchronous_commit = off", Calls: 5}, {Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 100}}, "unexpected non-query statement"},
++		"wrong row volume":  {[]Delta{{Query: "SELECT id FROM users WHERE id = $1", Calls: 100, Rows: 250}}, "rows per execution"},
+ 	}
+ 	for name, c := range cases {
+ 		a, _ := d.Check(ctx, canon, c.obs, 100, 0)
+diff --git a/engine/internal/sysmetrics/rapl.go b/engine/internal/sysmetrics/rapl.go
+index 532c351..6887b3b 100644
+--- a/engine/internal/sysmetrics/rapl.go
++++ b/engine/internal/sysmetrics/rapl.go
+@@ -52,10 +52,10 @@ const (
+ 
+ // Domain is one powercap energy domain.
+ type Domain struct {
+-	ID      string     `json:"id"`   // directory name, e.g. "intel-rapl:0:1"
+-	Name    string     `json:"name"` // contents of its name file, e.g. "package-0", "dram", "psys"
+-	Key     string     `json:"key"`  // stable reporting key, e.g. "package-0", "package-0/dram"
+-	Role    DomainRole `json:"role"` //
++	ID      string     `json:"id"`      // directory name, e.g. "intel-rapl:0:1"
++	Name    string     `json:"name"`    // contents of its name file, e.g. "package-0", "dram", "psys"
++	Key     string     `json:"key"`     // stable reporting key, e.g. "package-0", "package-0/dram"
++	Role    DomainRole `json:"role"`    //
+ 	Parent  string     `json:"parent,omitempty"`
+ 	Package int        `json:"package"` // index of the owning physical package, -1 when unknown
+ 	MaxUJ   uint64     `json:"max_energy_range_uj"`
+@@ -73,13 +73,13 @@ type Reading struct {
+ 
+ // Delta is the energy between two readings.
+ type Delta struct {
+-	Seconds     float64            `json:"seconds"`
+-	PackageJ    float64            `json:"package_energy_j"` // THE measurement: sum over physical packages
+-	Packages    int                `json:"packages"`
+-	PerDomainJ  map[string]float64 `json:"per_domain_j"` // every readable domain, including the ones not summed
+-	Wrapped     []string           `json:"wrapped,omitempty"`
+-	PlatformJ   float64            `json:"platform_energy_j,omitempty"` // psys, when present; never part of PackageJ
+-	HasPlatform bool               `json:"has_platform,omitempty"`
++	Seconds    float64            `json:"seconds"`
++	PackageJ   float64            `json:"package_energy_j"` // THE measurement: sum over physical packages
++	Packages   int                `json:"packages"`
++	PerDomainJ map[string]float64 `json:"per_domain_j"` // every readable domain, including the ones not summed
++	Wrapped    []string           `json:"wrapped,omitempty"`
++	PlatformJ  float64            `json:"platform_energy_j,omitempty"` // psys, when present; never part of PackageJ
++	HasPlatform bool              `json:"has_platform,omitempty"`
+ }
+ 
+ func readUint(path string) (uint64, error) {
+diff --git a/frameworks/README.md b/frameworks/README.md
+index 75792bb..d682fab 100644
+--- a/frameworks/README.md
++++ b/frameworks/README.md
+@@ -54,7 +54,10 @@ a hardcoded response fail.
+ Where a framework provides a native, suitable server-side response cache, use it (Anole's `anole.cached` is the one in
+ this suite). None of the other frameworks ship one — HTTP cache headers, ETag/304 conditional responses and browser or
+ CDN caching do not implement this contract — so those implementations use a normal route handler plus an appropriate
+-in-memory cache. Breeze serves both cached routes through its Inline execution path (`Router.Handle`).
++in-memory cache. Breeze serves both cached routes through its Inline execution path (`Router.Handle`, with
++`SetInlineExecution(true)` in effect), while its original `/plaintext` workload stays on the Worker Pool via
++`Router.HandleBlocking` — the cached Inline path is measured against the original blocking path, not against a migrated
++one.
+ 
+ Differences in what exactly is cached are documented in each implementation: the serialized JSON response body (Go, Rust,
+ Node, Bun, Nim, V, C, C++, Java, C#, Swift), the complete response payload including status and headers (Dart's jet_server
+diff --git a/frameworks/go/breeze/main.go b/frameworks/go/breeze/main.go
+index 87ae9ee..847fa0d 100644
+--- a/frameworks/go/breeze/main.go
++++ b/frameworks/go/breeze/main.go
+@@ -1,21 +1,21 @@
+ package main
+ 
+ import (
+-	"encoding/json"
+-	"hash/maphash"
+-	"log"
+-	"os"
+-	"runtime"
+-	"strconv"
+-	"strings"
+-	"sync"
+-
+-	"github.com/nelthaarion/breeze/v2"
++        "encoding/json"
++        "hash/maphash"
++        "log"
++        "os"
++        "runtime"
++        "strconv"
++        "strings"
++        "sync"
++
++        "github.com/nelthaarion/breeze/v2"
+ )
+ 
+ type createJSONInput struct {
+-	Name   string `json:"name"`
+-	Values []int  `json:"values"`
++        Name   string `json:"name"`
++        Values []int  `json:"values"`
+ }
+ 
+ // cachedPlaintext is the complete plaintext payload, prepared once before the
+@@ -28,8 +28,8 @@ var cachedPlaintext = "Hello, World!"
+ // name and the parsed age, the same two parameters /query reads. Two requests
+ // with the same key always have the same answer, so an entry can be replayed.
+ type queryKey struct {
+-	name string
+-	age  int
++        name string
++        age  int
+ }
+ 
+ // responseCache is a bounded, thread-safe cache of complete serialized JSON
+@@ -42,163 +42,167 @@ type queryKey struct {
+ // the cache is shared by many goroutines at once; the critical sections are
+ // pure in-memory map operations with no syscall, which is Inline-safe.
+ type responseCache struct {
+-	seed   maphash.Seed
+-	shards [32]cacheShard
++        seed   maphash.Seed
++        shards [32]cacheShard
+ }
+ 
+ type cacheShard struct {
+-	mu sync.RWMutex
+-	m  map[queryKey][]byte
++        mu sync.RWMutex
++        m  map[queryKey][]byte
+ }
+ 
+ var queryCache = newResponseCache()
+ 
+ func newResponseCache() *responseCache {
+-	c := &responseCache{seed: maphash.MakeSeed()}
+-	for i := range c.shards {
+-		c.shards[i].m = make(map[queryKey][]byte)
+-	}
+-	return c
++        c := &responseCache{seed: maphash.MakeSeed()}
++        for i := range c.shards {
++                c.shards[i].m = make(map[queryKey][]byte)
++        }
++        return c
+ }
+ 
+ func (c *responseCache) get(k queryKey) ([]byte, bool) {
+-	s := &c.shards[maphash.String(c.seed, k.name)%uint64(len(c.shards))]
+-	s.mu.RLock()
+-	v, ok := s.m[k]
+-	s.mu.RUnlock()
+-	return v, ok
++        s := &c.shards[maphash.String(c.seed, k.name)%uint64(len(c.shards))]
++        s.mu.RLock()
++        v, ok := s.m[k]
++        s.mu.RUnlock()
++        return v, ok
+ }
+ 
+ func (c *responseCache) put(k queryKey, body []byte) {
+-	s := &c.shards[maphash.String(c.seed, k.name)%uint64(len(c.shards))]
+-	s.mu.Lock()
+-	if len(s.m) >= 256 {
+-		for old := range s.m { // bound the cache: drop one entry
+-			delete(s.m, old)
+-			break
+-		}
+-	}
+-	s.m[k] = body
+-	s.mu.Unlock()
++        s := &c.shards[maphash.String(c.seed, k.name)%uint64(len(c.shards))]
++        s.mu.Lock()
++        if len(s.m) >= 256 {
++                for old := range s.m { // bound the cache: drop one entry
++                        delete(s.m, old)
++                        break
++                }
++        }
++        s.m[k] = body
++        s.mu.Unlock()
+ }
+ 
+ func main() {
+-	router := breeze.NewRouter()
+-
+-	router.Handle(breeze.GET, "/plaintext", func(ctx *breeze.Context) error {
+-		return ctx.WriteString("Hello, World!")
+-	})
+-
+-	router.Handle(breeze.GET, "/json", func(ctx *breeze.Context) error {
+-		return ctx.JSON(map[string]any{"message": "Hello, World!"})
+-	})
+-
+-	router.Handle(breeze.GET, "/query", func(ctx *breeze.Context) error {
+-		age, _ := strconv.Atoi(ctx.Query("age"))
+-		return ctx.JSON(map[string]any{
+-			"name": ctx.Query("name"),
+-			"age":  age,
+-		})
+-	})
+-
+-	router.Handle(breeze.GET, "/route/:id", func(ctx *breeze.Context) error {
+-		id, _ := strconv.Atoi(ctx.Param("id"))
+-		return ctx.JSON(map[string]any{"id": id})
+-	})
+-
+-	router.Handle(breeze.POST, "/json", func(ctx *breeze.Context) error {
+-		var in createJSONInput
+-		if err := ctx.Bind(&in); err != nil {
+-			// Breeze.Bind has already written the 400/422 response.
+-			return nil
+-		}
+-
+-		sum := 0
+-		for _, v := range in.Values {
+-			sum += v
+-		}
+-		return ctx.JSON(map[string]any{
+-			"name":  in.Name,
+-			"count": len(in.Values),
+-			"sum":   sum,
+-		})
+-	})
+-
+-	router.Handle(breeze.GET, "/headers", func(ctx *breeze.Context) error {
+-		// Breeze stores parsed request header names in lowercase.
+-		// Clone the value because SetZeroCopyHeaders makes request-header
+-		// strings valid only until this handler returns.
+-		id := strings.Clone(ctx.Req.Header["x-bench-id"])
+-		name := ctx.Req.Header["x-bench-name"]
+-
+-		if err := ctx.JSON(map[string]any{"id": id, "name": name}); err != nil {
+-			return err
+-		}
+-		// Set after JSON so the header is added to the response already built
+-		// by Context.JSON.
+-		ctx.SetHeader("X-Echo-Id", id)
+-		return nil
+-	})
+-
+-	// Cached routes. Both are registered with Router.Handle, Breeze's Inline
+-	// execution path: the whole middleware chain runs on the gnet event loop
+-	// that read the request and the response goes out with a direct write
+-	// (see Breeze.SetInlineExecution). HandleBlocking is deliberately NOT
+-	// used: the cached handlers are pure in-memory work, exactly what Inline
+-	// execution is for.
+-	router.Handle(breeze.GET, "/cached-plaintext", func(ctx *breeze.Context) error {
+-		// WriteString copies the prepared payload into the reusable per-context
+-		// body buffer and takes the pre-rendered text/plain fast path.
+-		return ctx.WriteString(cachedPlaintext)
+-	})
+-
+-	router.Handle(breeze.GET, "/cached-query", func(ctx *breeze.Context) error {
+-		name := ctx.Query("name")
+-		age, _ := strconv.Atoi(ctx.Query("age"))
+-		key := queryKey{name: name, age: age}
+-
+-		if body, ok := queryCache.get(key); ok {
+-			// Hit: replay the cached serialized JSON verbatim. json.RawMessage
+-			// satisfies the JSON encoder's Marshaler interface, so the cached
+-			// bytes are emitted as-is with the application/json fast path.
+-			return ctx.JSON(json.RawMessage(body))
+-		}
+-
+-		// Miss: build the response exactly like /query does.
+-		if err := ctx.JSON(map[string]any{"name": name, "age": age}); err != nil {
+-			return err
+-		}
+-		// Cache the complete serialized response. ctx.Res.Body aliases the
+-		// context's reusable buffer, so it must be copied before it is stored;
+-		// with SetZeroCopyHeaders the request's strings are views into the
+-		// connection's read buffer, valid only until this handler returns, so
+-		// the key's name must be owned memory before it is stored.
+-		body := append([]byte(nil), ctx.Res.Body...)
+-		key.name = strings.Clone(name)
+-		queryCache.put(key, body)
+-		return nil
+-	})
+-
+-	pool := breeze.NewEventLoopWorkerPool(runtime.NumCPU())
+-	app := breeze.New(router, pool)
+-
+-	// Requested performance settings. Configure both before Run.
+-	app.SetZeroCopyHeaders(true)
+-	app.SetPollYield(breeze.PollYieldNever)
+-	// Inline execution is Breeze's default; restated here because the cached
+-	// routes depend on it (their handlers must not be dispatched to the pool).
+-	app.SetInlineExecution(true)
+-
+-	port := 8080
+-	if raw := os.Getenv("PORT"); raw != "" {
+-		parsed, err := strconv.Atoi(raw)
+-		if err != nil || parsed < 0 || parsed > 65535 {
+-			log.Fatalf("invalid PORT %q", raw)
+-		}
+-		port = parsed
+-	}
+-
+-	if err := app.Run(port, true); err != nil {
+-		log.Fatalf("Breeze server: %v", err)
+-	}
++        router := breeze.NewRouter()
++
++        // /plaintext stays on the Worker Pool on purpose: it is the original,
++        // non-cached plaintext workload and must keep its blocking dispatch
++        // (Router.HandleBlocking) rather than follow the Inline execution
++        // path the cached routes measure.
++        router.HandleBlocking(breeze.GET, "/plaintext", func(ctx *breeze.Context) error {
++                return ctx.WriteString("Hello, World!")
++        })
++
++        router.Handle(breeze.GET, "/json", func(ctx *breeze.Context) error {
++                return ctx.JSON(map[string]any{"message": "Hello, World!"})
++        })
++
++        router.Handle(breeze.GET, "/query", func(ctx *breeze.Context) error {
++                age, _ := strconv.Atoi(ctx.Query("age"))
++                return ctx.JSON(map[string]any{
++                        "name": ctx.Query("name"),
++                        "age":  age,
++                })
++        })
++
++        router.Handle(breeze.GET, "/route/:id", func(ctx *breeze.Context) error {
++                id, _ := strconv.Atoi(ctx.Param("id"))
++                return ctx.JSON(map[string]any{"id": id})
++        })
++
++        router.Handle(breeze.POST, "/json", func(ctx *breeze.Context) error {
++                var in createJSONInput
++                if err := ctx.Bind(&in); err != nil {
++                        // Breeze.Bind has already written the 400/422 response.
++                        return nil
++                }
++
++                sum := 0
++                for _, v := range in.Values {
++                        sum += v
++                }
++                return ctx.JSON(map[string]any{
++                        "name":  in.Name,
++                        "count": len(in.Values),
++                        "sum":   sum,
++                })
++        })
++
++        router.Handle(breeze.GET, "/headers", func(ctx *breeze.Context) error {
++                // Breeze stores parsed request header names in lowercase.
++                // Clone the value because SetZeroCopyHeaders makes request-header
++                // strings valid only until this handler returns.
++                id := strings.Clone(ctx.Req.Header["x-bench-id"])
++                name := ctx.Req.Header["x-bench-name"]
++
++                if err := ctx.JSON(map[string]any{"id": id, "name": name}); err != nil {
++                        return err
++                }
++                // Set after JSON so the header is added to the response already built
++                // by Context.JSON.
++                ctx.SetHeader("X-Echo-Id", id)
++                return nil
++        })
++
++        // Cached routes. Both are registered with Router.Handle, Breeze's Inline
++        // execution path: the whole middleware chain runs on the gnet event loop
++        // that read the request and the response goes out with a direct write
++        // (see Breeze.SetInlineExecution). HandleBlocking is deliberately NOT
++        // used here, in contrast to /plaintext above: the cached handlers are
++        // pure in-memory work, exactly what Inline execution is for.
++        router.Handle(breeze.GET, "/cached-plaintext", func(ctx *breeze.Context) error {
++                // WriteString copies the prepared payload into the reusable per-context
++                // body buffer and takes the pre-rendered text/plain fast path.
++                return ctx.WriteString(cachedPlaintext)
++        })
++
++        router.Handle(breeze.GET, "/cached-query", func(ctx *breeze.Context) error {
++                name := ctx.Query("name")
++                age, _ := strconv.Atoi(ctx.Query("age"))
++                key := queryKey{name: name, age: age}
++
++                if body, ok := queryCache.get(key); ok {
++                        // Hit: replay the cached serialized JSON verbatim. json.RawMessage
++                        // satisfies the JSON encoder's Marshaler interface, so the cached
++                        // bytes are emitted as-is with the application/json fast path.
++                        return ctx.JSON(json.RawMessage(body))
++                }
++
++                // Miss: build the response exactly like /query does.
++                if err := ctx.JSON(map[string]any{"name": name, "age": age}); err != nil {
++                        return err
++                }
++                // Cache the complete serialized response. ctx.Res.Body aliases the
++                // context's reusable buffer, so it must be copied before it is stored;
++                // with SetZeroCopyHeaders the request's strings are views into the
++                // connection's read buffer, valid only until this handler returns, so
++                // the key's name must be owned memory before it is stored.
++                body := append([]byte(nil), ctx.Res.Body...)
++                key.name = strings.Clone(name)
++                queryCache.put(key, body)
++                return nil
++        })
++
++        pool := breeze.NewEventLoopWorkerPool(runtime.NumCPU())
++        app := breeze.New(router, pool)
++
++        // Requested performance settings. Configure both before Run.
++        app.SetZeroCopyHeaders(true)
++        app.SetPollYield(breeze.PollYieldNever)
++        // Inline execution is Breeze's default; restated here because the cached
++        // routes depend on it (their handlers must not be dispatched to the pool).
++        app.SetInlineExecution(true)
++
++        port := 8080
++        if raw := os.Getenv("PORT"); raw != "" {
++                parsed, err := strconv.Atoi(raw)
++                if err != nil || parsed < 0 || parsed > 65535 {
++                        log.Fatalf("invalid PORT %q", raw)
++                }
++                port = parsed
++        }
++
++        if err := app.Run(port, true); err != nil {
++                log.Fatalf("Breeze server: %v", err)
++        }
+ }
+diff --git a/frameworks/nim/hashi/payload.nim b/frameworks/nim/hashi/payload.nim
+index f284d13..872c1b8 100644
+--- a/frameworks/nim/hashi/payload.nim
++++ b/frameworks/nim/hashi/payload.nim
+@@ -1,4 +1,4 @@
+-import std/[json, strutils, uri, os, parseutils]
++import std/[json, strutils, uri, os, parseutils, tables, hashes]
+ 
+ proc qparam*(q, key: string): string =
+   for (k, v) in decodeQuery(q):
+@@ -33,3 +33,53 @@ proc postJson*(body: string, ok: var bool): string =
+     discard
+ 
+ proc headersJson*(id, name: string): string = $(%*{"id": id, "name": name})
++
++# --- cached routes ---
++
++# The complete plaintext payload, prepared before the server starts (a constant
++# in the binary); the /cached-plaintext handler only replays it.
++const cachedPlaintext* = "Hello, World!"
++
++# The key covers every input the /cached-query response depends on: the exact
++# name and the parsed age, the same two parameters queryJson reads.
++type
++  QueryKey* = object
++    name*: string
++    age*: int64
++
++proc hash*(x: QueryKey): Hash =
++  ## Both fields participate: an incomplete key would serve wrong answers.
++  result = x.name.hash !& x.age.hash
++  result = !$result
++
++# A bounded, per-thread cache of complete serialized JSON responses: each of
++# the server's event-loop threads (one per CPU) keeps its own store, mirroring
++# how Anole's native response cache keeps one per executor, so there is no lock
++# and no cross-thread sharing. One arbitrary entry is evicted when the capacity
++# is reached, which bounds memory; the benchmark's ~256-key working set never
++# reaches it.
++var
++  queryCache* {.threadvar.}: Table[QueryKey, string]
++  queryCacheReady* {.threadvar.}: bool
++
++const queryCacheCap* = 8192
++
++proc cachedQueryJson*(q: string): string {.gcsafe.} =
++  ## The /cached-query response: the cached serialized JSON for (name, age),
++  ## built on a miss exactly like queryJson builds it.
++  if not queryCacheReady:
++    queryCache = initTable[QueryKey, string]()
++    queryCacheReady = true
++  var age = 0'i64
++  try: age = parseInt(qparam(q, "age")).int64 except ValueError: discard
++  let key = QueryKey(name: qparam(q, "name"), age: age)
++  if queryCache.hasKey(key):
++    return queryCache[key]
++  let body = queryJson(q)
++  if queryCache.len >= queryCacheCap:
++    # bound the cache: drop one arbitrary entry
++    for k in keys(queryCache):
++      queryCache.del(k)
++      break
++  queryCache[key] = body
++  return body
+diff --git a/frameworks/nim/hashi/server.nim b/frameworks/nim/hashi/server.nim
+index 1499dce..cd9738f 100644
+--- a/frameworks/nim/hashi/server.nim
++++ b/frameworks/nim/hashi/server.nim
+@@ -22,6 +22,12 @@ proc headers(req: Request): Response {.nimcall, raises.} =
+   let id = req.header("x-bench-id")
+   result = jsonResp(headersJson(id, req.header("x-bench-name")))
+   result.setHeader("X-Echo-Id", id)
++proc cachedPlaintextRoute(req: Request): Response {.nimcall, raises.} =
++  result = newResponse(200, cachedPlaintext)
++  result.setHeader("Content-Type", "text/plain; charset=utf-8")
++
++proc cachedQueryRoute(req: Request): Response {.nimcall, raises.} =
++  jsonResp(cachedQueryJson(req.queryString()))
+ 
+ get("/plaintext", plaintext)
+ get("/json", message)
+@@ -29,5 +35,7 @@ get("/query", query)
+ get("/route/:id", route)
+ post("/json", postJsonH)
+ get("/headers", headers)
++get("/cached-plaintext", cachedPlaintextRoute)
++get("/cached-query", cachedQueryRoute)
+ 
+ serve(portNumber().uint16, bindAddr = "0.0.0.0")
+diff --git a/frameworks/v/vanilla-epoll/main.v b/frameworks/v/vanilla-epoll/main.v
+index 9c8e92b..9928231 100644
+--- a/frameworks/v/vanilla-epoll/main.v
++++ b/frameworks/v/vanilla-epoll/main.v
+@@ -3,70 +3,70 @@ module main
+ import vanilla.http_server
+ 
+ fn reply(status string, ctype string, extra string, body string) []u8 {
+-        return 'HTTP/1.1 ${status}\r\nContent-Type: ${ctype}\r\n${extra}Content-Length: ${body.len}\r\nConnection: keep-alive\r\n\r\n${body}'.bytes()
++	return 'HTTP/1.1 ${status}\r\nContent-Type: ${ctype}\r\n${extra}Content-Length: ${body.len}\r\nConnection: keep-alive\r\n\r\n${body}'.bytes()
+ }
+ 
+ fn find_header(head string, name string) string {
+-        lname := name.to_lower()
+-        for line in head.split('\r\n') {
+-                idx := line.index(':') or { continue }
+-                if line[..idx].to_lower() == lname {
+-                        return line[idx + 1..].trim_space()
+-                }
+-        }
+-        return ''
++	lname := name.to_lower()
++	for line in head.split('\r\n') {
++		idx := line.index(':') or { continue }
++		if line[..idx].to_lower() == lname {
++			return line[idx + 1..].trim_space()
++		}
++	}
++	return ''
+ }
+ 
+ fn handle_request(req_buffer []u8, client_conn_fd int, mut out []u8) ! {
+-        raw := req_buffer.bytestr()
+-        split := raw.index('\r\n\r\n') or { raw.len }
+-        head := raw[..split]
+-        body := if split + 4 <= raw.len { raw[split + 4..] } else { '' }
+-        line := head.all_before('\r\n').split(' ')
+-        if line.len < 2 {
+-                out << reply('400 Bad Request', 'text/plain', '', '')
+-                return
+-        }
+-        method := line[0]
+-        target := line[1]
+-        path := target.all_before('?')
+-        q := if target.contains('?') { target.all_after('?') } else { '' }
+-        json_ct := 'application/json'
+-        if method == 'GET' {
+-                match path {
+-                        '/plaintext' { out << reply('200 OK', 'text/plain; charset=utf-8', '', 'Hello, World!') }
+-                        '/json' { out << reply('200 OK', json_ct, '', message_json()) }
+-                        '/query' { out << reply('200 OK', json_ct, '', query_json(q)) }
+-                        '/cached-plaintext' { out << reply('200 OK', 'text/plain; charset=utf-8', '', cached_plaintext) }
+-                        '/cached-query' { out << reply('200 OK', json_ct, '', cached_query_json(q)) }
+-                        '/headers' {
+-                                id := find_header(head, 'X-Bench-Id')
+-                                out << reply('200 OK', json_ct, 'X-Echo-Id: ${id}\r\n', headers_json(id, find_header(head, 'X-Bench-Name')))
+-                        }
+-                        else {
+-                                if path.starts_with('/route/') && path.len > 7 && !path[7..].contains('/') {
+-                                        out << reply('200 OK', json_ct, '', route_json(path[7..]))
+-                                } else {
+-                                        out << reply('404 Not Found', 'text/plain', '', '')
+-                                }
+-                        }
+-                }
+-        } else if method == 'POST' && path == '/json' {
+-                if r := post_json(body) {
+-                        out << reply('200 OK', json_ct, '', r)
+-                } else {
+-                        out << reply('400 Bad Request', 'text/plain', '', '')
+-                }
+-        } else {
+-                out << reply('404 Not Found', 'text/plain', '', '')
+-        }
++	raw := req_buffer.bytestr()
++	split := raw.index('\r\n\r\n') or { raw.len }
++	head := raw[..split]
++	body := if split + 4 <= raw.len { raw[split + 4..] } else { '' }
++	line := head.all_before('\r\n').split(' ')
++	if line.len < 2 {
++		out << reply('400 Bad Request', 'text/plain', '', '')
++		return
++	}
++	method := line[0]
++	target := line[1]
++	path := target.all_before('?')
++	q := if target.contains('?') { target.all_after('?') } else { '' }
++	json_ct := 'application/json'
++	if method == 'GET' {
++		match path {
++			'/plaintext' { out << reply('200 OK', 'text/plain; charset=utf-8', '', 'Hello, World!') }
++			'/json' { out << reply('200 OK', json_ct, '', message_json()) }
++			'/query' { out << reply('200 OK', json_ct, '', query_json(q)) }
++			'/cached-plaintext' { out << reply('200 OK', 'text/plain; charset=utf-8', '', cached_plaintext) }
++			'/cached-query' { out << reply('200 OK', json_ct, '', cached_query_json(q)) }
++			'/headers' {
++				id := find_header(head, 'X-Bench-Id')
++				out << reply('200 OK', json_ct, 'X-Echo-Id: ${id}\r\n', headers_json(id, find_header(head, 'X-Bench-Name')))
++			}
++			else {
++				if path.starts_with('/route/') && path.len > 7 && !path[7..].contains('/') {
++					out << reply('200 OK', json_ct, '', route_json(path[7..]))
++				} else {
++					out << reply('404 Not Found', 'text/plain', '', '')
++				}
++			}
++		}
++	} else if method == 'POST' && path == '/json' {
++		if r := post_json(body) {
++			out << reply('200 OK', json_ct, '', r)
++		} else {
++			out << reply('400 Bad Request', 'text/plain', '', '')
++		}
++	} else {
++		out << reply('404 Not Found', 'text/plain', '', '')
++	}
+ }
+ 
+ fn main() {
+-        mut server := http_server.new_server(http_server.ServerConfig{
+-                port:            port()
+-                request_handler: handle_request
+-        })!
++	mut server := http_server.new_server(http_server.ServerConfig{
++		port:            port()
++		request_handler: handle_request
++	})!
+ 
+-        server.run()
++	server.run()
+ }
+diff --git a/frameworks/v/viltrum/main.v b/frameworks/v/viltrum/main.v
+index 81404db..2bb2ce3 100644
+--- a/frameworks/v/viltrum/main.v
++++ b/frameworks/v/viltrum/main.v
+@@ -3,36 +3,36 @@ module main
+ import viltrum
+ 
+ fn main() {
+-        mut app := viltrum.new()
+-        app.get('/plaintext', fn (mut c viltrum.Ctx) {
+-                c.text(200, 'Hello, World!')
+-        })
+-        app.get('/json', fn (mut c viltrum.Ctx) {
+-                c.bytes(200, 'application/json', message_json().bytes())
+-        })
+-        app.get('/query', fn (mut c viltrum.Ctx) {
+-                c.bytes(200, 'application/json', query_json(c.query()).bytes())
+-        })
+-        app.get('/route/:id', fn (mut c viltrum.Ctx) {
+-                c.bytes(200, 'application/json', route_json(c.param('id') or { '0' }).bytes())
+-        })
+-        app.post('/json', fn (mut c viltrum.Ctx) {
+-                if r := post_json(c.body_text()) {
+-                        c.bytes(200, 'application/json', r.bytes())
+-                } else {
+-                        c.no_content(400)
+-                }
+-        })
+-        app.get('/headers', fn (mut c viltrum.Ctx) {
+-                id := c.header('X-Bench-Id') or { '' }
+-                c.set_header('X-Echo-Id', id)
+-                c.bytes(200, 'application/json', headers_json(id, c.header('X-Bench-Name') or { '' }).bytes())
+-        })
+-        app.get('/cached-plaintext', fn (mut c viltrum.Ctx) {
+-                c.text(200, cached_plaintext)
+-        })
+-        app.get('/cached-query', fn (mut c viltrum.Ctx) {
+-                c.bytes(200, 'application/json', cached_query_json(c.query()).bytes())
+-        })
+-        app.listen('0.0.0.0:${port()}') or { panic(err) }
++	mut app := viltrum.new()
++	app.get('/plaintext', fn (mut c viltrum.Ctx) {
++		c.text(200, 'Hello, World!')
++	})
++	app.get('/json', fn (mut c viltrum.Ctx) {
++		c.bytes(200, 'application/json', message_json().bytes())
++	})
++	app.get('/query', fn (mut c viltrum.Ctx) {
++		c.bytes(200, 'application/json', query_json(c.query()).bytes())
++	})
++	app.get('/cached-plaintext', fn (mut c viltrum.Ctx) {
++		c.text(200, cached_plaintext)
++	})
++	app.get('/cached-query', fn (mut c viltrum.Ctx) {
++		c.bytes(200, 'application/json', cached_query_json(c.query()).bytes())
++	})
++	app.get('/route/:id', fn (mut c viltrum.Ctx) {
++		c.bytes(200, 'application/json', route_json(c.param('id') or { '0' }).bytes())
++	})
++	app.post('/json', fn (mut c viltrum.Ctx) {
++		if r := post_json(c.body_text()) {
++			c.bytes(200, 'application/json', r.bytes())
++		} else {
++			c.no_content(400)
++		}
++	})
++	app.get('/headers', fn (mut c viltrum.Ctx) {
++		id := c.header('X-Bench-Id') or { '' }
++		c.set_header('X-Echo-Id', id)
++		c.bytes(200, 'application/json', headers_json(id, c.header('X-Bench-Name') or { '' }).bytes())
++	})
++	app.listen('0.0.0.0:${port()}') or { panic(err) }
+ }

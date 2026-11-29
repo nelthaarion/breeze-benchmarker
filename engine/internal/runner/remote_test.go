@@ -215,10 +215,10 @@ func TestLocalDUTIsClassifiedAsASharedHostEstimate(t *testing.T) {
 	idleAfter := measureIdleFor(t, f, r, 10)
 
 	rr, _, _ := buildRound(roundInput{
-		res: loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
-		t0:  t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
+		res:  loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
+		t0:   t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
 		loadgenHost: "same-host", maxErrorRate: 0.01,
-		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
+		baseline:    energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
 
 	if rr.Energy.Quality != energy.QualitySharedHost {
 		t.Fatalf("quality %q, want %q (%s)", rr.Energy.Quality, energy.QualitySharedHost, rr.Energy.Unavailable)

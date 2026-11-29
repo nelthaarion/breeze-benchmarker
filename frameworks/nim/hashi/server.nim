@@ -22,6 +22,12 @@ proc headers(req: Request): Response {.nimcall, raises.} =
   let id = req.header("x-bench-id")
   result = jsonResp(headersJson(id, req.header("x-bench-name")))
   result.setHeader("X-Echo-Id", id)
+proc cachedPlaintextRoute(req: Request): Response {.nimcall, raises.} =
+  result = newResponse(200, cachedPlaintext)
+  result.setHeader("Content-Type", "text/plain; charset=utf-8")
+
+proc cachedQueryRoute(req: Request): Response {.nimcall, raises.} =
+  jsonResp(cachedQueryJson(req.queryString()))
 
 get("/plaintext", plaintext)
 get("/json", message)
@@ -29,5 +35,7 @@ get("/query", query)
 get("/route/:id", route)
 post("/json", postJsonH)
 get("/headers", headers)
+get("/cached-plaintext", cachedPlaintextRoute)
+get("/cached-query", cachedQueryRoute)
 
 serve(portNumber().uint16, bindAddr = "0.0.0.0")

@@ -5,6 +5,9 @@
 #   docker compose -f docker-compose.yml -f docker-compose.power.yml --profile bench run --rm runner run
 services:
   runner:
+    security_opt:
+      - systempaths=unconfined
+      - apparmor=unconfined
     volumes:
       - /sys/class/powercap:/sys/class/powercap:ro
       - /sys/devices/virtual/powercap:/sys/devices/virtual/powercap:ro
@@ -12,3 +15,4 @@ services:
     volumes:
       - /sys/class/powercap:/sys/class/powercap:ro
       - /sys/devices/virtual/powercap:/sys/devices/virtual/powercap:ro
+

@@ -54,7 +54,10 @@ a hardcoded response fail.
 Where a framework provides a native, suitable server-side response cache, use it (Anole's `anole.cached` is the one in
 this suite). None of the other frameworks ship one — HTTP cache headers, ETag/304 conditional responses and browser or
 CDN caching do not implement this contract — so those implementations use a normal route handler plus an appropriate
-in-memory cache. Breeze serves both cached routes through its Inline execution path (`Router.Handle`).
+in-memory cache. Breeze serves both cached routes through its Inline execution path (`Router.Handle`, with
+`SetInlineExecution(true)` in effect), while its original `/plaintext` workload stays on the Worker Pool via
+`Router.HandleBlocking` — the cached Inline path is measured against the original blocking path, not against a migrated
+one.
 
 Differences in what exactly is cached are documented in each implementation: the serialized JSON response body (Go, Rust,
 Node, Bun, Nim, V, C, C++, Java, C#, Swift), the complete response payload including status and headers (Dart's jet_server

@@ -1,0 +1,2474 @@
+diff --git a/dashboard/data.go b/dashboard/data.go
+index c8ed4bb..cea09c6 100755
+--- a/dashboard/data.go
++++ b/dashboard/data.go
+@@ -327,8 +327,7 @@ func (s *Store) Get() (*Bundle, error) {
+ 
+ // The engine stores energy in joules; a request costs millijoules, so the dashboard shows mJ.
+ // Only PER-REQUEST figures are rescaled; absolute window energies stay in joules.
+-var jouleKeys = []string{"energy_per_success_j", "energy_per_request_j",
+-	"attributed_energy_per_request_j", "attributed_energy_per_operation_j"}
++var jouleKeys = []string{"energy_per_success_j", "energy_per_request_j", "attributed_energy_per_operation_j"}
+ 
+ func milli(v *float64) *float64 {
+ 	if v == nil {
+diff --git a/dashboard/tests/ui_test.py b/dashboard/tests/ui_test.py
+index a340c95..50036ce 100755
+--- a/dashboard/tests/ui_test.py
++++ b/dashboard/tests/ui_test.py
+@@ -384,10 +384,8 @@ def t_language_medals(b, profile):
+ 
+ def t_energy(b, profile):
+     t, c = Test("energy", profile[0]), Ctx(b, profile)
+-    # Energy methodology v3: the ranked figure is the hardware measurement (dynamic DUT CPU package
+-    # energy per successful request). The CPU-share attribution is retained as a labelled estimate.
++    # Energy methodology v3: only hardware-derived energy and independent AC-meter readings are shown.
+     key_req, key_op = "energy_per_success_j", "attributed_energy_per_operation_j"
+-    key_est = "attributed_energy_per_request_j"
+     bad = re.compile(r"\b(NaN|undefined|Infinity|\[object)\b")
+     for p in PAGES:
+         txt = c.open(p, 200).inner_text("body")
+@@ -403,8 +401,8 @@ def t_energy(b, profile):
+         idx = next((i for i, h in enumerate(hd) if h["label"].startswith("Energy / request")), -1)
+         t.check(idx >= 0 and hd[idx]["unit"] == "mJ", "framework endpoint page has an 'Energy / request' column in mJ (%s)" % hd)
+         t.check(not any(h["label"].startswith("Energy / DB op") for h in hd), "framework page has no per-database-operation column")
+-        t.check(any(h["label"].startswith("Est. attribution") for h in hd),
+-                "the deprecated CPU-share attribution is shown as an estimate, under its own label (%s)" % [h["label"] for h in hd])
++        t.check(not any(h["label"].startswith("Est. attribution") for h in hd),
++                "deprecated CPU-share request/power estimates are hidden (%s)" % [h["label"] for h in hd])
+         t.check(not any(h["label"] in ("Package energy", "Dynamic energy", "Package power") for h in hd),
+                 "absolute window energies stay in the comparison charts, not the endpoint table (%s)" % [h["label"] for h in hd])
+         if idx >= 0:
+diff --git a/dashboard/viewmodels.go b/dashboard/viewmodels.go
+index 857c734..3ee249f 100755
+--- a/dashboard/viewmodels.go
++++ b/dashboard/viewmodels.go
+@@ -455,14 +455,12 @@ type metricCol struct {
+ 	Short  string
+ 	Unit   string
+ 	Higher bool
+-	// Note is shown with the column so a reader can never mistake what the number is: the CPU
+-	// packages' energy, the part of it above idle, or the deprecated per-process estimate.
++	// Note is shown with the column so a reader can never mistake what the number represents.
+ 	Note string
+ }
+ 
+-// allMetrics is the catalogue of columns. The energy entries are deliberately named after what they
+-// physically are. "Energy per request" on its own used to mean the CPU-time-share estimate; it now
+-// means dynamic DUT CPU package energy divided by successful requests, and the estimate is labelled.
++// allMetrics is the catalogue of visible columns. Deprecated CPU-time-share request/power estimates
++// remain readable in historical snapshots but are intentionally not exposed in the dashboard.
+ var allMetrics = []metricCol{
+ 	{Key: "throughput_rps", Label: "Capacity", Short: "Capacity", Unit: "req/s", Higher: true},
+ 	{Key: "latency_p50_ms", Label: "Latency p50", Short: "p50", Unit: "ms"},
+@@ -485,10 +483,6 @@ var allMetrics = []metricCol{
+ 		Note: "Raw RAPL package power of the device under test, including its idle draw."},
+ 	{Key: "wall_energy_j", Label: "Whole-server energy (AC meter)", Short: "Wall energy", Unit: "J",
+ 		Note: "Measured by an independent external AC power meter. Never derived from CPU counters."},
+-	{Key: "attributed_energy_per_request_j", Label: "Estimated process attribution per request", Short: "Est. attribution / request", Unit: "mJ",
+-		Note: "DEPRECATED ESTIMATE: dynamic package energy scaled by the SUT's share of CPU time. Equal CPU time is not equal energy."},
+-	{Key: "attributed_power_w", Label: "Estimated process attribution (power)", Short: "Est. attribution", Unit: "W",
+-		Note: "DEPRECATED ESTIMATE, see above."},
+ 	{Key: "attributed_energy_per_operation_j", Label: "Estimated attribution per database operation", Short: "Est. attribution / DB op", Unit: "mJ",
+ 		Note: "DEPRECATED ESTIMATE divided by statements per request."},
+ 	{Key: "db_statements_per_request", Label: "Database statements per request", Short: "DB statements / request", Unit: ""},
+@@ -541,12 +535,11 @@ func metricsFor(suite string) []metricCol {
+ 	return out
+ }
+ 
+-// tableCols are the columns of the per-endpoint table. The absolute window energies, the raw power
+-// draws and p95 stay in the comparison charts so the table keeps one energy column per question:
+-// what a request costs (dynamic), and what the deprecated estimate claims.
++// tableCols are the columns of the per-endpoint table. Absolute window energies and raw power draws
++// stay in comparison charts; the endpoint table shows per-request energy only.
+ func tableCols(suite string) []metricCol {
+ 	skip := map[string]bool{
+-		"latency_p95_ms": true, "attributed_power_w": true,
++		"latency_p95_ms":  true,
+ 		"package_power_w": true, "dynamic_package_power_w": true,
+ 		"package_energy_j": true, "dynamic_package_energy_j": true, "wall_energy_j": true,
+ 	}
+@@ -1337,14 +1330,7 @@ func energyLane(lane *Lane, rep *Report, all []LaneRow) {
+ 		}
+ 		return
+ 	}
+-	if rows := energyRows(rep, all, "attributed_energy_per_request_j"); len(rows) > 0 {
+-		lane.Energy = rows
+-		lane.EnergyTitle = "Estimated process attribution per request"
+-		lane.EnergyNote = "DEPRECATED ESTIMATE: dynamic package energy scaled by the system under test's share of CPU time. " +
+-			"CPU time is not energy, so this is a model, not a measurement."
+-		lane.EnergyWarning = "No hardware energy measurement was available for this run; only the legacy estimate could be computed."
+-		return
+-	}
++
+ 	lane.EnergyTitle = "Energy per request"
+ 	lane.EnergyNote = "Energy needs a Linux device under test with readable RAPL package counters. " +
+ 		"For a measurement rather than an estimate, run the load generator on a separate machine and `benchd agent` on the DUT."
+diff --git a/dashboard/viewmodels_test.go b/dashboard/viewmodels_test.go
+index eac6117..a56628c 100755
+--- a/dashboard/viewmodels_test.go
++++ b/dashboard/viewmodels_test.go
+@@ -49,9 +49,8 @@ func TestPercentilesAvailableTogetherInBothSuites(t *testing.T) {
+ 
+ // ---------------------------------------------------------------- energy presentation
+ 
+-// A reader must be able to tell CPU package energy, dynamic package energy and the deprecated
+-// per-process estimate apart from the column labels alone.
+-func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
++// Visible energy columns must describe actual measurements, not deprecated CPU-share estimates.
++func TestEnergyColumnsExposeMeasurementsAndHideDeprecatedRequestPowerEstimates(t *testing.T) {
+ 	byKey := map[string]metricCol{}
+ 	for _, m := range allMetrics {
+ 		byKey[m.Key] = m
+@@ -61,8 +60,6 @@ func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
+ 		{"package_power_w", "CPU package power"},
+ 		{"dynamic_package_energy_j", "Dynamic package energy"},
+ 		{"energy_per_success_j", "Dynamic energy per request"},
+-		{"attributed_energy_per_request_j", "Estimated process attribution"},
+-		{"attributed_power_w", "Estimated process attribution"},
+ 		{"wall_energy_j", "Whole-server energy"},
+ 	} {
+ 		m, ok := byKey[tc.key]
+@@ -74,6 +71,11 @@ func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
+ 			t.Errorf("%s is labelled %q, which does not say %q", tc.key, m.Label, tc.mustContain)
+ 		}
+ 	}
++	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w"} {
++		if _, ok := byKey[key]; ok {
++			t.Errorf("deprecated metric %s must not be exposed", key)
++		}
++	}
+ }
+ 
+ func TestNoEnergyColumnClaimsToBeExactApplicationEnergy(t *testing.T) {
+@@ -94,15 +96,18 @@ func TestNoEnergyColumnClaimsToBeExactApplicationEnergy(t *testing.T) {
+ 	}
+ }
+ 
+-func TestTheDeprecatedEstimateIsMarkedAsSuchInItsNote(t *testing.T) {
++func TestDeprecatedRequestPowerEstimatesAreNotExposed(t *testing.T) {
+ 	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j"} {
+ 		if !estimateMetric(key) {
+ 			t.Errorf("%s must be classified as an estimate", key)
+ 		}
+ 	}
+-	m := metricByKey("orm", "attributed_energy_per_request_j")
+-	if !contains(m.Note, "DEPRECATED ESTIMATE") {
+-		t.Errorf("the note must warn the reader: %q", m.Note)
++	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w"} {
++		for _, m := range allMetrics {
++			if m.Key == key {
++				t.Errorf("deprecated metric %s must not be in the visible metric catalogue", key)
++			}
++		}
+ 	}
+ }
+ 
+@@ -114,8 +119,8 @@ func TestTheEndpointTableKeepsOneEnergyColumnPerQuestion(t *testing.T) {
+ 	if !cols["energy_per_success_j"] {
+ 		t.Error("the table must show what a request costs")
+ 	}
+-	if !cols["attributed_energy_per_request_j"] {
+-		t.Error("the deprecated estimate stays visible, labelled, for continuity")
++	if cols["attributed_energy_per_request_j"] || cols["attributed_power_w"] {
++		t.Error("deprecated request/power estimates must not be shown in endpoint tables")
+ 	}
+ 	for _, absolute := range []string{"package_energy_j", "dynamic_package_energy_j", "package_power_w", "wall_energy_j"} {
+ 		if cols[absolute] {
+@@ -182,7 +187,7 @@ func TestEnergyLaneWarnsOnASharedHost(t *testing.T) {
+ 	}
+ }
+ 
+-func TestEnergyLaneFallsBackToTheEstimateAndSaysSo(t *testing.T) {
++func TestEnergyLaneDoesNotFallBackToDeprecatedEstimate(t *testing.T) {
+ 	v := 0.004
+ 	rep := &Report{
+ 		Energy: &EnergyInfo{Quality: qualityShared},
+@@ -193,11 +198,11 @@ func TestEnergyLaneFallsBackToTheEstimateAndSaysSo(t *testing.T) {
+ 	}
+ 	var lane Lane
+ 	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
+-	if lane.EnergyTitle != "Estimated process attribution per request" {
+-		t.Fatalf("title %q", lane.EnergyTitle)
++	if len(lane.Energy) != 0 {
++		t.Fatalf("deprecated estimate must not be used as a fallback: %+v", lane.Energy)
+ 	}
+-	if !contains(lane.EnergyNote, "DEPRECATED ESTIMATE") {
+-		t.Fatalf("note %q", lane.EnergyNote)
++	if lane.EnergyTitle != "Energy per request" {
++		t.Fatalf("title %q", lane.EnergyTitle)
+ 	}
+ }
+ 
+diff --git a/dashboard/views/about.html b/dashboard/views/about.html
+index 1f5bdb1..0c82ad7 100755
+--- a/dashboard/views/about.html
++++ b/dashboard/views/about.html
+@@ -49,9 +49,6 @@
+     <li><b>unavailable</b> &mdash; no counters, an unstable baseline, no successful requests, a throttled system under test, or a load-generator-limited level. Shown as <b>n/a</b> with the reason.</li>
+   </ul>
+ 
+-  <h3>Estimated process attribution (deprecated)</h3>
+-  <p>The older figure &mdash; dynamic package energy scaled by the implementation's share of CPU time &mdash; is still published, under the explicit name <b>estimated process attribution</b>. CPU time is not energy: two processes with identical CPU time can differ substantially in instructions per cycle, frequency and memory traffic. It is a model kept for continuity with earlier results and is labelled as such everywhere it appears.</p>
+-
+   <h3>Whole-server energy</h3>
+   <p>Whole-server figures are shown only when an <b>independent external AC power meter</b> is attached and reporting. They are never derived from the CPU counters.</p>
+ 
+diff --git a/engine/cmd/mockresults/main.go b/engine/cmd/mockresults/main.go
+index 45a0bcf..8da0f43 100755
+--- a/engine/cmd/mockresults/main.go
++++ b/engine/cmd/mockresults/main.go
+@@ -144,7 +144,7 @@ func main() {
+ 			ir := &model.IntegrationResult{Kind: im.kind, ID: im.lang + "-" + im.dir, Language: im.lang, Name: im.name, Version: im.version,
+ 				Website: "https://example.invalid/" + im.dir, RawSQL: im.raw, Runtime: im.lang + " (mock)", Status: "ok",
+ 				SourceSHA256: fmt.Sprintf("%064x", seedOf(im.dir)), ImageID: fmt.Sprintf("sha256:%064x", seedOf("img", im.dir)),
+-				Lint: &model.LintResult{OK: true, Files: 3, Bytes: 4096}, EnvSig: env.Signature(im.kind == "orm")}
++				Lint: &model.LintResult{OK: true, Files: 3, Bytes: 4096}, EnvSig: env.Signature(im.kind == "orm"), EnergySig: env.EnergySignature()}
+ 			t := now.Add(-2 * time.Hour)
+ 			ir.MeasuredAt = &t
+ 			au := &model.AuditResult{Ready: true, UnknownRoutes: model.Check{OK: true}, Conformance: map[string]*model.Conformance{}}
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index 0a61a9e..24d559a 100755
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -1,793 +1,836 @@
+-// Package model defines the data structures shared by the engine, storage and API.
+-package model
+-
+-import (
+-	"crypto/sha256"
+-	"encoding/hex"
+-	"fmt"
+-	"runtime"
+-	"time"
+-
+-	"benchplatform/internal/energy"
+-	"benchplatform/internal/stats"
+-)
+-
+-const (
+-	SuiteFramework = "framework"
+-	SuiteORM       = "orm"
+-)
+-
+-// Metric keys.
+-//
+-// Energy keys fall into three groups, and the distinction is load-bearing:
+-//
+-//	raw        read straight off the hardware counters of the device under test. `package_energy_j`
+-//	           and friends are the energy of entire CPU packages over the window: the framework, the
+-//	           kernel, and anything else colocated on those packages. Never a per-process figure.
+-//	derived    computed from a raw value and the paired idle baseline (`dynamic_package_energy_j`,
+-//	           `energy_per_success_j`). Still hardware-based, but model-dependent through the baseline.
+-//	estimate   the legacy CPU-time-share attribution (`attributed_*`). Retained for continuity and
+-//	           always labelled an estimate; it is not a measurement of an implementation's energy.
+-const (
+-	// legacy CPU-time-share attribution: an ESTIMATE, kept for continuity (see EnergyMeasurement.Legacy)
+-	MAttrPower        = "attributed_power_w"
+-	MAttrEnergyPerReq = "attributed_energy_per_request_j"
+-	MAttrEnergyPerOp  = "attributed_energy_per_operation_j"
+-
+-	MThroughput = "throughput_rps"
+-	MLatAvg     = "latency_avg_ms"
+-	MLatP50     = "latency_p50_ms"
+-	MLatP90     = "latency_p90_ms"
+-	MLatP95     = "latency_p95_ms"
+-	MLatP99     = "latency_p99_ms"
+-	MLatP999    = "latency_p99_9_ms"
+-	MCPUPercent = "cpu_percent"
+-	MCPUCores   = "cpu_cores"
+-	MCPUPerReq  = "cpu_time_per_request_us"
+-	MMemAvg     = "memory_avg_mb"
+-	MMemPeak    = "memory_peak_mb"
+-	MAllocs     = "allocs_per_request"
+-	MAllocBytes = "alloc_bytes_per_request"
+-
+-	// raw hardware counters of the DUT's CPU packages
+-	MPower        = "avg_power_w"     // = package power, kept under its historical key
+-	MEnergyJ      = "total_energy_j"  // = package energy, kept under its historical key
+-	MEnergyWh     = "total_energy_wh" //
+-	MEnergyPerReq = "energy_per_request_j"
+-	MPackageJ     = "package_energy_j"
+-	MPackageW     = "package_power_w"
+-
+-	// derived from the raw counters and the paired idle baseline
+-	MIdlePowerBeforeW = "idle_power_before_w"
+-	MIdlePowerAfterW  = "idle_power_after_w"
+-	MIdleEnergyJ      = "idle_energy_j"
+-	MDynPackageJ      = "dynamic_package_energy_j"
+-	MDynPackageW      = "dynamic_package_power_w"
+-	MEnergyPerSuccess = "energy_per_success_j"
+-	MEnergyPer1M      = "energy_per_1m_success_j"
+-
+-	// independent whole-server measurement: only ever present with a real external meter
+-	MWallEnergyJ = "wall_energy_j"
+-	MWallPowerW  = "wall_power_w"
+-
+-	MDBCalls   = "db_statements_per_request"
+-	MErrorRate = "error_rate"
+-)
+-
+-var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MLatP999, MCPUPercent, MCPUCores,
+-	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes,
+-	MPackageJ, MPackageW, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq,
+-	MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
+-	MWallEnergyJ, MWallPowerW,
+-	MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
+-
+-var Units = map[string]string{
+-	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms", MLatP999: "ms",
+-	MCPUPercent: "% (100 = one core)", MCPUCores: "cores", MCPUPerReq: "µs/request",
+-	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
+-	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
+-	MPackageJ: "J", MPackageW: "W",
+-	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdleEnergyJ: "J",
+-	MDynPackageJ: "J", MDynPackageW: "W", MEnergyPerSuccess: "J/request", MEnergyPer1M: "J/1M requests",
+-	MWallEnergyJ: "J", MWallPowerW: "W",
+-	MAttrPower: "W", MAttrEnergyPerReq: "J/request", MAttrEnergyPerOp: "J/operation",
+-	MDBCalls: "statements/request", MErrorRate: "ratio",
+-}
+-
+-// MetricKind separates what the hardware reported from what was computed from it.
+-const (
+-	KindMeasurement = "measurement" // read from a hardware counter
+-	KindDerived     = "derived"     // computed from a measurement plus the idle baseline model
+-	KindEstimate    = "estimate"    // a model, not a measurement of the thing it is named after
+-)
+-
+-// metricKind classifies every energy key; everything else is a plain measurement.
+-var metricKind = map[string]string{
+-	MPackageJ: KindMeasurement, MPackageW: KindMeasurement, MPower: KindMeasurement,
+-	MEnergyJ: KindMeasurement, MEnergyWh: KindMeasurement, MEnergyPerReq: KindMeasurement,
+-	MWallEnergyJ: KindMeasurement, MWallPowerW: KindMeasurement,
+-	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement,
+-	MIdleEnergyJ: KindDerived, MDynPackageJ: KindDerived, MDynPackageW: KindDerived,
+-	MEnergyPerSuccess: KindDerived, MEnergyPer1M: KindDerived,
+-	MAttrPower: KindEstimate, MAttrEnergyPerReq: KindEstimate, MAttrEnergyPerOp: KindEstimate,
+-}
+-
+-// KindOf is how a metric was obtained.
+-func KindOf(key string) string {
+-	if k, ok := metricKind[key]; ok {
+-		return k
+-	}
+-	return KindMeasurement
+-}
+-
+-// IsEnergyMetric reports whether a key is governed by the energy methodology (and therefore by the
+-// measurement-quality rules).
+-func IsEnergyMetric(key string) bool { _, ok := metricKind[key]; return ok }
+-
+-func IsMetric(k string) bool { _, ok := Units[k]; return ok }
+-
+-// HigherIsBetter is true only for throughput; every other metric is better when lower.
+-func HigherIsBetter(metric string) bool { return metric == MThroughput }
+-
+-// Metric is one measurement. Unavailable metrics carry a Reason and never a Value.
+-type Metric struct {
+-	Value     *float64 `json:"value"`
+-	Unit      string   `json:"unit"`
+-	Available bool     `json:"available"`
+-	Source    string   `json:"source,omitempty"`
+-	Reason    string   `json:"reason,omitempty"`
+-	// Kind is "measurement", "derived" or "estimate"; Quality is the energy measurement quality the
+-	// value was obtained under (empty for non-energy metrics). A consumer must not rank an estimate
+-	// against a measurement, nor a shared-host value against an isolated-DUT one.
+-	Kind    string `json:"kind,omitempty"`
+-	Quality string `json:"quality,omitempty"`
+-}
+-
+-func Measured(key string, v float64, source string) Metric {
+-	return Metric{Value: &v, Unit: Units[key], Available: true, Source: source, Kind: KindOf(key)}
+-}
+-
+-// MeasuredAt is Measured with the energy measurement quality the value was obtained under.
+-func MeasuredAt(key string, v float64, source string, q energy.Quality) Metric {
+-	m := Measured(key, v, source)
+-	m.Quality = string(q)
+-	return m
+-}
+-
+-func Unavailable(key, reason string) Metric {
+-	return Metric{Unit: Units[key], Available: false, Reason: reason, Kind: KindOf(key)}
+-}
+-
+-type Aggregated struct {
+-	Unit           string         `json:"unit"`
+-	Available      bool           `json:"available"`
+-	Source         string         `json:"source,omitempty"`
+-	Reason         string         `json:"reason,omitempty"`
+-	Rounds         int            `json:"rounds_available"`
+-	Summary        *stats.Summary `json:"summary,omitempty"`
+-	Kind           string         `json:"kind,omitempty"`
+-	Quality        string         `json:"quality,omitempty"`
+-	PooledValue    *float64       `json:"pooled_value,omitempty"`
+-	PooledSamples  int64          `json:"pooled_samples,omitempty"`
+-	PooledRequired bool           `json:"pooled_required,omitempty"`
+-	PooledReason   string         `json:"pooled_reason,omitempty"`
+-}
+-
+-// ---------------------------------------------------------------- energy record
+-
+-// Energy measurement scopes.
+-const (
+-	ScopeDUTPackage  = "dut_cpu_package"             // the RAPL package domains of the measured machine
+-	ScopeWholeServer = "whole_server_external_meter" // only with a real AC meter attached
+-	ScopeNone        = ""
+-)
+-
+-// Energy measurement sources.
+-const (
+-	EnergySourceRAPL = "rapl_powercap"
+-	EnergySourceNone = "none"
+-)
+-
+-// CgroupDiagnostics is the cgroup v2 accounting of one measured window. It explains where the CPU
+-// time went; it is NOT used as an energy measurement, because equal CPU time is not equal energy.
+-type CgroupDiagnostics struct {
+-	Available         bool    `json:"available"`
+-	Reason            string  `json:"reason,omitempty"`
+-	SUTCPUSeconds     float64 `json:"sut_cpu_seconds"`
+-	SUTUserSeconds    float64 `json:"sut_user_cpu_seconds,omitempty"`
+-	SUTSysSeconds     float64 `json:"sut_system_cpu_seconds,omitempty"`
+-	SUTCores          float64 `json:"sut_cpu_cores"`
+-	SUTMemPeakMB      float64 `json:"sut_memory_peak_mb,omitempty"`
+-	SUTProcs          int     `json:"sut_procs,omitempty"`
+-	DBCPUSeconds      float64 `json:"db_cpu_seconds,omitempty"`
+-	DBCores           float64 `json:"db_cpu_cores,omitempty"`
+-	HostBusySeconds   float64 `json:"host_busy_cpu_seconds"`
+-	HostBusyCores     float64 `json:"host_busy_cpu_cores"`
+-	HostBusyAvailable bool    `json:"host_busy_available"`
+-	// Throttling of the SUT's own cgroup inside the window. Any throttling makes an
+-	// energy-per-request figure a property of the quota, not of the implementation.
+-	ThrottledPeriods uint64  `json:"throttled_periods"`
+-	ThrottledSeconds float64 `json:"throttled_seconds"`
+-	// UnexplainedCPUShare is the fraction of the DUT's busy CPU time that is neither the SUT nor
+-	// its database. On an isolated DUT it should be small; on a shared host it is mostly the load generator.
+-	UnexplainedCPUShare float64 `json:"unexplained_cpu_share"`
+-}
+-
+-// LegacyAttribution is the pre-v3 CPU-time-share energy estimate, retained so historical
+-// comparisons remain possible. It is explicitly an estimate and is never presented as a
+-// hardware measurement of an implementation's energy.
+-type LegacyAttribution struct {
+-	Available   bool    `json:"available"`
+-	Deprecated  bool    `json:"deprecated"`
+-	Method      string  `json:"method"`
+-	CPUShare    float64 `json:"cpu_share,omitempty"`
+-	PowerW      float64 `json:"attributed_power_w,omitempty"`
+-	EnergyJ     float64 `json:"attributed_energy_j,omitempty"`
+-	PerRequestJ float64 `json:"attributed_energy_per_request_j,omitempty"`
+-	Reason      string  `json:"reason,omitempty"`
+-}
+-
+-// WallEnergy is whole-server energy from an independent AC meter. It exists only when such a meter
+-// is attached: it is never derived from CPU counters.
+-type WallEnergy struct {
+-	Available bool    `json:"available"`
+-	Source    string  `json:"source,omitempty"`
+-	EnergyJ   float64 `json:"energy_j,omitempty"`
+-	PowerW    float64 `json:"power_w,omitempty"`
+-	Method    string  `json:"method,omitempty"`
+-	Reason    string  `json:"reason,omitempty"`
+-}
+-
+-// EnergyMeasurement is the complete, self-describing energy record of one measured round. Everything
+-// a reader needs to judge the number is here: where it came from, what it covers, what the machine
+-// was, how the baseline behaved, which checks passed, and why it is missing when it is.
+-type EnergyMeasurement struct {
+-	Methodology string         `json:"methodology"` // e.g. "breeze-energy/3"
+-	Quality     energy.Quality `json:"quality"`     // isolated_dut_hardware | shared_host_estimate | unavailable
+-	Scope       string         `json:"scope"`       // what the number physically covers
+-	Source      string         `json:"source"`      // rapl_powercap | none
+-	Unavailable string         `json:"unavailable_reason,omitempty"`
+-
+-	// identity of the machines
+-	DUTHost        string   `json:"dut_host,omitempty"`
+-	DUTCPUModel    string   `json:"dut_cpu_model,omitempty"`
+-	DUTLogicalCPUs int      `json:"dut_logical_cpus,omitempty"`
+-	CPUPackages    int      `json:"cpu_packages,omitempty"`
+-	RAPLDomains    []string `json:"rapl_domains,omitempty"`
+-	LoadgenHost    string   `json:"loadgen_host,omitempty"`
+-
+-	// raw counter output
+-	PackageEnergyJ float64            `json:"package_energy_j"`
+-	PackagePowerW  float64            `json:"package_power_w"`
+-	PerDomainJ     map[string]float64 `json:"per_domain_j,omitempty"`
+-	WrappedDomains []string           `json:"wrapped_domains,omitempty"`
+-	DurationSec    float64            `json:"measurement_duration_seconds"`
+-	Successes      int64              `json:"successful_requests"`
+-
+-	// derived
+-	IdlePowerBeforeW     float64 `json:"idle_power_before_w"`
+-	IdlePowerAfterW      float64 `json:"idle_power_after_w"`
+-	IdlePowerW           float64 `json:"idle_power_w"`
+-	IdleEnergyJ          float64 `json:"idle_energy_j"`
+-	DynamicPackageJ      float64 `json:"dynamic_package_energy_j"`
+-	DynamicPackagePowerW float64 `json:"dynamic_package_power_w"`
+-	EnergyPerSuccessJ    float64 `json:"energy_per_success_j"`
+-	EnergyPer1MSuccessJ  float64 `json:"energy_per_1m_success_j"`
+-
+-	Baseline *energy.Baseline   `json:"idle_baseline,omitempty"`
+-	Validity *energy.Validity   `json:"validity,omitempty"`
+-	Cgroup   *CgroupDiagnostics `json:"cgroup,omitempty"`
+-	Wall     *WallEnergy        `json:"wall_energy,omitempty"`
+-	Legacy   *LegacyAttribution `json:"legacy_cpu_share_estimate,omitempty"`
+-}
+-
+-// Unmeasured is the record of a round whose energy could not be measured at all.
+-func Unmeasured(reason string, q energy.Quality) *EnergyMeasurement {
+-	return &EnergyMeasurement{Methodology: energy.Name, Quality: q, Scope: ScopeNone,
+-		Source: EnergySourceNone, Unavailable: reason}
+-}
+-
+-// RunConfig controls one benchmark run. Zero values are replaced by Normalize.
+-type RunConfig struct {
+-	Mode           string    `json:"mode,omitempty"`             // partial (default) | full, see the Mode* constants
+-	Suites         []string  `json:"suites,omitempty"`           // framework, orm (default both)
+-	Frameworks     []string  `json:"frameworks,omitempty"`       // ids like "go-gin"; empty = all
+-	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
+-	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
+-	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
+-	ORMConcurrency int       `json:"orm_concurrency,omitempty"`  // direct operations in flight, default 10; never an HTTP sweep
+-	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [128, 256, 512])
+-	RateRampStart  int       `json:"rate_ramp_start,omitempty"`  // offered ops/s at the start of every measured ramp (default 100)
+-	RateRampEnd    int       `json:"rate_ramp_end,omitempty"`    // offered ops/s at the end of every measured ramp (default 5000)
+-	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
+-	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 5-second warm-up (default 10)
+-	Rounds         int       `json:"rounds,omitempty"`           // independent repetitions of the complete rate ramp (default 2)
+-	CapacityRounds int       `json:"capacity_rounds,omitempty"`  // overload runs used to find the max throughput
+-	LoadLevels     []float64 `json:"load_levels,omitempty"`      // deprecated: replaced by one rate ramp per round
+-	CooldownSec    *int      `json:"cooldown_seconds,omitempty"`
+-	PayloadValues  int       `json:"payload_values,omitempty"` // numbers in the POST /json body
+-	MaxErrorRate   float64   `json:"max_error_rate,omitempty"`
+-	ProbeRate      *int      `json:"probe_rate,omitempty"`  // integrity probes per second while load runs
+-	AuditCases     int       `json:"audit_cases,omitempty"` // randomised conformance cases per endpoint
+-	SQLAudit       string    `json:"sql_audit,omitempty"`   // enforce | report | off (default: platform setting)
+-	Seed           int64     `json:"seed,omitempty"`
+-	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
+-	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
+-
+-	// Energy-specific measurement settings. Energy uses a longer window because counters are coarse
+-	// and the idle baseline is re-established around every workload. EnergyRounds defaults to Rounds.
+-	EnergyDurationSec int     `json:"energy_duration_seconds,omitempty"` // measured seconds of a rate-ramp energy window (default 30, 0 = use duration_seconds)
+-	EnergyRounds      int     `json:"energy_rounds,omitempty"`           // measured rate-ramp rounds when energy is available (default: rounds)
+-	IdleWindows       int     `json:"idle_windows,omitempty"`            // idle windows measured on EACH side of a workload (default 2)
+-	IdleWindowSec     int     `json:"idle_window_seconds,omitempty"`     // length of one idle window (default 8)
+-	IdleMaxSpread     float64 `json:"idle_max_spread,omitempty"`         // tolerated (max-min)/mean across the idle windows (default 0.10)
+-	IdleMaxDrift      float64 `json:"idle_max_drift,omitempty"`          // tolerated |after-before|/mean (default 0.07)
+-}
+-
+-// EnergyDuration is the measured window length used when energy is being collected.
+-func (c RunConfig) EnergyDuration() int {
+-	if c.EnergyDurationSec > 0 {
+-		return c.EnergyDurationSec
+-	}
+-	return c.DurationSec
+-}
+-
+-// EnergyRoundCount is the number of rate-ramp rounds taken when energy is being collected.
+-func (c RunConfig) EnergyRoundCount() int {
+-	if c.EnergyRounds > 0 {
+-		return c.EnergyRounds
+-	}
+-	return c.Rounds
+-}
+-
+-// BaselinePolicy turns the run's idle settings into the stability gate.
+-func (c RunConfig) BaselinePolicy() energy.BaselinePolicy {
+-	p := energy.DefaultPolicy()
+-	if c.IdleWindows > 0 {
+-		p.MinWindowsPerSide = c.IdleWindows
+-	}
+-	if c.IdleMaxSpread > 0 {
+-		p.MaxSpreadRatio = c.IdleMaxSpread
+-	}
+-	if c.IdleMaxDrift > 0 {
+-		p.MaxDriftRatio = c.IdleMaxDrift
+-	}
+-	return p
+-}
+-
+-// Benchmark modes.
+-//
+-//	full     measure every selected implementation from scratch.
+-//	partial  re-measure only what changed: implementations that are new, whose source, platform kit,
+-//	         dependencies, canonical SQL, run settings or benchmark machine differ from the stored
+-//	         result. Everything else is carried over untouched (see runner/reuse.go).
+-const (
+-	ModePartial = "partial"
+-	ModeFull    = "full"
+-)
+-
+-func intp(v int) *int { return &v }
+-
+-// AutoThreads is the default number of Zrk OS threads: half of the host's logical CPUs, at least 2
+-// and at most 16. Zrk's -t controls scheduler parallelism independently of its -c connections.
+-func AutoThreads() int {
+-	return min(max(runtime.NumCPU()/2, 2), 16)
+-}
+-
+-func (c *RunConfig) Normalize() error {
+-	switch c.Mode {
+-	case "":
+-		c.Mode = ModePartial
+-	case ModePartial, ModeFull:
+-	default:
+-		return fmt.Errorf("mode must be %q or %q", ModePartial, ModeFull)
+-	}
+-	if len(c.Suites) == 0 {
+-		c.Suites = []string{SuiteFramework, SuiteORM}
+-	}
+-	for _, s := range c.Suites {
+-		if s != SuiteFramework && s != SuiteORM {
+-			return fmt.Errorf("unknown suite %q (want %q or %q)", s, SuiteFramework, SuiteORM)
+-		}
+-	}
+-	if c.ORMConcurrency == 0 {
+-		c.ORMConcurrency = 10
+-	}
+-	if c.ORMConcurrency < 1 || c.ORMConcurrency > 1024 {
+-		return fmt.Errorf("orm_concurrency must be 1..1024")
+-	}
+-	if len(c.Connections) == 0 {
+-		c.Connections = []int{128, 256, 512}
+-	}
+-	if c.Threads == 0 {
+-		c.Threads = AutoThreads()
+-	}
+-	if c.Threads < 1 || c.Threads > 64 {
+-		return fmt.Errorf("threads must be 1..64")
+-	}
+-	for _, n := range c.Connections {
+-		if n < 1 || n > 65536 {
+-			return fmt.Errorf("connections %d must be between 1 and 65536", n)
+-		}
+-	}
+-	if c.DurationSec == 0 {
+-		c.DurationSec = 10
+-	}
+-	if c.DurationSec < 10 || c.DurationSec > 600 {
+-		return fmt.Errorf("duration_seconds must be 10..600 (each measured Zrk run has a separate 5-second warm-up)")
+-	}
+-	if c.Rounds == 0 {
+-		c.Rounds = 2
+-	}
+-	if c.CapacityRounds == 0 {
+-		c.CapacityRounds = 2
+-	}
+-	if c.Rounds < 1 || c.Rounds > 50 || c.CapacityRounds < 1 || c.CapacityRounds > 10 {
+-		return fmt.Errorf("rounds must be 1..50 and capacity_rounds 1..10")
+-	}
+-	// Keep accepting legacy JSON configs carrying load_levels; the old fractions are
+-	// intentionally ignored because Phase B is now one complete rate ramp per round.
+-	c.LoadLevels = nil
+-	if c.RateRampStart == 0 {
+-		c.RateRampStart = 100
+-	}
+-	if c.RateRampEnd == 0 {
+-		c.RateRampEnd = 5000
+-	}
+-	if c.RateRampStart < 1 || c.RateRampStart > 10000000 || c.RateRampEnd < 1 || c.RateRampEnd > 10000000 {
+-		return fmt.Errorf("rate ramp endpoints must be between 1 and 10000000 ops/s")
+-	}
+-	if c.CooldownSec == nil {
+-		c.CooldownSec = intp(3)
+-	}
+-	if *c.CooldownSec < 0 {
+-		return fmt.Errorf("cooldown_seconds must not be negative")
+-	}
+-	if c.PayloadValues == 0 {
+-		c.PayloadValues = 100
+-	}
+-	if c.PayloadValues < 1 || c.PayloadValues > 10000 {
+-		return fmt.Errorf("payload_values must be 1..10000")
+-	}
+-	if c.MaxErrorRate == 0 {
+-		c.MaxErrorRate = 0.01
+-	}
+-	if c.ProbeRate == nil {
+-		c.ProbeRate = intp(10)
+-	}
+-	if *c.ProbeRate < 0 || *c.ProbeRate > 200 {
+-		return fmt.Errorf("probe_rate must be 0..200")
+-	}
+-	if c.AuditCases == 0 {
+-		c.AuditCases = 30
+-	}
+-	if c.AuditCases < 5 || c.AuditCases > 1000 {
+-		return fmt.Errorf("audit_cases must be 5..1000")
+-	}
+-	switch c.SQLAudit {
+-	case "", "enforce", "report", "off":
+-	default:
+-		return fmt.Errorf("sql_audit must be enforce, report or off")
+-	}
+-	if c.Seed == 0 {
+-		c.Seed = 1
+-	}
+-	if c.ShuffleOrder == nil {
+-		t := true
+-		c.ShuffleOrder = &t
+-	}
+-	if c.EnergyDurationSec == 0 {
+-		c.EnergyDurationSec = 30
+-	}
+-	if c.EnergyDurationSec < 10 || c.EnergyDurationSec > 1800 {
+-		return fmt.Errorf("energy_duration_seconds must be 10..1800")
+-	}
+-	if c.EnergyRounds == 0 {
+-		c.EnergyRounds = c.Rounds
+-	}
+-	if c.EnergyRounds < 1 || c.EnergyRounds > 50 {
+-		return fmt.Errorf("energy_rounds must be 1..50")
+-	}
+-	if c.IdleWindows == 0 {
+-		c.IdleWindows = 2
+-	}
+-	if c.IdleWindows < 1 || c.IdleWindows > 20 {
+-		return fmt.Errorf("idle_windows must be 1..20 (they are measured on each side of every workload)")
+-	}
+-	if c.IdleWindowSec == 0 {
+-		c.IdleWindowSec = 8
+-	}
+-	if c.IdleWindowSec < 2 || c.IdleWindowSec > 120 {
+-		return fmt.Errorf("idle_window_seconds must be 2..120")
+-	}
+-	if c.IdleMaxSpread == 0 {
+-		c.IdleMaxSpread = energy.DefaultPolicy().MaxSpreadRatio
+-	}
+-	if c.IdleMaxSpread <= 0 || c.IdleMaxSpread > 1 {
+-		return fmt.Errorf("idle_max_spread must be in (0, 1]")
+-	}
+-	if c.IdleMaxDrift == 0 {
+-		c.IdleMaxDrift = energy.DefaultPolicy().MaxDriftRatio
+-	}
+-	if c.IdleMaxDrift <= 0 || c.IdleMaxDrift > 1 {
+-		return fmt.Errorf("idle_max_drift must be in (0, 1]")
+-	}
+-	return nil
+-}
+-
+-type Progress struct {
+-	Current string `json:"current"`
+-	Done    int    `json:"stages_done"`
+-	Total   int    `json:"stages_total"`
+-}
+-
+-// Run is the full record of one benchmark execution.
+-type Run struct {
+-	ID           string               `json:"id"`
+-	Status       string               `json:"status"` // queued, running, completed, failed, canceled, interrupted
+-	Error        string               `json:"error,omitempty"`
+-	CreatedAt    time.Time            `json:"created_at"`
+-	StartedAt    *time.Time           `json:"started_at,omitempty"`
+-	FinishedAt   *time.Time           `json:"finished_at,omitempty"`
+-	Config       RunConfig            `json:"config"`
+-	Environment  *Environment         `json:"environment,omitempty"`
+-	Order        []string             `json:"order,omitempty"`
+-	Progress     Progress             `json:"progress"`
+-	Integrations []*IntegrationResult `json:"integrations"`
+-}
+-
+-// Measured and Reused count the implementations that were benchmarked in this run versus carried
+-// over unchanged from an earlier one (always 0 reused in full mode).
+-func (r *Run) Measured() (measured, reused int) {
+-	for _, ir := range r.Integrations {
+-		if ir.Reused {
+-			reused++
+-		} else {
+-			measured++
+-		}
+-	}
+-	return
+-}
+-
+-type RunSummary struct {
+-	ID         string     `json:"id"`
+-	Status     string     `json:"status"`
+-	CreatedAt  time.Time  `json:"created_at"`
+-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+-	Suites     []string   `json:"suites"`
+-	Count      int        `json:"integrations"`
+-	Mode       string     `json:"mode,omitempty"`
+-	Reused     int        `json:"reused,omitempty"`
+-}
+-
+-type Environment struct {
+-	Timestamp       time.Time `json:"timestamp"`
+-	CPUModel        string    `json:"cpu_model"`
+-	LogicalCPUs     int       `json:"logical_cpus"`
+-	MemTotalMB      int       `json:"mem_total_mb"`
+-	HostOS          string    `json:"host_os"`
+-	Kernel          string    `json:"kernel"`
+-	Arch            string    `json:"arch"`
+-	DockerVersion   string    `json:"docker_version"`
+-	CgroupVersion   string    `json:"cgroup_version"`
+-	DockerNCPU      int       `json:"docker_ncpu"`
+-	DockerMemMB     int       `json:"docker_mem_mb"`
+-	PostgresVersion string    `json:"postgres_version"`
+-	ZrkVersion      string    `json:"zrk_version"`
+-	ZrkCommit       string    `json:"zrk_commit"`
+-	SUTCPUs         string    `json:"sut_cpus"`
+-	SUTMemory       string    `json:"sut_memory"`
+-	SUTCPUSet       string    `json:"sut_cpuset,omitempty"`
+-	LoadgenCPUSet   string    `json:"loadgen_cpuset,omitempty"`
+-	DBPoolSize      int       `json:"db_pool_size"`
+-	PowerAvailable  bool      `json:"power_available"`
+-	PowerReason     string    `json:"power_reason,omitempty"`
+-
+-	// Energy measurement topology. EnergyQuality is the best quality this environment can produce;
+-	// an individual round may still be worse (an unstable baseline, a throttled SUT).
+-	EnergyMethodology string         `json:"energy_methodology,omitempty"` // "breeze-energy/3"
+-	EnergyQuality     energy.Quality `json:"energy_quality,omitempty"`
+-	EnergyScope       string         `json:"energy_scope,omitempty"`
+-	EnergySource      string         `json:"energy_source,omitempty"`
+-	DUTHost           string         `json:"dut_host,omitempty"`      // machine whose counters are read
+-	DUTCPUModel       string         `json:"dut_cpu_model,omitempty"` // may differ from CPUModel in the isolated topology
+-	DUTLogicalCPUs    int            `json:"dut_logical_cpus,omitempty"`
+-	DUTAgent          string         `json:"dut_agent,omitempty"` // how the DUT is reached
+-	CPUPackages       int            `json:"cpu_packages,omitempty"`
+-	RAPLDomains       []string       `json:"rapl_domains,omitempty"`
+-	CgroupV2          bool           `json:"cgroup_v2"`
+-	CgroupV2Reason    string         `json:"cgroup_v2_reason,omitempty"`
+-	LoadgenHost       string         `json:"loadgen_host,omitempty"` // machine that generates load
+-	LoadgenIsolated   bool           `json:"loadgen_isolated"`
+-	ExternalMeter     string         `json:"external_power_meter,omitempty"`
+-}
+-
+-// Signature identifies the benchmark machine and its fixed limits. Two results are comparable (and one
+-// may stand in for the other in a partial run) only if their signatures are equal. It deliberately
+-// leaves out the kernel and Docker versions so a routine system update does not discard results, and it
+-// includes PostgreSQL only for ORMs: framework containers never see a database.
+-//
+-// It also covers the energy measurement topology. Results measured with an isolated load generator
+-// and results measured on a shared host are different experiments and must never be pooled, so a
+-// change of topology (or of the measured machine) gives a different signature.
+-func (e *Environment) Signature(withDB bool) string {
+-	if e == nil {
+-		return ""
+-	}
+-	h := sha256.New()
+-	if !withDB {
+-		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+-	} else {
+-		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v3", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
+-	}
+-	if withDB {
+-		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
+-	}
+-	fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
+-		e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
+-		e.LoadgenHost, e.ExternalMeter)
+-	return hex.EncodeToString(h.Sum(nil))[:16]
+-}
+-
+-// IntegrationResult is one framework (kind=framework) or ORM (kind=orm) implementation.
+-type IntegrationResult struct {
+-	Kind         string            `json:"kind"` // framework | orm
+-	ID           string            `json:"id"`   // <language>-<directory>
+-	Language     string            `json:"language"`
+-	Name         string            `json:"name"`
+-	Version      string            `json:"declared_version"`
+-	Website      string            `json:"website,omitempty"`
+-	Notes        string            `json:"notes,omitempty"`
+-	RawSQL       []string          `json:"raw_sql,omitempty"` // endpoints the ORM runs through raw SQL (declared)
+-	Runtime      string            `json:"runtime,omitempty"` // reported by the image, not by the contributor
+-	Dependencies string            `json:"dependencies,omitempty"`
+-	SourceSHA256 string            `json:"source_sha256,omitempty"`
+-	ImageID      string            `json:"image_id,omitempty"`
+-	Lint         *LintResult       `json:"lint,omitempty"`
+-	Audit        *AuditResult      `json:"audit,omitempty"`
+-	Status       string            `json:"status"` // ok, failed
+-	Error        string            `json:"error,omitempty"`
+-	Endpoints    []*EndpointResult `json:"endpoints"`
+-
+-	// Provenance of the numbers. Fingerprint covers everything that can change a result (source,
+-	// platform kit, dependencies, canonical SQL, measurement settings, benchmark machine); a partial run
+-	// reuses a stored result only when the fingerprint is identical.
+-	Fingerprint string     `json:"fingerprint,omitempty"`
+-	EnvSig      string     `json:"env_signature,omitempty"` // benchmark machine; results of different machines are never mixed
+-	MeasuredRun string     `json:"measured_run,omitempty"`  // id of the run that actually produced the numbers
+-	MeasuredAt  *time.Time `json:"measured_at,omitempty"`
+-	Reused      bool       `json:"reused,omitempty"` // true when this run carried the numbers over
+-}
+-
+-type LintResult struct {
+-	OK         bool     `json:"ok"`
+-	Files      int      `json:"files"`
+-	Bytes      int64    `json:"bytes"`
+-	Violations []string `json:"violations,omitempty"`
+-}
+-
+-type Check struct {
+-	OK     bool   `json:"ok"`
+-	Detail string `json:"detail,omitempty"`
+-}
+-
+-type Conformance struct {
+-	OK       bool     `json:"ok"`
+-	Cases    int      `json:"cases"`
+-	Failures int      `json:"failures"`
+-	Examples []string `json:"examples,omitempty"`
+-}
+-
+-type StmtObs struct {
+-	Query string `json:"query"`
+-	Calls int64  `json:"calls"`
+-	Rows  int64  `json:"rows"`
+-	Role  string `json:"role"` // canonical:<name> | transaction | session-setup | unexpected
+-}
+-
+-type SQLAudit struct {
+-	Mode     string    `json:"mode"`
+-	OK       bool      `json:"ok"`
+-	Problems []string  `json:"problems,omitempty"`
+-	Observed []StmtObs `json:"observed,omitempty"`
+-}
+-
+-// AuditResult is everything the platform verified about an implementation before measuring it.
+-type AuditResult struct {
+-	Ready         bool                    `json:"ready"`
+-	UnknownRoutes Check                   `json:"unknown_routes"`
+-	Conformance   map[string]*Conformance `json:"conformance"`
+-	SQL           map[string]*SQLAudit    `json:"sql,omitempty"`
+-	// IdlePower is a one-off PREFLIGHT reading taken once, at audit time. Since methodology v3 it is
+-	// no longer the reference any energy figure is computed against: every measured window gets its
+-	// own paired idle baseline (see RoundResult.Energy.Baseline). It is kept because an idle reading
+-	// taken before anything is measured is a useful sanity check of the counters.
+-	IdlePower Metric `json:"idle_power"`
+-}
+-
+-type ProbeStats struct {
+-	Total           int64    `json:"total"`
+-	Failed          int64    `json:"failed"` // wrong answers while under load: invalidates the result
+-	TransportErrors int64    `json:"transport_errors"`
+-	Examples        []string `json:"examples,omitempty"`
+-}
+-
+-type EndpointResult struct {
+-	Endpoint      string         `json:"endpoint"`
+-	Method        string         `json:"method"`
+-	Path          string         `json:"path"`
+-	Connections   int            `json:"connections"`
+-	Threads       int            `json:"threads"`
+-	Valid         bool           `json:"valid"`
+-	InvalidReason string         `json:"invalid_reason,omitempty"`
+-	Levels        []*LevelResult `json:"levels"`
+-}
+-
+-// LevelResult is one measurement mode of one endpoint: overload capacity (kind=capacity) or one
+-// complete linear rate-ramp scenario (kind=ramp).
+-type LevelResult struct {
+-	Kind          string                `json:"kind"` // capacity | ramp
+-	Fraction      float64               `json:"fraction,omitempty"`
+-	TargetRPS     float64               `json:"target_rps"`
+-	RateRampStart int                   `json:"rate_ramp_start,omitempty"`
+-	RateRampEnd   int                   `json:"rate_ramp_end,omitempty"`
+-	Saturated     bool                  `json:"saturated,omitempty"`     // achieved < 97% of the target rate
+-	LoadgenBound  bool                  `json:"loadgen_bound,omitempty"` // Zrk used (nearly) all of its worker threads in at least one round
+-	Rounds        []RoundResult         `json:"rounds"`
+-	Aggregate     map[string]Aggregated `json:"aggregate"`
+-
+-	// EnergyCategory keeps the two energy experiments apart. The configured rate-ramp is the
+-	// comparable workload; the overload capacity run is separate because its energy is the cost
+-	// of running flat out.
+-	EnergyCategory string         `json:"energy_category,omitempty"` // fixed_rate_matched | capacity
+-	EnergyQuality  energy.Quality `json:"energy_quality,omitempty"`  // worst quality of the rounds in this level
+-}
+-
+-// Energy categories.
+-const (
+-	EnergyCategoryMatched  = "fixed_rate_matched"
+-	EnergyCategoryCapacity = "capacity"
+-)
+-
+-type RoundResult struct {
+-	Round                  int               `json:"round"`
+-	DurationSec            float64           `json:"duration_seconds"` // measured Zrk window
+-	Requests               int64             `json:"requests"`
+-	Errors                 int64             `json:"errors"` // non-2xx + socket errors
+-	Timeouts               int64             `json:"timeouts"`
+-	BytesRead              int64             `json:"bytes_read"`
+-	Probes                 ProbeStats        `json:"probes"`
+-	Metrics                map[string]Metric `json:"metrics"`
+-	RawFile                string            `json:"raw_file,omitempty"` // Zrk JSON summary, NDJSON series and console output + sampler series
+-	LatencyHistogram       string            `json:"latency_histogram,omitempty"`
+-	LatencyHistogramFormat string            `json:"latency_histogram_format,omitempty"`
+-	LatencySamples         int64             `json:"latency_samples,omitempty"`
+-
+-	// Energy is the complete, self-describing energy record of this round: source, scope, machine,
+-	// RAPL domains, raw counters, paired idle baseline, derived figures, validity and quality.
+-	Energy *EnergyMeasurement `json:"energy,omitempty"`
+-
+-	// LoadgenCores is the CPU Zrk itself used (cores). LoadgenBound means the framework load generator
+-	// was the limiting factor; LoadgenRateRatio records delivery of the offered rate schedule.
+-	LoadgenCores            float64 `json:"loadgen_cores,omitempty"`
+-	LoadgenBound            bool    `json:"loadgen_bound,omitempty"`
+-	LoadgenRateRatio        float64 `json:"loadgen_rate_ratio,omitempty"`
+-	LoadgenMaxScheduleLagUS float64 `json:"loadgen_max_schedule_lag_us,omitempty"`
+-	LoadgenWorkloadShare    float64 `json:"loadgen_workload_share,omitempty"`
+-}
+-
+-// ConnectionsFor returns HTTP connection counts for frameworks, but exactly one operation
+-// concurrency for ORMs. Connections remains the legacy result field; it is not a DB pool size.
+-func (c RunConfig) ConnectionsFor(kind string) []int {
+-	if kind == SuiteORM {
+-		n := c.ORMConcurrency
+-		if n == 0 {
+-			n = 10
+-		}
+-		return []int{n}
+-	}
+-	if len(c.Connections) == 0 {
+-		return []int{128, 256, 512}
+-	}
+-	return c.Connections
+-}
++// Package model defines the data structures shared by the engine, storage and API.
++package model
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"fmt"
++	"runtime"
++	"time"
++
++	"benchplatform/internal/energy"
++	"benchplatform/internal/stats"
++)
++
++const (
++	SuiteFramework = "framework"
++	SuiteORM       = "orm"
++)
++
++// Metric keys.
++//
++// Energy keys fall into three groups, and the distinction is load-bearing:
++//
++//	raw        read straight off the hardware counters of the device under test. `package_energy_j`
++//	           and friends are the energy of entire CPU packages over the window: the framework, the
++//	           kernel, and anything else colocated on those packages. Never a per-process figure.
++//	derived    computed from a raw value and the paired idle baseline (`dynamic_package_energy_j`,
++//	           `energy_per_success_j`). Still hardware-based, but model-dependent through the baseline.
++//	estimate   the legacy CPU-time-share attribution (`attributed_*`). Retained for continuity and
++//	           always labelled an estimate; it is not a measurement of an implementation's energy.
++const (
++	// legacy CPU-time-share attribution: an ESTIMATE, kept for continuity (see EnergyMeasurement.Legacy)
++	MAttrPower        = "attributed_power_w"
++	MAttrEnergyPerReq = "attributed_energy_per_request_j"
++	MAttrEnergyPerOp  = "attributed_energy_per_operation_j"
++
++	MThroughput = "throughput_rps"
++	MLatAvg     = "latency_avg_ms"
++	MLatP50     = "latency_p50_ms"
++	MLatP90     = "latency_p90_ms"
++	MLatP95     = "latency_p95_ms"
++	MLatP99     = "latency_p99_ms"
++	MLatP999    = "latency_p99_9_ms"
++	MCPUPercent = "cpu_percent"
++	MCPUCores   = "cpu_cores"
++	MCPUPerReq  = "cpu_time_per_request_us"
++	MMemAvg     = "memory_avg_mb"
++	MMemPeak    = "memory_peak_mb"
++	MAllocs     = "allocs_per_request"
++	MAllocBytes = "alloc_bytes_per_request"
++
++	// raw hardware counters of the DUT's CPU packages
++	MPower        = "avg_power_w"     // = package power, kept under its historical key
++	MEnergyJ      = "total_energy_j"  // = package energy, kept under its historical key
++	MEnergyWh     = "total_energy_wh" //
++	MEnergyPerReq = "energy_per_request_j"
++	MPackageJ     = "package_energy_j"
++	MPackageW     = "package_power_w"
++
++	// derived from the raw counters and the paired idle baseline
++	MIdlePowerBeforeW = "idle_power_before_w"
++	MIdlePowerAfterW  = "idle_power_after_w"
++	MIdleEnergyJ      = "idle_energy_j"
++	MDynPackageJ      = "dynamic_package_energy_j"
++	MDynPackageW      = "dynamic_package_power_w"
++	MEnergyPerSuccess = "energy_per_success_j"
++	MEnergyPer1M      = "energy_per_1m_success_j"
++
++	// independent whole-server measurement: only ever present with a real external meter
++	MWallEnergyJ = "wall_energy_j"
++	MWallPowerW  = "wall_power_w"
++
++	MDBCalls   = "db_statements_per_request"
++	MErrorRate = "error_rate"
++)
++
++var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MLatP999, MCPUPercent, MCPUCores,
++	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes,
++	MPackageJ, MPackageW, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq,
++	MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
++	MWallEnergyJ, MWallPowerW,
++	MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
++
++var Units = map[string]string{
++	MThroughput: "req/s", MLatAvg: "ms", MLatP50: "ms", MLatP90: "ms", MLatP95: "ms", MLatP99: "ms", MLatP999: "ms",
++	MCPUPercent: "% (100 = one core)", MCPUCores: "cores", MCPUPerReq: "µs/request",
++	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
++	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
++	MPackageJ: "J", MPackageW: "W",
++	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdleEnergyJ: "J",
++	MDynPackageJ: "J", MDynPackageW: "W", MEnergyPerSuccess: "J/request", MEnergyPer1M: "J/1M requests",
++	MWallEnergyJ: "J", MWallPowerW: "W",
++	MAttrPower: "W", MAttrEnergyPerReq: "J/request", MAttrEnergyPerOp: "J/operation",
++	MDBCalls: "statements/request", MErrorRate: "ratio",
++}
++
++// MetricKind separates what the hardware reported from what was computed from it.
++const (
++	KindMeasurement = "measurement" // read from a hardware counter
++	KindDerived     = "derived"     // computed from a measurement plus the idle baseline model
++	KindEstimate    = "estimate"    // a model, not a measurement of the thing it is named after
++)
++
++// metricKind classifies every energy key; everything else is a plain measurement.
++var metricKind = map[string]string{
++	MPackageJ: KindMeasurement, MPackageW: KindMeasurement, MPower: KindMeasurement,
++	MEnergyJ: KindMeasurement, MEnergyWh: KindMeasurement, MEnergyPerReq: KindMeasurement,
++	MWallEnergyJ: KindMeasurement, MWallPowerW: KindMeasurement,
++	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement,
++	MIdleEnergyJ: KindDerived, MDynPackageJ: KindDerived, MDynPackageW: KindDerived,
++	MEnergyPerSuccess: KindDerived, MEnergyPer1M: KindDerived,
++	MAttrPower: KindEstimate, MAttrEnergyPerReq: KindEstimate, MAttrEnergyPerOp: KindEstimate,
++}
++
++// KindOf is how a metric was obtained.
++func KindOf(key string) string {
++	if k, ok := metricKind[key]; ok {
++		return k
++	}
++	return KindMeasurement
++}
++
++// IsEnergyMetric reports whether a key is governed by the energy methodology (and therefore by the
++// measurement-quality rules).
++func IsEnergyMetric(key string) bool { _, ok := metricKind[key]; return ok }
++
++func IsMetric(k string) bool { _, ok := Units[k]; return ok }
++
++// HigherIsBetter is true only for throughput; every other metric is better when lower.
++func HigherIsBetter(metric string) bool { return metric == MThroughput }
++
++// Metric is one measurement. Unavailable metrics carry a Reason and never a Value.
++type Metric struct {
++	Value     *float64 `json:"value"`
++	Unit      string   `json:"unit"`
++	Available bool     `json:"available"`
++	Source    string   `json:"source,omitempty"`
++	Reason    string   `json:"reason,omitempty"`
++	// Kind is "measurement", "derived" or "estimate"; Quality is the energy measurement quality the
++	// value was obtained under (empty for non-energy metrics). A consumer must not rank an estimate
++	// against a measurement, nor a shared-host value against an isolated-DUT one.
++	Kind    string `json:"kind,omitempty"`
++	Quality string `json:"quality,omitempty"`
++}
++
++func Measured(key string, v float64, source string) Metric {
++	return Metric{Value: &v, Unit: Units[key], Available: true, Source: source, Kind: KindOf(key)}
++}
++
++// MeasuredAt is Measured with the energy measurement quality the value was obtained under.
++func MeasuredAt(key string, v float64, source string, q energy.Quality) Metric {
++	m := Measured(key, v, source)
++	m.Quality = string(q)
++	return m
++}
++
++func Unavailable(key, reason string) Metric {
++	return Metric{Unit: Units[key], Available: false, Reason: reason, Kind: KindOf(key)}
++}
++
++type Aggregated struct {
++	Unit           string         `json:"unit"`
++	Available      bool           `json:"available"`
++	Source         string         `json:"source,omitempty"`
++	Reason         string         `json:"reason,omitempty"`
++	Rounds         int            `json:"rounds_available"`
++	Summary        *stats.Summary `json:"summary,omitempty"`
++	Kind           string         `json:"kind,omitempty"`
++	Quality        string         `json:"quality,omitempty"`
++	PooledValue    *float64       `json:"pooled_value,omitempty"`
++	PooledSamples  int64          `json:"pooled_samples,omitempty"`
++	PooledRequired bool           `json:"pooled_required,omitempty"`
++	PooledReason   string         `json:"pooled_reason,omitempty"`
++}
++
++// ---------------------------------------------------------------- energy record
++
++// Energy measurement scopes.
++const (
++	ScopeDUTPackage  = "dut_cpu_package"             // the RAPL package domains of the measured machine
++	ScopeWholeServer = "whole_server_external_meter" // only with a real AC meter attached
++	ScopeNone        = ""
++)
++
++// Energy measurement sources.
++const (
++	EnergySourceRAPL = "rapl_powercap"
++	EnergySourceNone = "none"
++)
++
++// CgroupDiagnostics is the cgroup v2 accounting of one measured window. It explains where the CPU
++// time went; it is NOT used as an energy measurement, because equal CPU time is not equal energy.
++type CgroupDiagnostics struct {
++	Available         bool    `json:"available"`
++	Reason            string  `json:"reason,omitempty"`
++	SUTCPUSeconds     float64 `json:"sut_cpu_seconds"`
++	SUTUserSeconds    float64 `json:"sut_user_cpu_seconds,omitempty"`
++	SUTSysSeconds     float64 `json:"sut_system_cpu_seconds,omitempty"`
++	SUTCores          float64 `json:"sut_cpu_cores"`
++	SUTMemPeakMB      float64 `json:"sut_memory_peak_mb,omitempty"`
++	SUTProcs          int     `json:"sut_procs,omitempty"`
++	DBCPUSeconds      float64 `json:"db_cpu_seconds,omitempty"`
++	DBCores           float64 `json:"db_cpu_cores,omitempty"`
++	HostBusySeconds   float64 `json:"host_busy_cpu_seconds"`
++	HostBusyCores     float64 `json:"host_busy_cpu_cores"`
++	HostBusyAvailable bool    `json:"host_busy_available"`
++	// Throttling of the SUT's own cgroup inside the window. Any throttling makes an
++	// energy-per-request figure a property of the quota, not of the implementation.
++	ThrottledPeriods uint64  `json:"throttled_periods"`
++	ThrottledSeconds float64 `json:"throttled_seconds"`
++	// UnexplainedCPUShare is the fraction of the DUT's busy CPU time that is neither the SUT nor
++	// its database. On an isolated DUT it should be small; on a shared host it is mostly the load generator.
++	UnexplainedCPUShare float64 `json:"unexplained_cpu_share"`
++}
++
++// LegacyAttribution is the pre-v3 CPU-time-share energy estimate, retained so historical
++// comparisons remain possible. It is explicitly an estimate and is never presented as a
++// hardware measurement of an implementation's energy.
++type LegacyAttribution struct {
++	Available   bool    `json:"available"`
++	Deprecated  bool    `json:"deprecated"`
++	Method      string  `json:"method"`
++	CPUShare    float64 `json:"cpu_share,omitempty"`
++	PowerW      float64 `json:"attributed_power_w,omitempty"`
++	EnergyJ     float64 `json:"attributed_energy_j,omitempty"`
++	PerRequestJ float64 `json:"attributed_energy_per_request_j,omitempty"`
++	Reason      string  `json:"reason,omitempty"`
++}
++
++// WallEnergy is whole-server energy from an independent AC meter. It exists only when such a meter
++// is attached: it is never derived from CPU counters.
++type WallEnergy struct {
++	Available bool    `json:"available"`
++	Source    string  `json:"source,omitempty"`
++	EnergyJ   float64 `json:"energy_j,omitempty"`
++	PowerW    float64 `json:"power_w,omitempty"`
++	Method    string  `json:"method,omitempty"`
++	Reason    string  `json:"reason,omitempty"`
++}
++
++// EnergyMeasurement is the complete, self-describing energy record of one measured round. Everything
++// a reader needs to judge the number is here: where it came from, what it covers, what the machine
++// was, how the baseline behaved, which checks passed, and why it is missing when it is.
++type EnergyMeasurement struct {
++	Methodology string         `json:"methodology"` // e.g. "breeze-energy/3"
++	Quality     energy.Quality `json:"quality"`     // isolated_dut_hardware | shared_host_estimate | unavailable
++	Scope       string         `json:"scope"`       // what the number physically covers
++	Source      string         `json:"source"`      // rapl_powercap | none
++	Unavailable string         `json:"unavailable_reason,omitempty"`
++
++	// identity of the machines
++	DUTHost        string   `json:"dut_host,omitempty"`
++	DUTCPUModel    string   `json:"dut_cpu_model,omitempty"`
++	DUTLogicalCPUs int      `json:"dut_logical_cpus,omitempty"`
++	CPUPackages    int      `json:"cpu_packages,omitempty"`
++	RAPLDomains    []string `json:"rapl_domains,omitempty"`
++	LoadgenHost    string   `json:"loadgen_host,omitempty"`
++
++	// raw counter output
++	PackageEnergyJ float64            `json:"package_energy_j"`
++	PackagePowerW  float64            `json:"package_power_w"`
++	PerDomainJ     map[string]float64 `json:"per_domain_j,omitempty"`
++	WrappedDomains []string           `json:"wrapped_domains,omitempty"`
++	DurationSec    float64            `json:"measurement_duration_seconds"`
++	Successes      int64              `json:"successful_requests"`
++
++	// derived
++	IdlePowerBeforeW     float64 `json:"idle_power_before_w"`
++	IdlePowerAfterW      float64 `json:"idle_power_after_w"`
++	IdlePowerW           float64 `json:"idle_power_w"`
++	IdleEnergyJ          float64 `json:"idle_energy_j"`
++	DynamicPackageJ      float64 `json:"dynamic_package_energy_j"`
++	DynamicPackagePowerW float64 `json:"dynamic_package_power_w"`
++	EnergyPerSuccessJ    float64 `json:"energy_per_success_j"`
++	EnergyPer1MSuccessJ  float64 `json:"energy_per_1m_success_j"`
++
++	Baseline *energy.Baseline   `json:"idle_baseline,omitempty"`
++	Validity *energy.Validity   `json:"validity,omitempty"`
++	Cgroup   *CgroupDiagnostics `json:"cgroup,omitempty"`
++	Wall     *WallEnergy        `json:"wall_energy,omitempty"`
++	Legacy   *LegacyAttribution `json:"legacy_cpu_share_estimate,omitempty"`
++}
++
++// Unmeasured is the record of a round whose energy could not be measured at all.
++func Unmeasured(reason string, q energy.Quality) *EnergyMeasurement {
++	return &EnergyMeasurement{Methodology: energy.Name, Quality: q, Scope: ScopeNone,
++		Source: EnergySourceNone, Unavailable: reason}
++}
++
++// RunConfig controls one benchmark run. Zero values are replaced by Normalize.
++type RunConfig struct {
++	Mode           string    `json:"mode,omitempty"`             // partial (default) | full, see the Mode* constants
++	Suites         []string  `json:"suites,omitempty"`           // framework, orm (default both)
++	Frameworks     []string  `json:"frameworks,omitempty"`       // ids like "go-gin"; empty = all
++	ORMs           []string  `json:"orms,omitempty"`             // ids like "go-gorm"; empty = all
++	Languages      []string  `json:"languages,omitempty"`        // restrict to these languages
++	Endpoints      []string  `json:"endpoints,omitempty"`        // empty = all
++	ORMConcurrency int       `json:"orm_concurrency,omitempty"`  // direct operations in flight, default 10; never an HTTP sweep
++	Connections    []int     `json:"connections,omitempty"`      // Zrk -c (default [128, 256, 512])
++	RateRampStart  int       `json:"rate_ramp_start,omitempty"`  // offered ops/s at the start of every measured ramp (default 100)
++	RateRampEnd    int       `json:"rate_ramp_end,omitempty"`    // offered ops/s at the end of every measured ramp (default 5000)
++	Threads        int       `json:"threads,omitempty"`          // Zrk -t (default: scaled to the host's CPUs)
++	DurationSec    int       `json:"duration_seconds,omitempty"` // measured seconds per run, preceded by a 5-second warm-up (default 10)
++	Rounds         int       `json:"rounds,omitempty"`           // independent repetitions of the complete rate ramp (default 2)
++	CapacityRounds int       `json:"capacity_rounds,omitempty"`  // overload runs used to find the max throughput
++	LoadLevels     []float64 `json:"load_levels,omitempty"`      // deprecated: replaced by one rate ramp per round
++	CooldownSec    *int      `json:"cooldown_seconds,omitempty"`
++	PayloadValues  int       `json:"payload_values,omitempty"` // numbers in the POST /json body
++	MaxErrorRate   float64   `json:"max_error_rate,omitempty"`
++	ProbeRate      *int      `json:"probe_rate,omitempty"`  // integrity probes per second while load runs
++	AuditCases     int       `json:"audit_cases,omitempty"` // randomised conformance cases per endpoint
++	SQLAudit       string    `json:"sql_audit,omitempty"`   // enforce | report | off (default: platform setting)
++	Seed           int64     `json:"seed,omitempty"`
++	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
++	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
++
++	// Energy-specific measurement settings. Energy uses a longer window because counters are coarse
++	// and the idle baseline is re-established around every workload. EnergyRounds defaults to Rounds.
++	EnergyDurationSec int     `json:"energy_duration_seconds,omitempty"` // measured seconds of a rate-ramp energy window (default 30, 0 = use duration_seconds)
++	EnergyRounds      int     `json:"energy_rounds,omitempty"`           // measured rate-ramp rounds when energy is available (default: rounds)
++	IdleWindows       int     `json:"idle_windows,omitempty"`            // idle windows measured on EACH side of a workload (default 2)
++	IdleWindowSec     int     `json:"idle_window_seconds,omitempty"`     // length of one idle window (default 8)
++	IdleMaxSpread     float64 `json:"idle_max_spread,omitempty"`         // tolerated (max-min)/mean across the idle windows (default 0.10)
++	IdleMaxDrift      float64 `json:"idle_max_drift,omitempty"`          // tolerated |after-before|/mean (default 0.07)
++}
++
++// EnergyDuration is the measured window length used when energy is being collected.
++func (c RunConfig) EnergyDuration() int {
++	if c.EnergyDurationSec > 0 {
++		return c.EnergyDurationSec
++	}
++	return c.DurationSec
++}
++
++// EnergyRoundCount is the number of rate-ramp rounds taken when energy is being collected.
++func (c RunConfig) EnergyRoundCount() int {
++	if c.EnergyRounds > 0 {
++		return c.EnergyRounds
++	}
++	return c.Rounds
++}
++
++// BaselinePolicy turns the run's idle settings into the stability gate.
++func (c RunConfig) BaselinePolicy() energy.BaselinePolicy {
++	p := energy.DefaultPolicy()
++	if c.IdleWindows > 0 {
++		p.MinWindowsPerSide = c.IdleWindows
++	}
++	if c.IdleMaxSpread > 0 {
++		p.MaxSpreadRatio = c.IdleMaxSpread
++	}
++	if c.IdleMaxDrift > 0 {
++		p.MaxDriftRatio = c.IdleMaxDrift
++	}
++	return p
++}
++
++// Benchmark modes.
++//
++//	full     measure every selected implementation from scratch.
++//	partial  re-measure only what changed: implementations that are new, whose source, platform kit,
++//	         dependencies, canonical SQL, run settings or benchmark machine differ from the stored
++//	         result. Everything else is carried over untouched (see runner/reuse.go).
++const (
++	ModePartial = "partial"
++	ModeFull    = "full"
++)
++
++func intp(v int) *int { return &v }
++
++// AutoThreads is the default number of Zrk OS threads: half of the host's logical CPUs, at least 2
++// and at most 16. Zrk's -t controls scheduler parallelism independently of its -c connections.
++func AutoThreads() int {
++	return min(max(runtime.NumCPU()/2, 2), 16)
++}
++
++func (c *RunConfig) Normalize() error {
++	switch c.Mode {
++	case "":
++		c.Mode = ModePartial
++	case ModePartial, ModeFull:
++	default:
++		return fmt.Errorf("mode must be %q or %q", ModePartial, ModeFull)
++	}
++	if len(c.Suites) == 0 {
++		c.Suites = []string{SuiteFramework, SuiteORM}
++	}
++	for _, s := range c.Suites {
++		if s != SuiteFramework && s != SuiteORM {
++			return fmt.Errorf("unknown suite %q (want %q or %q)", s, SuiteFramework, SuiteORM)
++		}
++	}
++	if c.ORMConcurrency == 0 {
++		c.ORMConcurrency = 10
++	}
++	if c.ORMConcurrency < 1 || c.ORMConcurrency > 1024 {
++		return fmt.Errorf("orm_concurrency must be 1..1024")
++	}
++	if len(c.Connections) == 0 {
++		c.Connections = []int{128, 256, 512}
++	}
++	if c.Threads == 0 {
++		c.Threads = AutoThreads()
++	}
++	if c.Threads < 1 || c.Threads > 64 {
++		return fmt.Errorf("threads must be 1..64")
++	}
++	for _, n := range c.Connections {
++		if n < 1 || n > 65536 {
++			return fmt.Errorf("connections %d must be between 1 and 65536", n)
++		}
++	}
++	if c.DurationSec == 0 {
++		c.DurationSec = 10
++	}
++	if c.DurationSec < 10 || c.DurationSec > 600 {
++		return fmt.Errorf("duration_seconds must be 10..600 (each measured Zrk run has a separate 5-second warm-up)")
++	}
++	if c.Rounds == 0 {
++		c.Rounds = 2
++	}
++	if c.CapacityRounds == 0 {
++		c.CapacityRounds = 2
++	}
++	if c.Rounds < 1 || c.Rounds > 50 || c.CapacityRounds < 1 || c.CapacityRounds > 10 {
++		return fmt.Errorf("rounds must be 1..50 and capacity_rounds 1..10")
++	}
++	// Keep accepting legacy JSON configs carrying load_levels; the old fractions are
++	// intentionally ignored because Phase B is now one complete rate ramp per round.
++	c.LoadLevels = nil
++	if c.RateRampStart == 0 {
++		c.RateRampStart = 100
++	}
++	if c.RateRampEnd == 0 {
++		c.RateRampEnd = 5000
++	}
++	if c.RateRampStart < 1 || c.RateRampStart > 10000000 || c.RateRampEnd < 1 || c.RateRampEnd > 10000000 {
++		return fmt.Errorf("rate ramp endpoints must be between 1 and 10000000 ops/s")
++	}
++	if c.CooldownSec == nil {
++		c.CooldownSec = intp(3)
++	}
++	if *c.CooldownSec < 0 {
++		return fmt.Errorf("cooldown_seconds must not be negative")
++	}
++	if c.PayloadValues == 0 {
++		c.PayloadValues = 100
++	}
++	if c.PayloadValues < 1 || c.PayloadValues > 10000 {
++		return fmt.Errorf("payload_values must be 1..10000")
++	}
++	if c.MaxErrorRate == 0 {
++		c.MaxErrorRate = 0.01
++	}
++	if c.ProbeRate == nil {
++		c.ProbeRate = intp(10)
++	}
++	if *c.ProbeRate < 0 || *c.ProbeRate > 200 {
++		return fmt.Errorf("probe_rate must be 0..200")
++	}
++	if c.AuditCases == 0 {
++		c.AuditCases = 30
++	}
++	if c.AuditCases < 5 || c.AuditCases > 1000 {
++		return fmt.Errorf("audit_cases must be 5..1000")
++	}
++	switch c.SQLAudit {
++	case "", "enforce", "report", "off":
++	default:
++		return fmt.Errorf("sql_audit must be enforce, report or off")
++	}
++	if c.Seed == 0 {
++		c.Seed = 1
++	}
++	if c.ShuffleOrder == nil {
++		t := true
++		c.ShuffleOrder = &t
++	}
++	if c.EnergyDurationSec == 0 {
++		c.EnergyDurationSec = 30
++	}
++	if c.EnergyDurationSec < 10 || c.EnergyDurationSec > 1800 {
++		return fmt.Errorf("energy_duration_seconds must be 10..1800")
++	}
++	if c.EnergyRounds == 0 {
++		c.EnergyRounds = c.Rounds
++	}
++	if c.EnergyRounds < 1 || c.EnergyRounds > 50 {
++		return fmt.Errorf("energy_rounds must be 1..50")
++	}
++	if c.IdleWindows == 0 {
++		c.IdleWindows = 2
++	}
++	if c.IdleWindows < 1 || c.IdleWindows > 20 {
++		return fmt.Errorf("idle_windows must be 1..20 (they are measured on each side of every workload)")
++	}
++	if c.IdleWindowSec == 0 {
++		c.IdleWindowSec = 8
++	}
++	if c.IdleWindowSec < 2 || c.IdleWindowSec > 120 {
++		return fmt.Errorf("idle_window_seconds must be 2..120")
++	}
++	if c.IdleMaxSpread == 0 {
++		c.IdleMaxSpread = energy.DefaultPolicy().MaxSpreadRatio
++	}
++	if c.IdleMaxSpread <= 0 || c.IdleMaxSpread > 1 {
++		return fmt.Errorf("idle_max_spread must be in (0, 1]")
++	}
++	if c.IdleMaxDrift == 0 {
++		c.IdleMaxDrift = energy.DefaultPolicy().MaxDriftRatio
++	}
++	if c.IdleMaxDrift <= 0 || c.IdleMaxDrift > 1 {
++		return fmt.Errorf("idle_max_drift must be in (0, 1]")
++	}
++	return nil
++}
++
++type Progress struct {
++	Current string `json:"current"`
++	Done    int    `json:"stages_done"`
++	Total   int    `json:"stages_total"`
++}
++
++// Run is the full record of one benchmark execution.
++type Run struct {
++	ID           string               `json:"id"`
++	Status       string               `json:"status"` // queued, running, completed, failed, canceled, interrupted
++	Error        string               `json:"error,omitempty"`
++	CreatedAt    time.Time            `json:"created_at"`
++	StartedAt    *time.Time           `json:"started_at,omitempty"`
++	FinishedAt   *time.Time           `json:"finished_at,omitempty"`
++	Config       RunConfig            `json:"config"`
++	Environment  *Environment         `json:"environment,omitempty"`
++	Order        []string             `json:"order,omitempty"`
++	Progress     Progress             `json:"progress"`
++	Integrations []*IntegrationResult `json:"integrations"`
++}
++
++// Measured and Reused count the implementations that were benchmarked in this run versus carried
++// over unchanged from an earlier one (always 0 reused in full mode).
++func (r *Run) Measured() (measured, reused int) {
++	for _, ir := range r.Integrations {
++		if ir.Reused {
++			reused++
++		} else {
++			measured++
++		}
++	}
++	return
++}
++
++type RunSummary struct {
++	ID         string     `json:"id"`
++	Status     string     `json:"status"`
++	CreatedAt  time.Time  `json:"created_at"`
++	FinishedAt *time.Time `json:"finished_at,omitempty"`
++	Suites     []string   `json:"suites"`
++	Count      int        `json:"integrations"`
++	Mode       string     `json:"mode,omitempty"`
++	Reused     int        `json:"reused,omitempty"`
++}
++
++type Environment struct {
++	Timestamp       time.Time `json:"timestamp"`
++	CPUModel        string    `json:"cpu_model"`
++	LogicalCPUs     int       `json:"logical_cpus"`
++	MemTotalMB      int       `json:"mem_total_mb"`
++	HostOS          string    `json:"host_os"`
++	Kernel          string    `json:"kernel"`
++	Arch            string    `json:"arch"`
++	DockerVersion   string    `json:"docker_version"`
++	CgroupVersion   string    `json:"cgroup_version"`
++	DockerNCPU      int       `json:"docker_ncpu"`
++	DockerMemMB     int       `json:"docker_mem_mb"`
++	PostgresVersion string    `json:"postgres_version"`
++	ZrkVersion      string    `json:"zrk_version"`
++	ZrkCommit       string    `json:"zrk_commit"`
++	SUTCPUs         string    `json:"sut_cpus"`
++	SUTMemory       string    `json:"sut_memory"`
++	SUTCPUSet       string    `json:"sut_cpuset,omitempty"`
++	LoadgenCPUSet   string    `json:"loadgen_cpuset,omitempty"`
++	DBPoolSize      int       `json:"db_pool_size"`
++	PowerAvailable  bool      `json:"power_available"`
++	PowerReason     string    `json:"power_reason,omitempty"`
++
++	// Energy measurement topology. EnergyQuality is the best quality this environment can produce;
++	// an individual round may still be worse (an unstable baseline, a throttled SUT).
++	EnergyMethodology string         `json:"energy_methodology,omitempty"` // "breeze-energy/3"
++	EnergyQuality     energy.Quality `json:"energy_quality,omitempty"`
++	EnergyScope       string         `json:"energy_scope,omitempty"`
++	EnergySource      string         `json:"energy_source,omitempty"`
++	DUTHost           string         `json:"dut_host,omitempty"`      // machine whose counters are read
++	DUTCPUModel       string         `json:"dut_cpu_model,omitempty"` // may differ from CPUModel in the isolated topology
++	DUTLogicalCPUs    int            `json:"dut_logical_cpus,omitempty"`
++	DUTAgent          string         `json:"dut_agent,omitempty"` // how the DUT is reached
++	CPUPackages       int            `json:"cpu_packages,omitempty"`
++	RAPLDomains       []string       `json:"rapl_domains,omitempty"`
++	CgroupV2          bool           `json:"cgroup_v2"`
++	CgroupV2Reason    string         `json:"cgroup_v2_reason,omitempty"`
++	LoadgenHost       string         `json:"loadgen_host,omitempty"` // machine that generates load
++	LoadgenIsolated   bool           `json:"loadgen_isolated"`
++	ExternalMeter     string         `json:"external_power_meter,omitempty"`
++}
++
++// Signature identifies the benchmark machine and its fixed limits. Two results are comparable (and one
++// may stand in for the other in a partial run) only if their signatures are equal. It deliberately
++// leaves out the kernel and Docker versions so a routine system update does not discard results, and it
++// includes PostgreSQL only for ORMs: framework containers never see a database.
++//
++// Energy topology is deliberately excluded; it has its own EnergySignature so changes in RAPL
++// availability cannot discard otherwise comparable performance results.
++func (e *Environment) Signature(withDB bool) string {
++	return e.signature(withDB, false)
++}
++
++// LegacySignature reproduces the pre-split signature stored by older snapshots. It is used only
++// to recognize compatible historical performance data during migration.
++func (e *Environment) LegacySignature(withDB bool) string {
++	return e.signature(withDB, true)
++}
++
++// EnergySignature identifies the energy measurement topology independently from performance
++// comparability. A change in RAPL availability/quality must trigger a fresh measurement for the
++// selected implementation, but must not erase unrelated implementations' RPS/latency data.
++func (e *Environment) EnergySignature() string {
++	if e == nil {
++		return ""
++	}
++	h := sha256.New()
++	fmt.Fprintf(h, "energy=%s|quality=%s|scope=%s|source=%s|dut=%s|dutcpu=%s|dutn=%d|pkgs=%d|domains=%v|isolated=%t|loadgen=%s|meter=%s",
++		e.EnergyMethodology, e.EnergyQuality, e.EnergyScope, e.EnergySource, e.DUTHost, e.DUTCPUModel,
++		e.DUTLogicalCPUs, e.CPUPackages, e.RAPLDomains, e.LoadgenIsolated, e.LoadgenHost, e.ExternalMeter)
++	return hex.EncodeToString(h.Sum(nil))[:16]
++}
++
++func (e *Environment) signature(withDB, includeEnergy bool) string {
++	if e == nil {
++		return ""
++	}
++	h := sha256.New()
++	if !withDB {
++		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
++	} else {
++		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|sutcpus=%s|sutmem=%s|sutset=%s|driver=orm-direct-v3", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet)
++	}
++	if withDB {
++		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
++	}
++	if !includeEnergy {
++		// In remote-DUT mode CPUModel describes the runner, not the measured machine.
++		// Include the DUT identity and hardware in performance comparability.
++		fmt.Fprintf(h, "|dut=%s|dutcpu=%s|dutn=%d", e.DUTHost, e.DUTCPUModel, e.DUTLogicalCPUs)
++	}
++	if includeEnergy {
++		fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
++			e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
++			e.LoadgenHost, e.ExternalMeter)
++	}
++	return hex.EncodeToString(h.Sum(nil))[:16]
++}
++
++// PerformanceCompatible accepts both current performance-only signatures and historical
++// pre-split signatures, but only when the old and new performance environments are identical.
++func PerformanceCompatible(storedSig string, previous, current *Environment, withDB bool) bool {
++	if previous == nil || current == nil || storedSig == "" {
++		return false
++	}
++	if previous.Signature(withDB) != current.Signature(withDB) {
++		return false
++	}
++	return storedSig == previous.Signature(withDB) || storedSig == previous.LegacySignature(withDB)
++}
++
++// IntegrationResult is one framework (kind=framework) or ORM (kind=orm) implementation.
++type IntegrationResult struct {
++	Kind         string            `json:"kind"` // framework | orm
++	ID           string            `json:"id"`   // <language>-<directory>
++	Language     string            `json:"language"`
++	Name         string            `json:"name"`
++	Version      string            `json:"declared_version"`
++	Website      string            `json:"website,omitempty"`
++	Notes        string            `json:"notes,omitempty"`
++	RawSQL       []string          `json:"raw_sql,omitempty"` // endpoints the ORM runs through raw SQL (declared)
++	Runtime      string            `json:"runtime,omitempty"` // reported by the image, not by the contributor
++	Dependencies string            `json:"dependencies,omitempty"`
++	SourceSHA256 string            `json:"source_sha256,omitempty"`
++	ImageID      string            `json:"image_id,omitempty"`
++	Lint         *LintResult       `json:"lint,omitempty"`
++	Audit        *AuditResult      `json:"audit,omitempty"`
++	Status       string            `json:"status"` // ok, failed
++	Error        string            `json:"error,omitempty"`
++	Endpoints    []*EndpointResult `json:"endpoints"`
++
++	// Provenance of the numbers. Fingerprint covers everything that can change a result (source,
++	// platform kit, dependencies, canonical SQL, measurement settings, benchmark machine); a partial run
++	// reuses a stored result only when the fingerprint is identical.
++	Fingerprint string     `json:"fingerprint,omitempty"`
++	EnvSig      string     `json:"env_signature,omitempty"` // performance environment; energy topology is tracked separately
++	EnergySig   string     `json:"energy_signature,omitempty"`
++	MeasuredRun string     `json:"measured_run,omitempty"` // id of the run that actually produced the numbers
++	MeasuredAt  *time.Time `json:"measured_at,omitempty"`
++	Reused      bool       `json:"reused,omitempty"` // true when this run carried the numbers over
++}
++
++type LintResult struct {
++	OK         bool     `json:"ok"`
++	Files      int      `json:"files"`
++	Bytes      int64    `json:"bytes"`
++	Violations []string `json:"violations,omitempty"`
++}
++
++type Check struct {
++	OK     bool   `json:"ok"`
++	Detail string `json:"detail,omitempty"`
++}
++
++type Conformance struct {
++	OK       bool     `json:"ok"`
++	Cases    int      `json:"cases"`
++	Failures int      `json:"failures"`
++	Examples []string `json:"examples,omitempty"`
++}
++
++type StmtObs struct {
++	Query string `json:"query"`
++	Calls int64  `json:"calls"`
++	Rows  int64  `json:"rows"`
++	Role  string `json:"role"` // canonical:<name> | transaction | session-setup | unexpected
++}
++
++type SQLAudit struct {
++	Mode     string    `json:"mode"`
++	OK       bool      `json:"ok"`
++	Problems []string  `json:"problems,omitempty"`
++	Observed []StmtObs `json:"observed,omitempty"`
++}
++
++// AuditResult is everything the platform verified about an implementation before measuring it.
++type AuditResult struct {
++	Ready         bool                    `json:"ready"`
++	UnknownRoutes Check                   `json:"unknown_routes"`
++	Conformance   map[string]*Conformance `json:"conformance"`
++	SQL           map[string]*SQLAudit    `json:"sql,omitempty"`
++	// IdlePower is a one-off PREFLIGHT reading taken once, at audit time. Since methodology v3 it is
++	// no longer the reference any energy figure is computed against: every measured window gets its
++	// own paired idle baseline (see RoundResult.Energy.Baseline). It is kept because an idle reading
++	// taken before anything is measured is a useful sanity check of the counters.
++	IdlePower Metric `json:"idle_power"`
++}
++
++type ProbeStats struct {
++	Total           int64    `json:"total"`
++	Failed          int64    `json:"failed"` // wrong answers while under load: invalidates the result
++	TransportErrors int64    `json:"transport_errors"`
++	Examples        []string `json:"examples,omitempty"`
++}
++
++type EndpointResult struct {
++	Endpoint      string         `json:"endpoint"`
++	Method        string         `json:"method"`
++	Path          string         `json:"path"`
++	Connections   int            `json:"connections"`
++	Threads       int            `json:"threads"`
++	Valid         bool           `json:"valid"`
++	InvalidReason string         `json:"invalid_reason,omitempty"`
++	Levels        []*LevelResult `json:"levels"`
++}
++
++// LevelResult is one measurement mode of one endpoint: overload capacity (kind=capacity) or one
++// complete linear rate-ramp scenario (kind=ramp).
++type LevelResult struct {
++	Kind          string                `json:"kind"` // capacity | ramp
++	Fraction      float64               `json:"fraction,omitempty"`
++	TargetRPS     float64               `json:"target_rps"`
++	RateRampStart int                   `json:"rate_ramp_start,omitempty"`
++	RateRampEnd   int                   `json:"rate_ramp_end,omitempty"`
++	Saturated     bool                  `json:"saturated,omitempty"`     // achieved < 97% of the target rate
++	LoadgenBound  bool                  `json:"loadgen_bound,omitempty"` // Zrk used (nearly) all of its worker threads in at least one round
++	Rounds        []RoundResult         `json:"rounds"`
++	Aggregate     map[string]Aggregated `json:"aggregate"`
++
++	// EnergyCategory keeps the two energy experiments apart. The configured rate-ramp is the
++	// comparable workload; the overload capacity run is separate because its energy is the cost
++	// of running flat out.
++	EnergyCategory string         `json:"energy_category,omitempty"` // fixed_rate_matched | capacity
++	EnergyQuality  energy.Quality `json:"energy_quality,omitempty"`  // worst quality of the rounds in this level
++}
++
++// Energy categories.
++const (
++	EnergyCategoryMatched  = "fixed_rate_matched"
++	EnergyCategoryCapacity = "capacity"
++)
++
++type RoundResult struct {
++	Round                  int               `json:"round"`
++	DurationSec            float64           `json:"duration_seconds"` // measured Zrk window
++	Requests               int64             `json:"requests"`
++	Errors                 int64             `json:"errors"` // non-2xx + socket errors
++	Timeouts               int64             `json:"timeouts"`
++	BytesRead              int64             `json:"bytes_read"`
++	Probes                 ProbeStats        `json:"probes"`
++	Metrics                map[string]Metric `json:"metrics"`
++	RawFile                string            `json:"raw_file,omitempty"` // Zrk JSON summary, NDJSON series and console output + sampler series
++	LatencyHistogram       string            `json:"latency_histogram,omitempty"`
++	LatencyHistogramFormat string            `json:"latency_histogram_format,omitempty"`
++	LatencySamples         int64             `json:"latency_samples,omitempty"`
++
++	// Energy is the complete, self-describing energy record of this round: source, scope, machine,
++	// RAPL domains, raw counters, paired idle baseline, derived figures, validity and quality.
++	Energy *EnergyMeasurement `json:"energy,omitempty"`
++
++	// LoadgenCores is the CPU Zrk itself used (cores). LoadgenBound means the framework load generator
++	// was the limiting factor; LoadgenRateRatio records delivery of the offered rate schedule.
++	LoadgenCores            float64 `json:"loadgen_cores,omitempty"`
++	LoadgenBound            bool    `json:"loadgen_bound,omitempty"`
++	LoadgenRateRatio        float64 `json:"loadgen_rate_ratio,omitempty"`
++	LoadgenMaxScheduleLagUS float64 `json:"loadgen_max_schedule_lag_us,omitempty"`
++	LoadgenWorkloadShare    float64 `json:"loadgen_workload_share,omitempty"`
++}
++
++// ConnectionsFor returns HTTP connection counts for frameworks, but exactly one operation
++// concurrency for ORMs. Connections remains the legacy result field; it is not a DB pool size.
++func (c RunConfig) ConnectionsFor(kind string) []int {
++	if kind == SuiteORM {
++		n := c.ORMConcurrency
++		if n == 0 {
++			n = 10
++		}
++		return []int{n}
++	}
++	if len(c.Connections) == 0 {
++		return []int{128, 256, 512}
++	}
++	return c.Connections
++}
+diff --git a/engine/internal/model/model_test.go b/engine/internal/model/model_test.go
+index 91da1eb..8653c9f 100755
+--- a/engine/internal/model/model_test.go
++++ b/engine/internal/model/model_test.go
+@@ -1,222 +1,232 @@
+-package model
+-
+-import (
+-	"testing"
+-
+-	"benchplatform/internal/energy"
+-)
+-
+-func TestNormalizeDefaultsToPartialModeAndScalesThreads(t *testing.T) {
+-	var c RunConfig
+-	if err := c.Normalize(); err != nil {
+-		t.Fatal(err)
+-	}
+-	if c.Mode != ModePartial {
+-		t.Fatalf("mode = %q, want partial", c.Mode)
+-	}
+-	if c.Threads < 2 || c.Threads > 16 {
+-		t.Fatalf("threads = %d, want 2..16", c.Threads)
+-	}
+-	if c.DurationSec != 10 {
+-		t.Fatalf("default duration = %d, want 10", c.DurationSec)
+-	}
+-	wantConnections := []int{128, 256, 512}
+-	if len(c.Connections) != len(wantConnections) {
+-		t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
+-	}
+-	for i := range wantConnections {
+-		if c.Connections[i] != wantConnections[i] {
+-			t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
+-		}
+-	}
+-	full := RunConfig{Mode: ModeFull}
+-	if err := full.Normalize(); err != nil || full.Mode != ModeFull {
+-		t.Fatalf("full mode: %v %q", err, full.Mode)
+-	}
+-	bad := RunConfig{Mode: "sometimes"}
+-	if bad.Normalize() == nil {
+-		t.Fatal("unknown mode must be rejected")
+-	}
+-}
+-
+-func TestZrkThreadsAreIndependentFromConnectionCount(t *testing.T) {
+-	c := RunConfig{Connections: []int{2}}
+-	if err := c.Normalize(); err != nil {
+-		t.Fatal(err)
+-	}
+-	if c.Threads != AutoThreads() {
+-		t.Fatalf("threads = %d, want AutoThreads()=%d", c.Threads, AutoThreads())
+-	}
+-	explicit := RunConfig{Threads: 4, Connections: []int{2}}
+-	if err := explicit.Normalize(); err != nil {
+-		t.Fatalf("Zrk supports OS thread count independent of connection count: %v", err)
+-	}
+-}
+-
+-func TestDurationIsBounded(t *testing.T) {
+-	for _, d := range []int{9, 601} {
+-		c := RunConfig{DurationSec: d}
+-		if c.Normalize() == nil {
+-			t.Errorf("duration %d must be rejected", d)
+-		}
+-	}
+-	minimum := RunConfig{DurationSec: 10}
+-	if err := minimum.Normalize(); err != nil {
+-		t.Fatalf("10-second measurement duration must be accepted: %v", err)
+-	}
+-}
+-
+-func TestEnvironmentSignature(t *testing.T) {
+-	a := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, PostgresVersion: "18.0"}
+-	b := *a
+-	b.PostgresVersion = "18.1"
+-	b.Kernel = "6.1" // not part of the signature
+-	if a.Signature(false) != b.Signature(false) {
+-		t.Fatal("frameworks never touch PostgreSQL: its version must not matter")
+-	}
+-	if a.Signature(true) == b.Signature(true) {
+-		t.Fatal("ORM results depend on the PostgreSQL version")
+-	}
+-	b.LogicalCPUs = 16
+-	if a.Signature(false) == b.Signature(false) {
+-		t.Fatal("another core count is another machine")
+-	}
+-	var none *Environment
+-	if none.Signature(true) != "" {
+-		t.Fatal("unknown environment has no signature")
+-	}
+-}
+-
+-// Results measured with an isolated load generator and results measured on a shared host are
+-// different experiments. They must never be pooled, reused for one another or ranked together.
+-func TestEnergyTopologyIsPartOfTheEnvironmentSignature(t *testing.T) {
+-	isolated := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000,
+-		EnergyMethodology: energy.Name, EnergyQuality: energy.QualityIsolatedDUT,
+-		DUTHost: "dut-01", DUTCPUModel: "cpu", CPUPackages: 2, LoadgenIsolated: true, LoadgenHost: "loadgen-01"}
+-
+-	shared := *isolated
+-	shared.EnergyQuality, shared.LoadgenIsolated, shared.DUTHost = energy.QualitySharedHost, false, "loadgen-01"
+-	if isolated.Signature(false) == shared.Signature(false) {
+-		t.Fatal("an isolated-DUT run and a shared-host run must not share a signature")
+-	}
+-
+-	otherDUT := *isolated
+-	otherDUT.DUTHost = "dut-02"
+-	if isolated.Signature(false) == otherDUT.Signature(false) {
+-		t.Fatal("measuring a different machine is a different experiment")
+-	}
+-
+-	otherMethodology := *isolated
+-	otherMethodology.EnergyMethodology = "breeze-energy/2"
+-	if isolated.Signature(false) == otherMethodology.Signature(false) {
+-		t.Fatal("a different energy methodology must invalidate the signature")
+-	}
+-
+-	withMeter := *isolated
+-	withMeter.ExternalMeter = "lab PDU"
+-	if isolated.Signature(false) == withMeter.Signature(false) {
+-		t.Fatal("attaching an external meter changes what is reported")
+-	}
+-
+-	// It applies to the ORM signature too.
+-	if isolated.Signature(true) == shared.Signature(true) {
+-		t.Fatal("the ORM signature must also separate the topologies")
+-	}
+-}
+-
+-func TestEnergySettingsAreValidatedAndDefaulted(t *testing.T) {
+-	var c RunConfig
+-	if err := c.Normalize(); err != nil {
+-		t.Fatal(err)
+-	}
+-	if c.EnergyDurationSec != 30 || c.IdleWindows != 2 || c.IdleWindowSec != 8 {
+-		t.Fatalf("energy defaults: duration=%d idle_windows=%d idle_window=%d", c.EnergyDurationSec, c.IdleWindows, c.IdleWindowSec)
+-	}
+-	if c.Rounds != 2 || c.EnergyRoundCount() != c.Rounds {
+-		t.Fatalf("energy and latency must use the same two measured rounds: rounds=%d energy_rounds=%d", c.Rounds, c.EnergyRoundCount())
+-	}
+-	if c.EnergyDuration() != 30 {
+-		t.Fatalf("energy window %d", c.EnergyDuration())
+-	}
+-	if p := c.BaselinePolicy(); p.MinWindowsPerSide != 2 || p.MaxSpreadRatio <= 0 || p.MaxDriftRatio <= 0 {
+-		t.Fatalf("baseline policy %+v", p)
+-	}
+-	for _, bad := range []RunConfig{
+-		{EnergyDurationSec: 5}, {EnergyDurationSec: 99999}, {EnergyRounds: 500},
+-		{IdleWindows: 99}, {IdleWindowSec: 1}, {IdleMaxSpread: 2}, {IdleMaxDrift: -1},
+-	} {
+-		if err := bad.Normalize(); err == nil {
+-			t.Errorf("%+v should not validate", bad)
+-		}
+-	}
+-}
+-
+-// A run that does not ask for energy settings must still fall back to the plain duration.
+-func TestEnergyDurationFallsBackToTheMeasurementDuration(t *testing.T) {
+-	c := RunConfig{DurationSec: 45}
+-	if c.EnergyDuration() != 45 {
+-		t.Fatalf("without an explicit energy duration the normal one is used, got %d", c.EnergyDuration())
+-	}
+-	if c.EnergyRoundCount() != 0 {
+-		t.Fatalf("rounds fall through too, got %d", c.EnergyRoundCount())
+-	}
+-}
+-
+-func TestMetricKindsSeparateMeasurementsFromEstimates(t *testing.T) {
+-	if KindOf(MPackageJ) != KindMeasurement {
+-		t.Fatal("package energy is read from hardware")
+-	}
+-	if KindOf(MDynPackageJ) != KindDerived || KindOf(MEnergyPerSuccess) != KindDerived {
+-		t.Fatal("anything that subtracts the baseline is derived")
+-	}
+-	for _, k := range []string{MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp} {
+-		if KindOf(k) != KindEstimate {
+-			t.Errorf("%s is the deprecated CPU-share estimate", k)
+-		}
+-	}
+-	if KindOf(MThroughput) != KindMeasurement {
+-		t.Fatal("non-energy metrics default to measurement")
+-	}
+-	if IsEnergyMetric(MThroughput) || !IsEnergyMetric(MEnergyPerSuccess) {
+-		t.Fatal("IsEnergyMetric must identify exactly the energy keys")
+-	}
+-}
+-
+-func TestEveryEnergyMetricHasAUnitAndIsOrdered(t *testing.T) {
+-	for _, k := range []string{MPackageJ, MPackageW, MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ,
+-		MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M, MWallEnergyJ, MWallPowerW} {
+-		if Units[k] == "" {
+-			t.Errorf("%s has no unit", k)
+-		}
+-		if !IsMetric(k) {
+-			t.Errorf("%s is not recognised as a metric", k)
+-		}
+-		found := false
+-		for _, o := range MetricOrder {
+-			found = found || o == k
+-		}
+-		if !found {
+-			t.Errorf("%s is missing from MetricOrder, so it would never be exported", k)
+-		}
+-	}
+-}
+-
+-func TestUnmeasuredEnergyCarriesTheReasonAndNoValues(t *testing.T) {
+-	em := Unmeasured("no powercap", energy.QualityUnavailable)
+-	if em.Quality != energy.QualityUnavailable || em.Unavailable != "no powercap" {
+-		t.Fatalf("%+v", em)
+-	}
+-	if em.PackageEnergyJ != 0 || em.DynamicPackageJ != 0 || em.Source != EnergySourceNone {
+-		t.Fatalf("an unmeasured record must carry no numbers: %+v", em)
+-	}
+-	if em.Methodology != energy.Name {
+-		t.Fatalf("even an unavailable record states the methodology, got %q", em.Methodology)
+-	}
+-}
+-
+-func TestConnectionCountsNeedNotDivideZrkThreads(t *testing.T) {
+-	c := RunConfig{Threads: 6, Connections: []int{64, 100, 257}}
+-	if err := c.Normalize(); err != nil {
+-		t.Fatalf("Zrk -t and -c are independent: %v", err)
+-	}
+-}
++package model
++
++import (
++	"testing"
++
++	"benchplatform/internal/energy"
++)
++
++func TestNormalizeDefaultsToPartialModeAndScalesThreads(t *testing.T) {
++	var c RunConfig
++	if err := c.Normalize(); err != nil {
++		t.Fatal(err)
++	}
++	if c.Mode != ModePartial {
++		t.Fatalf("mode = %q, want partial", c.Mode)
++	}
++	if c.Threads < 2 || c.Threads > 16 {
++		t.Fatalf("threads = %d, want 2..16", c.Threads)
++	}
++	if c.DurationSec != 10 {
++		t.Fatalf("default duration = %d, want 10", c.DurationSec)
++	}
++	wantConnections := []int{128, 256, 512}
++	if len(c.Connections) != len(wantConnections) {
++		t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
++	}
++	for i := range wantConnections {
++		if c.Connections[i] != wantConnections[i] {
++			t.Fatalf("default connections = %v, want %v", c.Connections, wantConnections)
++		}
++	}
++	full := RunConfig{Mode: ModeFull}
++	if err := full.Normalize(); err != nil || full.Mode != ModeFull {
++		t.Fatalf("full mode: %v %q", err, full.Mode)
++	}
++	bad := RunConfig{Mode: "sometimes"}
++	if bad.Normalize() == nil {
++		t.Fatal("unknown mode must be rejected")
++	}
++}
++
++func TestZrkThreadsAreIndependentFromConnectionCount(t *testing.T) {
++	c := RunConfig{Connections: []int{2}}
++	if err := c.Normalize(); err != nil {
++		t.Fatal(err)
++	}
++	if c.Threads != AutoThreads() {
++		t.Fatalf("threads = %d, want AutoThreads()=%d", c.Threads, AutoThreads())
++	}
++	explicit := RunConfig{Threads: 4, Connections: []int{2}}
++	if err := explicit.Normalize(); err != nil {
++		t.Fatalf("Zrk supports OS thread count independent of connection count: %v", err)
++	}
++}
++
++func TestDurationIsBounded(t *testing.T) {
++	for _, d := range []int{9, 601} {
++		c := RunConfig{DurationSec: d}
++		if c.Normalize() == nil {
++			t.Errorf("duration %d must be rejected", d)
++		}
++	}
++	minimum := RunConfig{DurationSec: 10}
++	if err := minimum.Normalize(); err != nil {
++		t.Fatalf("10-second measurement duration must be accepted: %v", err)
++	}
++}
++
++func TestEnvironmentSignature(t *testing.T) {
++	a := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, PostgresVersion: "18.0"}
++	b := *a
++	b.PostgresVersion = "18.1"
++	b.Kernel = "6.1" // not part of the signature
++	if a.Signature(false) != b.Signature(false) {
++		t.Fatal("frameworks never touch PostgreSQL: its version must not matter")
++	}
++	if a.Signature(true) == b.Signature(true) {
++		t.Fatal("ORM results depend on the PostgreSQL version")
++	}
++	b.LogicalCPUs = 16
++	if a.Signature(false) == b.Signature(false) {
++		t.Fatal("another core count is another machine")
++	}
++	var none *Environment
++	if none.Signature(true) != "" {
++		t.Fatal("unknown environment has no signature")
++	}
++}
++
++// Energy topology changes must not invalidate performance metrics, but they do get
++// a separate signature so selected implementations are remeasured for energy.
++func TestEnergyTopologyHasSeparateSignature(t *testing.T) {
++	isolated := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000,
++		EnergyMethodology: energy.Name, EnergyQuality: energy.QualityIsolatedDUT,
++		DUTHost: "dut-01", DUTCPUModel: "cpu", CPUPackages: 2, LoadgenIsolated: true, LoadgenHost: "loadgen-01"}
++	shared := *isolated
++	shared.EnergyQuality, shared.LoadgenIsolated = energy.QualitySharedHost, false
++	if isolated.Signature(false) != shared.Signature(false) {
++		t.Fatal("energy topology must not invalidate performance comparability")
++	}
++	if isolated.EnergySignature() == shared.EnergySignature() {
++		t.Fatal("different energy topologies must have different energy signatures")
++	}
++	otherCPU := *isolated
++	otherCPU.DUTCPUModel = "other cpu"
++	if isolated.Signature(false) == otherCPU.Signature(false) {
++		t.Fatal("a different DUT CPU must invalidate performance comparability")
++	}
++	otherDUT := *isolated
++	otherDUT.DUTHost = "dut-02"
++	if isolated.Signature(false) == otherDUT.Signature(false) {
++		t.Fatal("a different DUT must invalidate performance comparability")
++	}
++	withDB := *isolated
++	withDB.PostgresVersion = "18.1"
++	if isolated.Signature(true) == withDB.Signature(true) {
++		t.Fatal("ORM results depend on the PostgreSQL version")
++	}
++	if isolated.LegacySignature(false) == shared.LegacySignature(false) {
++		t.Fatal("legacy signatures must reproduce the old energy-sensitive behavior")
++	}
++}
++
++func TestPerformanceCompatibleMigratesLegacySignatures(t *testing.T) {
++	old := &Environment{CPUModel: "cpu", LogicalCPUs: 8, EnergyQuality: energy.QualityUnavailable}
++	current := *old
++	current.EnergyQuality = energy.QualitySharedHost
++	if !PerformanceCompatible(old.LegacySignature(false), old, &current, false) {
++		t.Fatal("legacy snapshot should remain compatible when only energy topology changes")
++	}
++	current.CPUModel = "different cpu"
++	if PerformanceCompatible(old.LegacySignature(false), old, &current, false) {
++		t.Fatal("different performance hardware must not be merged")
++	}
++}
++
++func TestEnergySettingsAreValidatedAndDefaulted(t *testing.T) {
++	var c RunConfig
++	if err := c.Normalize(); err != nil {
++		t.Fatal(err)
++	}
++	if c.EnergyDurationSec != 30 || c.IdleWindows != 2 || c.IdleWindowSec != 8 {
++		t.Fatalf("energy defaults: duration=%d idle_windows=%d idle_window=%d", c.EnergyDurationSec, c.IdleWindows, c.IdleWindowSec)
++	}
++	if c.Rounds != 2 || c.EnergyRoundCount() != c.Rounds {
++		t.Fatalf("energy and latency must use the same two measured rounds: rounds=%d energy_rounds=%d", c.Rounds, c.EnergyRoundCount())
++	}
++	if c.EnergyDuration() != 30 {
++		t.Fatalf("energy window %d", c.EnergyDuration())
++	}
++	if p := c.BaselinePolicy(); p.MinWindowsPerSide != 2 || p.MaxSpreadRatio <= 0 || p.MaxDriftRatio <= 0 {
++		t.Fatalf("baseline policy %+v", p)
++	}
++	for _, bad := range []RunConfig{
++		{EnergyDurationSec: 5}, {EnergyDurationSec: 99999}, {EnergyRounds: 500},
++		{IdleWindows: 99}, {IdleWindowSec: 1}, {IdleMaxSpread: 2}, {IdleMaxDrift: -1},
++	} {
++		if err := bad.Normalize(); err == nil {
++			t.Errorf("%+v should not validate", bad)
++		}
++	}
++}
++
++// A run that does not ask for energy settings must still fall back to the plain duration.
++func TestEnergyDurationFallsBackToTheMeasurementDuration(t *testing.T) {
++	c := RunConfig{DurationSec: 45}
++	if c.EnergyDuration() != 45 {
++		t.Fatalf("without an explicit energy duration the normal one is used, got %d", c.EnergyDuration())
++	}
++	if c.EnergyRoundCount() != 0 {
++		t.Fatalf("rounds fall through too, got %d", c.EnergyRoundCount())
++	}
++}
++
++func TestMetricKindsSeparateMeasurementsFromEstimates(t *testing.T) {
++	if KindOf(MPackageJ) != KindMeasurement {
++		t.Fatal("package energy is read from hardware")
++	}
++	if KindOf(MDynPackageJ) != KindDerived || KindOf(MEnergyPerSuccess) != KindDerived {
++		t.Fatal("anything that subtracts the baseline is derived")
++	}
++	for _, k := range []string{MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp} {
++		if KindOf(k) != KindEstimate {
++			t.Errorf("%s is the deprecated CPU-share estimate", k)
++		}
++	}
++	if KindOf(MThroughput) != KindMeasurement {
++		t.Fatal("non-energy metrics default to measurement")
++	}
++	if IsEnergyMetric(MThroughput) || !IsEnergyMetric(MEnergyPerSuccess) {
++		t.Fatal("IsEnergyMetric must identify exactly the energy keys")
++	}
++}
++
++func TestEveryEnergyMetricHasAUnitAndIsOrdered(t *testing.T) {
++	for _, k := range []string{MPackageJ, MPackageW, MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ,
++		MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M, MWallEnergyJ, MWallPowerW} {
++		if Units[k] == "" {
++			t.Errorf("%s has no unit", k)
++		}
++		if !IsMetric(k) {
++			t.Errorf("%s is not recognised as a metric", k)
++		}
++		found := false
++		for _, o := range MetricOrder {
++			found = found || o == k
++		}
++		if !found {
++			t.Errorf("%s is missing from MetricOrder, so it would never be exported", k)
++		}
++	}
++}
++
++func TestUnmeasuredEnergyCarriesTheReasonAndNoValues(t *testing.T) {
++	em := Unmeasured("no powercap", energy.QualityUnavailable)
++	if em.Quality != energy.QualityUnavailable || em.Unavailable != "no powercap" {
++		t.Fatalf("%+v", em)
++	}
++	if em.PackageEnergyJ != 0 || em.DynamicPackageJ != 0 || em.Source != EnergySourceNone {
++		t.Fatalf("an unmeasured record must carry no numbers: %+v", em)
++	}
++	if em.Methodology != energy.Name {
++		t.Fatalf("even an unavailable record states the methodology, got %q", em.Methodology)
++	}
++}
++
++func TestConnectionCountsNeedNotDivideZrkThreads(t *testing.T) {
++	c := RunConfig{Threads: 6, Connections: []int{64, 100, 257}}
++	if err := c.Normalize(); err != nil {
++		t.Fatalf("Zrk -t and -c are independent: %v", err)
++	}
++}
+diff --git a/engine/internal/publish/publish.go b/engine/internal/publish/publish.go
+index c1b7d3d..c958465 100755
+--- a/engine/internal/publish/publish.go
++++ b/engine/internal/publish/publish.go
+@@ -117,6 +117,15 @@ func key(ir *model.IntegrationResult) string {
+ 	return ir.Kind + "/" + ir.ID
+ }
+ 
++func compatibleEnvironment(storedSig string, previous, current *model.Environment, withDB bool) bool {
++	if previous != nil {
++		return model.PerformanceCompatible(storedSig, previous, current, withDB)
++	}
++	// A snapshot without environment metadata cannot be migrated, but exact current signatures
++	// remain safe to compare for older test fixtures and partially populated legacy snapshots.
++	return current != nil && storedSig != "" && storedSig == current.Signature(withDB)
++}
++
+ // Merge returns the new snapshot: every implementation of run, plus the implementations that are still
+ // registered but were not part of this run (a filtered run) and whose stored result was measured on the
+ // same machine. Results from another machine, or of implementations that no longer exist, are dropped
+@@ -143,7 +152,8 @@ func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
+ 		// implementation fingerprint and machine signature are unchanged, keep its other endpoint
+ 		// measurements. Never combine measurements across source/build/settings or environments.
+ 		if old := previous[id]; old != nil && current.Fingerprint != "" &&
+-			current.Fingerprint == old.Fingerprint && current.EnvSig != "" && current.EnvSig == old.EnvSig {
++			current.Fingerprint == old.Fingerprint && current.EnvSig != "" &&
++			compatibleEnvironment(old.EnvSig, prev.Environment, run.Environment, old.Kind == model.SuiteORM) {
+ 			current = mergeEndpoints(old, current, run.Config)
+ 		}
+ 		out.Integrations = append(out.Integrations, current)
+@@ -153,7 +163,7 @@ func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
+ 			if ir == nil || have[key(ir)] || !registered[key(ir)] {
+ 				continue
+ 			}
+-			if run.Environment != nil && ir.EnvSig != "" && ir.EnvSig == run.Environment.Signature(ir.Kind == model.SuiteORM) {
++			if compatibleEnvironment(ir.EnvSig, prev.Environment, run.Environment, ir.Kind == model.SuiteORM) {
+ 				out.Integrations = append(out.Integrations, ir)
+ 			}
+ 		}
+diff --git a/engine/internal/publish/publish_test.go b/engine/internal/publish/publish_test.go
+index 2007315..bf2a919 100755
+--- a/engine/internal/publish/publish_test.go
++++ b/engine/internal/publish/publish_test.go
+@@ -52,6 +52,25 @@ func TestMergeKeepsOnlyComparableResultsOfRegisteredImplementations(t *testing.T
+ 	}
+ }
+ 
++func TestMergeRetainsUnselectedLegacyResultsWhenOnlyEnergyTopologyChanges(t *testing.T) {
++	oldEnv := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, EnergyQuality: "unavailable", EnergyMethodology: "breeze-energy/3"}
++	newEnv := *oldEnv
++	newEnv.EnergyQuality = "shared_host_estimate"
++	old := result("framework", "go-gin", "go", oldEnv.LegacySignature(false))
++	newResult := result("framework", "go-breeze", "go", newEnv.Signature(false))
++	run := &model.Run{ID: "new", Environment: &newEnv, Integrations: []*model.IntegrationResult{newResult}}
++	prev := &model.Run{ID: "old", Environment: oldEnv, Integrations: []*model.IntegrationResult{old}}
++	snap := Merge(prev, run, map[string]bool{"framework/go-gin": true, "framework/go-breeze": true})
++	if len(snap.Integrations) != 2 {
++		t.Fatalf("expected selected new implementation plus retained old implementation; got %d", len(snap.Integrations))
++	}
++	for _, ir := range snap.Integrations {
++		if ir.ID == "go-gin" && ir.EnvSig != old.EnvSig {
++			t.Fatal("unselected historical result should be retained unchanged")
++		}
++	}
++}
++
+ func TestMergeAppendsFilteredEndpointsOnlyForIdenticalFingerprint(t *testing.T) {
+ 	env := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8}
+ 	sig := env.Signature(false)
+diff --git a/engine/internal/runner/results.go b/engine/internal/runner/results.go
+index 85ad038..2d10865 100755
+--- a/engine/internal/runner/results.go
++++ b/engine/internal/runner/results.go
+@@ -44,7 +44,8 @@ func (r *Runner) publishResults(run *model.Run) {
+ 			if ir == nil || !registered[ir.Kind+"/"+ir.ID] {
+ 				continue
+ 			}
+-			if settingsSignature(oldConfig, r.sqlMode(oldConfig), ir.Kind) != settingsSignature(run.Config, r.sqlMode(run.Config), ir.Kind) {
++			if settingsSignature(oldConfig, r.sqlMode(oldConfig), ir.Kind) != settingsSignature(run.Config, r.sqlMode(run.Config), ir.Kind) ||
++				!model.PerformanceCompatible(ir.EnvSig, prev.Environment, run.Environment, ir.Kind == model.SuiteORM) {
+ 				registered[ir.Kind+"/"+ir.ID] = false
+ 			}
+ 		}
+diff --git a/engine/internal/runner/runner.go b/engine/internal/runner/runner.go
+index 58521f8..7d8b165 100755
+--- a/engine/internal/runner/runner.go
++++ b/engine/internal/runner/runner.go
+@@ -261,15 +261,15 @@ func (r *Runner) buildAll(ctx context.Context, run *model.Run, targets []*config
+ }
+ 
+ // previous returns the stored result of every implementation (empty in full mode).
+-func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationResult, model.RunConfig) {
++func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationResult, model.RunConfig, *model.Environment) {
+ 	out := map[string]*model.IntegrationResult{}
+ 	if cfg.Mode != model.ModePartial || r.St == nil {
+-		return out, model.RunConfig{}
++		return out, model.RunConfig{}, nil
+ 	}
+ 	snap, err := r.St.LoadSnapshot()
+ 	if err != nil {
+ 		r.Log.Warn("ignoring unreadable snapshot: everything is measured again", "err", err)
+-		return out, model.RunConfig{}
++		return out, model.RunConfig{}, nil
+ 	}
+ 	if snap != nil {
+ 		for _, ir := range snap.Integrations {
+@@ -277,9 +277,9 @@ func (r *Runner) previous(cfg model.RunConfig) (map[string]*model.IntegrationRes
+ 				out[ir.Kind+"/"+ir.ID] = ir
+ 			}
+ 		}
+-		return out, snap.Config
++		return out, snap.Config, snap.Environment
+ 	}
+-	return out, model.RunConfig{}
++	return out, model.RunConfig{}, nil
+ }
+ 
+ // Execute runs a benchmark to completion (or until ctx is cancelled), persisting progress.
+@@ -347,12 +347,13 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
+ 	if ctx.Err() != nil {
+ 		return
+ 	}
+-	prev, previousConfig := r.previous(run.Config)
++	prev, previousConfig, previousEnv := r.previous(run.Config)
+ 	var ok []*built
+ 	for _, b := range builds {
+ 		started := time.Now().UTC()
+ 		b.ir.MeasuredRun, b.ir.MeasuredAt = run.ID, &started
+ 		b.ir.EnvSig = run.Environment.Signature(b.impl.Kind == config.KindORM)
++		b.ir.EnergySig = run.Environment.EnergySignature()
+ 		if b.err != nil {
+ 			b.ir.Status, b.ir.Error = "failed", b.err.Error()
+ 			run.Progress.Done += r.stagesFor(run.Config, b.impl) - 1
+@@ -431,7 +432,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
+ 				if old == nil || old.Kind != suite || old.Status != "ok" || old.Fingerprint == "" || !settingsMatch {
+ 					continue
+ 				}
+-				if old.EnvSig != run.Environment.Signature(old.Kind == config.KindORM) {
++				if !model.PerformanceCompatible(old.EnvSig, previousEnv, run.Environment, old.Kind == config.KindORM) {
+ 					continue
+ 				}
+ 				compatiblePrevious = append(compatiblePrevious, old)
+@@ -507,7 +508,8 @@ func (r *Runner) build(ctx context.Context, run *model.Run, impl *config.Impleme
+ 
+ 	orm := impl.Kind == config.KindORM
+ 	ir.EnvSig = run.Environment.Signature(orm)
+-	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, st.CodeSHA256, st.KitSHA256, ir.Runtime, deps, ir.EnvSig,
++	ir.EnergySig = run.Environment.EnergySignature()
++	parts := []string{strconv.Itoa(methodVersionOf(impl.Kind)), impl.Kind, impl.ID, st.CodeSHA256, st.KitSHA256, ir.Runtime, deps, ir.EnvSig, ir.EnergySig,
+ 		settingsSignature(run.Config, r.sqlMode(run.Config), impl.Kind)}
+ 	if orm {
+ 		// the canonical SQL and the database scripts (schema, seed, reset) shape every ORM number

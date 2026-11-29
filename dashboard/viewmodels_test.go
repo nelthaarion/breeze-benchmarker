@@ -49,9 +49,8 @@ func TestPercentilesAvailableTogetherInBothSuites(t *testing.T) {
 
 // ---------------------------------------------------------------- energy presentation
 
-// A reader must be able to tell CPU package energy, dynamic package energy and the deprecated
-// per-process estimate apart from the column labels alone.
-func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
+// Visible energy columns must describe actual measurements, not deprecated CPU-share estimates.
+func TestEnergyColumnsExposeMeasurementsAndHideDeprecatedRequestPowerEstimates(t *testing.T) {
 	byKey := map[string]metricCol{}
 	for _, m := range allMetrics {
 		byKey[m.Key] = m
@@ -61,8 +60,6 @@ func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
 		{"package_power_w", "CPU package power"},
 		{"dynamic_package_energy_j", "Dynamic package energy"},
 		{"energy_per_success_j", "Dynamic energy per request"},
-		{"attributed_energy_per_request_j", "Estimated process attribution"},
-		{"attributed_power_w", "Estimated process attribution"},
 		{"wall_energy_j", "Whole-server energy"},
 	} {
 		m, ok := byKey[tc.key]
@@ -72,6 +69,11 @@ func TestEnergyColumnsAreNamedAfterWhatTheyPhysicallyAre(t *testing.T) {
 		}
 		if !contains(m.Label, tc.mustContain) {
 			t.Errorf("%s is labelled %q, which does not say %q", tc.key, m.Label, tc.mustContain)
+		}
+	}
+	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w"} {
+		if _, ok := byKey[key]; ok {
+			t.Errorf("deprecated metric %s must not be exposed", key)
 		}
 	}
 }
@@ -94,15 +96,18 @@ func TestNoEnergyColumnClaimsToBeExactApplicationEnergy(t *testing.T) {
 	}
 }
 
-func TestTheDeprecatedEstimateIsMarkedAsSuchInItsNote(t *testing.T) {
+func TestDeprecatedRequestPowerEstimatesAreNotExposed(t *testing.T) {
 	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j"} {
 		if !estimateMetric(key) {
 			t.Errorf("%s must be classified as an estimate", key)
 		}
 	}
-	m := metricByKey("orm", "attributed_energy_per_request_j")
-	if !contains(m.Note, "DEPRECATED ESTIMATE") {
-		t.Errorf("the note must warn the reader: %q", m.Note)
+	for _, key := range []string{"attributed_energy_per_request_j", "attributed_power_w"} {
+		for _, m := range allMetrics {
+			if m.Key == key {
+				t.Errorf("deprecated metric %s must not be in the visible metric catalogue", key)
+			}
+		}
 	}
 }
 
@@ -114,8 +119,8 @@ func TestTheEndpointTableKeepsOneEnergyColumnPerQuestion(t *testing.T) {
 	if !cols["energy_per_success_j"] {
 		t.Error("the table must show what a request costs")
 	}
-	if !cols["attributed_energy_per_request_j"] {
-		t.Error("the deprecated estimate stays visible, labelled, for continuity")
+	if cols["attributed_energy_per_request_j"] || cols["attributed_power_w"] {
+		t.Error("deprecated request/power estimates must not be shown in endpoint tables")
 	}
 	for _, absolute := range []string{"package_energy_j", "dynamic_package_energy_j", "package_power_w", "wall_energy_j"} {
 		if cols[absolute] {
@@ -182,7 +187,7 @@ func TestEnergyLaneWarnsOnASharedHost(t *testing.T) {
 	}
 }
 
-func TestEnergyLaneFallsBackToTheEstimateAndSaysSo(t *testing.T) {
+func TestEnergyLaneDoesNotFallBackToDeprecatedEstimate(t *testing.T) {
 	v := 0.004
 	rep := &Report{
 		Energy: &EnergyInfo{Quality: qualityShared},
@@ -193,11 +198,11 @@ func TestEnergyLaneFallsBackToTheEstimateAndSaysSo(t *testing.T) {
 	}
 	var lane Lane
 	energyLane(&lane, rep, []LaneRow{{ID: "go-gin", Name: "Gin"}})
-	if lane.EnergyTitle != "Estimated process attribution per request" {
-		t.Fatalf("title %q", lane.EnergyTitle)
+	if len(lane.Energy) != 0 {
+		t.Fatalf("deprecated estimate must not be used as a fallback: %+v", lane.Energy)
 	}
-	if !contains(lane.EnergyNote, "DEPRECATED ESTIMATE") {
-		t.Fatalf("note %q", lane.EnergyNote)
+	if lane.EnergyTitle != "Energy per request" {
+		t.Fatalf("title %q", lane.EnergyTitle)
 	}
 }
 

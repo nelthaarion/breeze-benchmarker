@@ -117,6 +117,15 @@ func key(ir *model.IntegrationResult) string {
 	return ir.Kind + "/" + ir.ID
 }
 
+func compatibleEnvironment(storedSig string, previous, current *model.Environment, withDB bool) bool {
+	if previous != nil {
+		return model.PerformanceCompatible(storedSig, previous, current, withDB)
+	}
+	// A snapshot without environment metadata cannot be migrated, but exact current signatures
+	// remain safe to compare for older test fixtures and partially populated legacy snapshots.
+	return current != nil && storedSig != "" && storedSig == current.Signature(withDB)
+}
+
 // Merge returns the new snapshot: every implementation of run, plus the implementations that are still
 // registered but were not part of this run (a filtered run) and whose stored result was measured on the
 // same machine. Results from another machine, or of implementations that no longer exist, are dropped
@@ -143,7 +152,8 @@ func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
 		// implementation fingerprint and machine signature are unchanged, keep its other endpoint
 		// measurements. Never combine measurements across source/build/settings or environments.
 		if old := previous[id]; old != nil && current.Fingerprint != "" &&
-			current.Fingerprint == old.Fingerprint && current.EnvSig != "" && current.EnvSig == old.EnvSig {
+			current.Fingerprint == old.Fingerprint && current.EnvSig != "" &&
+			compatibleEnvironment(old.EnvSig, prev.Environment, run.Environment, old.Kind == model.SuiteORM) {
 			current = mergeEndpoints(old, current, run.Config)
 		}
 		out.Integrations = append(out.Integrations, current)
@@ -153,7 +163,7 @@ func Merge(prev, run *model.Run, registered map[string]bool) *model.Run {
 			if ir == nil || have[key(ir)] || !registered[key(ir)] {
 				continue
 			}
-			if run.Environment != nil && ir.EnvSig != "" && ir.EnvSig == run.Environment.Signature(ir.Kind == model.SuiteORM) {
+			if compatibleEnvironment(ir.EnvSig, prev.Environment, run.Environment, ir.Kind == model.SuiteORM) {
 				out.Integrations = append(out.Integrations, ir)
 			}
 		}
