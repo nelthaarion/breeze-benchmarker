@@ -1,0 +1,573 @@
+--- a/internal/mcp/docker.go
++++ b/internal/mcp/docker.go
+@@ -37,6 +37,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net"
+ 	"os/exec"
+ 	"strings"
+ 	"time"
+@@ -180,18 +181,11 @@
+ 	return d.exec(buildCtx, args...)
+ }
+ 
+-// dockerHostAlias is the hostname a container uses to reach the host.
+-//
+-// Docker Desktop resolves it natively; on Linux it does not exist, so runContainer maps
+-// it to host-gateway explicitly. One name, both platforms.
+-//
+-// A provisioned fleet depends on this. Each service's tracer exports to the aggregator
+-// through a published *host* port, and inside a container 127.0.0.1 is that container —
+-// so a tracer aimed at the host loopback writes into its own closed port. Export is
+-// asynchronous and best-effort, so nothing errors: the fleet works and records nothing.
++// dockerHostAlias gives a provisioned service the conventional address of the Docker
++// host. It remains available to applications that need to call host-side services;
++// Fleet writes do not use it because their published listener is bound to 127.0.0.1.
+ const dockerHostAlias = "host.docker.internal"
+ 
+-// runOptions describes one container to start.
+ type runOptions struct {
+ 	Name  string
+ 	Image string
+@@ -222,15 +216,9 @@
+ 		// network merely because someone provisioned it.
+ 		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:%d", host, container))
+ 	}
+-	// The host as seen from inside the container.
+-	//
+-	// Native on Docker Desktop and absent on Linux, where this maps it to the default
+-	// gateway — so one address works everywhere. A fleet needs it: every service's
+-	// tracer reaches the aggregator through a published host port, and 127.0.0.1 inside
+-	// a container is that container, not the host.
+-	//
+-	// Harmless when the daemon already provides the name; Docker accepts the explicit
+-	// mapping and the container ends up with one entry either way.
++	// Preserve host.docker.internal for provisioned applications that need to reach
++	// a host-side dependency. Fleet uses the hosting container's bridge IP instead:
++	// the host-published aggregator port is loopback-only.
+ 	args = append(args, "--add-host", dockerHostAlias+":host-gateway")
+ 	args = append(args, opts.Image)
+ 
+@@ -284,6 +272,29 @@
+ 	return state, nil
+ }
+ 
++// containerBridgeIPv4 returns the container IPv4 address on Docker's default bridge.
++// Provisioned containers are started without --network, so all peers share this
++// bridge. They use the address to reach the aggregator directly rather than routing
++// through a host-published port, which is bound to 127.0.0.1 and is not reachable
++// through the host's bridge-gateway address on Linux.
++func (d *dockerClient) containerBridgeIPv4(ctx context.Context, id string) (string, error) {
++	inspectCtx, cancel := context.WithTimeout(ctx, dockerQuickTimeout)
++	defer cancel()
++
++	const format = `{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}`
++	out, err := d.exec(inspectCtx, "inspect", "--format", format, id)
++	if err != nil {
++		return "", fmt.Errorf("inspecting network address for container %s: %w", id, err)
++	}
++	for _, candidate := range strings.Fields(out) {
++		ip := net.ParseIP(candidate)
++		if ip != nil && ip.To4() != nil {
++			return ip.String(), nil
++		}
++	}
++	return "", fmt.Errorf("docker inspect returned no IPv4 network address for container %s", id)
++}
++
+ // removeContainer stops and removes a container.
+ //
+ // Stop then remove, rather than `rm -f`: a forced removal kills the process
+--- a/internal/mcp/tools_provision.go
++++ b/internal/mcp/tools_provision.go
+@@ -1186,21 +1186,17 @@
+ 		return errorResult(err.Error())
+ 	}
+ 
+-	// Two spellings of one aggregator, because "where is it" has two answers.
++	// The aggregator has two addresses. aggregatorURL is the host-side published port
++	// returned to callers and read by the Fleet tools. writeURL is the in-container
++	// address: the hosting service reaches its sidecar through loopback, while peer
++	// services are switched to the host container's private bridge IP after it starts.
+ 	//
+-	// aggregatorURL is host-side: it is what the caller reads, and what a Fleet tool
+-	// running outside Docker connects to.
+-	//
+-	// writeURL is what the services use, and it cannot be the same value. Inside a
+-	// container, 127.0.0.1 is that container — a tracer pointed at the host loopback
+-	// exports spans into its own empty port and drops them, silently, since export is
+-	// asynchronous and a tracer does not fail a request because its buffer could not be
+-	// flushed. The symptom is a fleet that runs perfectly and records nothing.
+-	//
+-	// host.docker.internal is the host as seen from a container. It is native on Docker
+-	// Desktop and provided on Linux by the --add-host below, so one value works on both.
++	// Do not route peer traffic through the host-published port. Docker publishes these
++	// ports on 127.0.0.1 for isolation, and on Linux that listener is not reachable via
++	// host-gateway from another container. The container's private IP avoids that bind
++	// mismatch without exposing the aggregator on a host interface.
+ 	aggregatorURL := fmt.Sprintf("http://%s:%d/fleet", host, aggregatorPort)
+-	writeURL := fmt.Sprintf("http://%s:%d/fleet", dockerHostAlias, aggregatorPort)
++	writeURL := fmt.Sprintf("http://127.0.0.1:%d/fleet", containerAggregatorPort)
+ 
+ 	plans := make([]provisionPlan, 0, len(requests))
+ 	release := func() {
+@@ -1281,6 +1277,29 @@
+ 		}
+ 		result.Services = append(result.Services, resultFor(service, plans[i].token, status, notes))
+ 		plans[i].cleanup()
++
++		if plans[i].name == hostedBy {
++			aggregatorIP, err := docker.containerBridgeIPv4(ctx, service.ContainerID)
++			if err != nil {
++				// The host is already registered, so rollback owns its ports. If Docker
++				// cannot report the network address, do not start peers with a URL that
++				// cannot work and leave a half-provisioned fleet behind.
++				result.Notes = append(result.Notes, o.rollbackFleet(ctx, docker, reg, result.Services)...)
++				for j := i + 1; j < len(plans); j++ {
++					plans[j].releasePorts(o.ports)
++					plans[j].cleanup()
++				}
++				return structuredErrorResult(fmt.Sprintf("%s started, but its container IPv4 address could not be read; the fleet was rolled back: %v", plans[i].name, err), result)
++			}
++
++			// The hosting service uses 127.0.0.1 inside its own container. All peers
++			// share Docker's default bridge, so they reach the aggregator directly at
++			// the host container's private address and its container port.
++			writeURL = fmt.Sprintf("http://%s:%d/fleet", aggregatorIP, containerAggregatorPort)
++			for j := i + 1; j < len(plans); j++ {
++				plans[j].env["FLEET_WRITE_URL"] = writeURL
++			}
++		}
+ 	}
+ 
+ 	hostEntry, err := reg.get(hostedBy)
+--- a/internal/mcp/tools_provision_test.go
++++ b/internal/mcp/tools_provision_test.go
+@@ -67,6 +67,9 @@
+ 				f.nextID++
+ 				return fmt.Sprintf("c0ntainer%04d", f.nextID), nil
+ 			case "inspect":
++				if len(args) > 2 && strings.Contains(args[2], ".NetworkSettings.Networks") {
++					return "172.19.0.2\n", nil
++				}
+ 				return fmt.Sprintf(`{"running":%t,"status":%q,"health":%q}`,
+ 					f.running, map[bool]string{true: "running", false: "exited"}[f.running], f.health), nil
+ 			default:
+@@ -696,43 +699,41 @@
+ 		}
+ 	}
+ 
+-	// Every service's tracer points at the aggregator's port, never at any service's
+-	// app port. This is what makes traces from two services join up.
+-	//
+-	// The *host* in that URL is deliberately not the one the report carries. The report
+-	// names the aggregator as the caller reaches it (127.0.0.1); a tracer runs inside a
+-	// container, where 127.0.0.1 is that container and the host is reached by alias. Both
+-	// name the same listener, and asserting they are string-equal would be asserting a
+-	// bug — spans exported to the container's own loopback are dropped silently, since
+-	// export is asynchronous and best-effort.
+-	wantSuffix := fmt.Sprintf(":%d/fleet", agg.AggregatorPort)
++	// Every service writes to the aggregator's container port, never to a published
++	// host port. The host service uses its own loopback; peers use the host container's
++	// private bridge IP. The public host port is loopback-only and cannot be reached
++	// through host-gateway from another Linux container.
++	wantSuffix := fmt.Sprintf(":%d/fleet", containerAggregatorPort)
+ 	for _, args := range fake.argvAll("run") {
+-		var writeURL string
++		var name, writeURL string
+ 		for i, arg := range args {
+-			if arg == "-e" && i+1 < len(args) && strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
+-				writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
++			if i+1 >= len(args) {
++				continue
++			}
++			switch arg {
++			case "--name":
++				name = args[i+1]
++			case "-e":
++				if strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
++					writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
++				}
+ 			}
+ 		}
+ 		if !strings.HasSuffix(writeURL, wantSuffix) {
+-			t.Errorf("a service was started with FLEET_WRITE_URL=%q, which does not name the "+
+-				"aggregator's port (%s)", writeURL, wantSuffix)
++			t.Errorf("%s started with FLEET_WRITE_URL=%q, want aggregator container port suffix %q", name, writeURL, wantSuffix)
+ 		}
+-		// And it is reachable from inside a container, which the host-side address is
+-		// not.
+-		if !strings.Contains(writeURL, dockerHostAlias) {
+-			t.Errorf("FLEET_WRITE_URL=%q is not reachable from inside a container; it needs %s",
+-				writeURL, dockerHostAlias)
++		wantHost := "http://172.19.0.2"
++		if name == "breeze-gateway" {
++			wantHost = "http://127.0.0.1"
+ 		}
+-	}
+-
+-	// The alias has to resolve, which on Linux it does not unless docker run maps it.
+-	for _, args := range fake.argvAll("run") {
+-		joined := strings.Join(args, " ")
+-		if !strings.Contains(joined, "--add-host "+dockerHostAlias+":host-gateway") {
+-			t.Errorf("a container was started without mapping %s, so its tracer cannot "+
+-				"resolve the aggregator on Linux", dockerHostAlias)
++		if !strings.HasPrefix(writeURL, wantHost+":") {
++			t.Errorf("%s started with FLEET_WRITE_URL=%q, want host prefix %q", name, writeURL, wantHost)
++		}
++		if !strings.Contains(strings.Join(args, " "), "--add-host host.docker.internal:host-gateway") {
++			t.Errorf("%s lost the existing host.docker.internal alias for application-to-host access", name)
+ 		}
+ 	}
++
+ }
+ 
+ // TestProvisionFleetPublishesTheAggregatorPortOnlyOnItsHost checks the port mapping
+@@ -754,8 +755,16 @@
+ 		t.Fatalf("provision_fleet failed: %s", result.Content[0].Text)
+ 	}
+ 
++	runs := fake.argvAll("run")
++	if len(runs) != 2 {
++		t.Fatalf("started %d containers, want 2", len(runs))
++	}
++	if len(runs[0]) < 4 || runs[0][2] != "--name" || runs[0][3] != "breeze-orders" {
++		t.Fatalf("aggregator host was not started first: first docker run argv = %#v", runs[0])
++	}
++
+ 	published := map[string]int{}
+-	for _, args := range fake.argvAll("run") {
++	for _, args := range runs {
+ 		var name string
+ 		count := 0
+ 		for i, arg := range args {
+@@ -777,6 +786,32 @@
+ 	if got := published["breeze-gateway"]; got != 2 {
+ 		t.Errorf("a non-hosting service publishes %d ports, want 2 (control, app)", got)
+ 	}
++
++	// The selected host was the second request, but it must still be launched first.
++	// Its tracer uses container loopback; the peer must use the host container IP.
++	for _, args := range fake.argvAll("run") {
++		var name, writeURL string
++		for i, arg := range args {
++			if i+1 >= len(args) {
++				continue
++			}
++			switch arg {
++			case "--name":
++				name = args[i+1]
++			case "-e":
++				if strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
++					writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
++				}
++			}
++		}
++		wantHost := "http://172.19.0.2"
++		if name == "breeze-orders" {
++			wantHost = "http://127.0.0.1"
++		}
++		if !strings.HasPrefix(writeURL, wantHost+":") {
++			t.Errorf("%s started with FLEET_WRITE_URL=%q, want host prefix %q", name, writeURL, wantHost)
++		}
++	}
+ }
+ 
+ // TestProvisionFleetRejectsAnUnknownHost covers the argument check that would otherwise
+@@ -884,7 +919,7 @@
+ // a way no tool reports.
+ func TestGeneratedImageFilesAreCoherent(t *testing.T) {
+ 	// The proxy variant: no local source, so the version pin is what matters.
+-	dockerfile := provisionDockerfile("v1.7.0", false)
++	dockerfile := provisionDockerfile("v2.5.1", false)
+ 	entrypoint := provisionEntrypoint()
+ 
+ 	// The token is read from the environment, and the script refuses without one: a
+@@ -931,8 +966,18 @@
+ 			"containing a space becomes more than one argument:\n%s", entrypoint)
+ 	}
+ 
++	// The proxy image must carry both runtime binaries: the entrypoint has a Fleet
++	// Aggregator launch path even when the orchestrator was installed from a release
++	// rather than built from a local source tree.
++	if !strings.Contains(dockerfile, breezeModulePath+"/cmd/fleet-aggregator@v2.5.1") {
++		t.Error("the proxy Dockerfile does not install the Fleet Aggregator at the pinned version")
++	}
++	if !strings.Contains(dockerfile, "COPY --from=build /out/fleet-aggregator /usr/local/bin/fleet-aggregator") {
++		t.Error("the proxy Dockerfile does not copy the Fleet Aggregator into the runtime image")
++	}
++
+ 	// A released orchestrator pins its own version, so the two speak the same tools.
+-	if !strings.Contains(dockerfile, "@v1.7.0") {
++	if !strings.Contains(dockerfile, "@v2.5.1") {
+ 		t.Errorf("a released orchestrator does not pin its version:\n%s", dockerfile)
+ 	}
+ 	if strings.Contains(provisionDockerfile("(devel)", false), "@(devel)") {
+@@ -967,13 +1012,13 @@
+ // them, or a development orchestrator provisions containers running published code it
+ // was never built from.
+ func TestVendoredDockerfileBuildsEverythingFromSource(t *testing.T) {
+-	dockerfile := provisionDockerfile("v1.7.0", true)
++	dockerfile := provisionDockerfile("v2.5.1", true)
+ 
+ 	// Nothing is installed from the module path: that is the whole point.
+ 	if strings.Contains(dockerfile, "go install") {
+ 		t.Errorf("the vendored Dockerfile still installs from the proxy:\n%s", dockerfile)
+ 	}
+-	if strings.Contains(dockerfile, "@v1.7.0") || strings.Contains(dockerfile, "@latest") {
++	if strings.Contains(dockerfile, "@v2.5.1") || strings.Contains(dockerfile, "@latest") {
+ 		t.Error("the vendored Dockerfile pins a published version, which it does not use")
+ 	}
+ 
+@@ -1027,7 +1072,7 @@
+ 
+ 	// Both variants use it, so neither can drift onto a stale pin.
+ 	for _, vendored := range []bool{true, false} {
+-		if !strings.Contains(provisionDockerfile("v1.7.0", vendored), "FROM "+tag) {
++		if !strings.Contains(provisionDockerfile("v2.5.1", vendored), "FROM "+tag) {
+ 			t.Errorf("provisionDockerfile(vendored=%v) does not build in %s", vendored, tag)
+ 		}
+ 	}
+@@ -1059,7 +1104,7 @@
+ 	// variants — vendored and from-proxy — because a provisioned service is built
+ 	// from whichever the orchestrator's own deployment produces.
+ 	for _, vendored := range []bool{true, false} {
+-		dockerfile := provisionDockerfile("v1.7.0", vendored)
++		dockerfile := provisionDockerfile("v2.5.1", vendored)
+ 		if !strings.Contains(dockerfile, "WORKDIR "+containerWorkspaceDir) {
+ 			t.Errorf("provisionDockerfile(vendored=%v) does not use %s as its WORKDIR, so the "+
+ 				"entrypoint's --workspace names a directory the project is not in",
+--- a/internal/mcp/docker_args_test.go
++++ b/internal/mcp/docker_args_test.go
+@@ -13,6 +13,7 @@
+ // on every provision, because no caller asked for it.
+ 
+ import (
++	"context"
+ 	"os"
+ 	"strings"
+ 	"testing"
+@@ -193,6 +194,50 @@
+ 	}
+ }
+ 
++// TestContainerBridgeIPv4ReadsOnlyTheDefaultBridge ensures peer URLs use an address
++// shared by every provisioned container. These containers are started without --network,
++// so Docker attaches them to the default bridge; selecting an arbitrary address from a
++// secondary network could produce a URL the peers cannot route to.
++func TestContainerBridgeIPv4ReadsOnlyTheDefaultBridge(t *testing.T) {
++	const wantFormat = `{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}`
++
++	var gotArgs []string
++	docker := &dockerClient{
++		binary: "docker-fake",
++		run: func(_ context.Context, _ string, args ...string) (string, error) {
++			gotArgs = append([]string(nil), args...)
++			return "172.19.0.2\n", nil
++		},
++	}
++
++	got, err := docker.containerBridgeIPv4(context.Background(), "container-id")
++	if err != nil {
++		t.Fatalf("containerBridgeIPv4 returned an error: %v", err)
++	}
++	if got != "172.19.0.2" {
++		t.Fatalf("containerBridgeIPv4 = %q, want 172.19.0.2", got)
++	}
++	if len(gotArgs) != 4 || gotArgs[0] != "inspect" || gotArgs[1] != "--format" ||
++		gotArgs[2] != wantFormat || gotArgs[3] != "container-id" {
++		t.Errorf("docker inspect argv = %#v, want inspect --format %q container-id", gotArgs, wantFormat)
++	}
++}
++
++// TestContainerBridgeIPv4RejectsAnAddresslessContainer fails closed. Starting peer
++// containers with the loopback fallback would silently recreate the empty-topology bug.
++func TestContainerBridgeIPv4RejectsAnAddresslessContainer(t *testing.T) {
++	docker := &dockerClient{
++		binary: "docker-fake",
++		run: func(_ context.Context, _ string, _ ...string) (string, error) {
++			return "", nil
++		},
++	}
++
++	if got, err := docker.containerBridgeIPv4(context.Background(), "container-id"); err == nil {
++		t.Fatalf("containerBridgeIPv4 = %q, nil error; want an error when the bridge has no IPv4", got)
++	}
++}
++
+ // TestDockerExecIsTheOnlyWayThisPackageRunsDocker pins the choke point.
+ //
+ // refuseHostAccess is only a boundary if every docker invocation passes through it.
+--- a/internal/mcp/provision_image.go
++++ b/internal/mcp/provision_image.go
+@@ -2,28 +2,28 @@
+ 
+ // provision_image.go — the container image a provisioned service runs.
+ //
+-// # What is in the image, and why two processes
++// # What is in the image, and why one workspace
+ //
+-// A provisioned service is two things at once: the Breeze application, and its own
+-// breeze-mcp control instance. They are one container rather than two because they
+-// share one workspace — the control instance's whole purpose is to generate, modify
+-// and verify the code the application is running, and a control plane looking at a
+-// different copy of the project than the one being served would be worse than
+-// useless.
+-//
+-// So the image has one entrypoint that starts both: breeze-mcp in the background on
+-// the container's control port, the application in the foreground on its app port.
+-// The application is the foreground process on purpose — when it exits the container
+-// exits, and `docker ps` then reports what an operator means by "is the service
+-// running". A container that stayed up because its control plane was alive while the
+-// application had crashed would report healthy and serve nothing.
++// A provisioned service always contains the Breeze application and its own breeze-mcp
++// control instance. A fleet host also runs the optional Fleet Aggregator in that same
++// container. The application and control instance share one workspace — the control
++// instance's whole purpose is to generate, modify and verify the code the application
++// is running, and a control plane looking at a different copy of the project than the
++// one being served would be worse than useless.
++//
++// One entrypoint starts breeze-mcp in the background on the control port, starts the
++// aggregator in the background only when this service hosts it, and runs the app in
++// the foreground. The application is foreground on purpose — when it exits the
++// container exits, and `docker ps` then reports what an operator means by "is the
++// service running". A container whose control plane stayed alive after the app
++// crashed would report healthy and serve nothing.
+ //
+ // # Where breeze itself comes from
+ //
+-// A provisioned container needs the Breeze module twice: the generated application
+-// imports it, and the control instance *is* it. Both used to be resolved from the
+-// module proxy — `go install .../cmd/breeze-mcp@<pin>` for the binary, and the
+-// generated go.mod's own require for the library.
++// A provisioned container needs the Breeze module for the generated application, the
++// control instance, and the optional Fleet Aggregator. In proxy mode, the two runtime
++// binaries are installed from the same module version, and the generated go.mod resolves
++// the library from that version too.
+ //
+ // That is correct for a released orchestrator and broken for a development one. The
+ // working tree is routinely ahead of the newest tag: a package added since the last
+@@ -32,14 +32,14 @@
+ // cannot provision a container running the code it was built from.
+ //
+ // So when the module's source is on disk, it is copied into the build context and the
+-// generated go.mod is pointed at it with a `replace`. Both the application and the
+-// control binary are then compiled from exactly the tree that provisioned them, and
+-// neither needs the proxy at all.
++// generated go.mod is pointed at it with a `replace`. The application, control binary,
++// and Fleet Aggregator are then compiled from exactly the tree that provisioned them,
++// and none needs the proxy at all.
+ //
+ // Compiling inside the image rather than copying a host-built binary in is what keeps
+ // this portable: the orchestrator may well run on Windows or arm64 while the image is
+ // linux/amd64, and a copied executable would produce a container whose control plane
+-// cannot exec. The build stage settles the target platform once, for both binaries.
++// cannot exec. The build stage settles the target platform once, for all binaries.
+ //
+ // Without local source — a released binary installed with `go install` — it falls back
+ // to the proxy and the version pin, which is the right behaviour there: a tagged
+@@ -139,8 +139,8 @@
+ // necessarily running the same tool set.
+ //
+ // vendored says whether the build context carries Breeze's own source under
+-// breeze-src/. When it does, both binaries are compiled from it and the proxy is not
+-// consulted; see the file comment for why that is the default whenever source exists.
++// breeze-src/. When it does, all three binaries are compiled from it and the proxy is
++// not consulted; see the file comment for why that is the default whenever source exists.
+ func provisionDockerfile(mcpVersion string, vendored bool) string {
+ 	if vendored {
+ 		return provisionDockerfileFromSource()
+@@ -148,7 +148,8 @@
+ 	return provisionDockerfileFromProxy(mcpVersion)
+ }
+ 
+-// provisionDockerfileFromSource builds both binaries from the copied-in module.
++// provisionDockerfileFromSource builds the application, control plane, and Fleet Aggregator
++// from the copied-in module.
+ //
+ // The `replace` is written by rewriteGoModForVendoredBreeze before the build, so the
+ // application's own import of Breeze resolves to breeze-src/ too — one source of truth
+@@ -159,8 +160,8 @@
+ // dependencies, and the generated go.sum has no entries for those.
+ func provisionDockerfileFromSource() string {
+ 	return fmt.Sprintf(`# syntax=docker/dockerfile:1
+-# Generated by breeze-mcp provision_service. Two processes, one workspace: the
+-# Breeze application in the foreground, its breeze-mcp control instance behind it.
++# Generated by breeze-mcp provision_service. The app and control plane share a
++# workspace; the Fleet Aggregator is available when this service hosts one.
+ #
+ # Breeze is compiled from source copied into this context under breeze-src/, not
+ # fetched from the module proxy. The orchestrator that produced this file was running
+@@ -230,7 +231,8 @@
+ }
+ 
+ // provisionDockerfileFromProxy is the released-orchestrator path: no local source, so
+-// Breeze comes from the module proxy at a pinned version.
++// both the control plane and Fleet Aggregator are installed from the module proxy at
++// the orchestrator's pinned version.
+ func provisionDockerfileFromProxy(mcpVersion string) string {
+ 	pin := strings.TrimSpace(mcpVersion)
+ 	note := "# Pinned to the orchestrator's own version, so this instance serves the same tools."
+@@ -242,8 +244,8 @@
+ 	}
+ 
+ 	return fmt.Sprintf(`# syntax=docker/dockerfile:1
+-# Generated by breeze-mcp provision_service. Two processes, one workspace: the
+-# Breeze application in the foreground, its breeze-mcp control instance behind it.
++# Generated by breeze-mcp provision_service. The app and control plane share a
++# workspace; the Fleet Aggregator is available when this service hosts one.
+ 
+ FROM %s AS build
+ 
+@@ -255,6 +257,7 @@
+ 
+ %s
+ RUN CGO_ENABLED=0 GOBIN=/out go install %s/cmd/breeze-mcp@%s
++RUN CGO_ENABLED=0 GOBIN=/out go install %s/cmd/fleet-aggregator@%s
+ 
+ FROM alpine:3.22
+ 
+@@ -267,6 +270,7 @@
+ COPY --from=build /src /workspace
+ COPY --from=build /out/app /usr/local/bin/app
+ COPY --from=build /out/breeze-mcp /usr/local/bin/breeze-mcp
++COPY --from=build /out/fleet-aggregator /usr/local/bin/fleet-aggregator
+ COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+ RUN chmod +x /usr/local/bin/entrypoint.sh
+ 
+@@ -282,7 +286,7 @@
+     CMD wget -qO- http://127.0.0.1:%d/ >/dev/null || exit 1
+ 
+ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+-`, buildImageTag(), note, breezeModulePath, pin, containerControlPort, containerAppPort, containerAppPort)
++`, buildImageTag(), note, breezeModulePath, pin, breezeModulePath, pin, containerControlPort, containerAppPort, containerAppPort)
+ }
+ 
+ // provisionEntrypoint renders the entrypoint script.
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,23 @@
+ 
+ ## [Unreleased]
+ 
++### Fleet provisioning: Linux container-to-aggregator routing
++
++- **Fixed Fleet heartbeats and spans silently missing from provisioned fleets on Linux.** The
++  aggregator's host-published port is intentionally bound to `127.0.0.1`, so a peer container
++  cannot reach that listener through `host.docker.internal`/`host-gateway`. The hosting service
++  now writes to its own loopback on the aggregator's container port; peer services use the
++  hosting container's private bridge IPv4 address on that same container port. The public
++  `aggregator_url` remains the host-side loopback-published address, and no additional host
++  interface is exposed.
++
++### Fleet provisioning: proxy-built images
++
++- **Fixed release-mode Fleet hosts missing the aggregator executable.** The Dockerfile
++  generated when no local Breeze source tree is available now installs and copies
++  `fleet-aggregator` at the same pinned module version as `breeze-mcp`; the entrypoint
++  can therefore start the optional aggregator in both source-built and proxy-built images.
++
+ ### Events and workflow audit: lifecycle events nothing emitted, a condition that could kill the process, double runs on Resume, an unbounded default store
+ 
+ A second pass over `events/`, `workflow/`, the events bridge in `observability/` and the dashboard's Events page, for
