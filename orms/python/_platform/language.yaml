@@ -1,0 +1,28 @@
+# PLATFORM-OWNED (see .github/CODEOWNERS). Every Python ORM shares ONE platform-written HTTP harness
+# (harness.py + server.py): routing, parameter parsing and JSON are not the contributor's business.
+# An ORM contributes store.py defining create({url, poolSize}) that returns the data-access object.
+id: python
+name: Python
+allowed_files: ["store.py", "*.py", "requirements.txt", "benchmark.yaml", "README.md"]
+required_files: ["benchmark.yaml", "requirements.txt", "store.py"]
+required_symbols: ['def create\(']
+reserved_files: ["server.py", "harness.py", "direct.py", "queries.json", "zz_launcher.py"]
+source_globs: ["*.py", "requirements.txt"]
+max_files: 12
+max_file_bytes: 65536
+max_total_bytes: 262144
+forbidden:
+  - {pattern: '(?i)\b(import\s+subprocess|from\s+subprocess|import\s+socketserver|import\s+socket|import\s+signal|import\s+mmap|os\.fork|os\.system|os\.popen|os\.exec\w*)\b', message: "processes, raw sockets, signals and forks are not allowed"}
+  - {pattern: '(?i)\b(import\s+(http|http\.server|wsgiref)|from\s+(http|http\.server|wsgiref))\b', message: "HTTP serving is the harness' job"}
+  - {pattern: '(?i)\b(eval|exec)\s*\(\s*["'']', message: "dynamic code execution is not allowed"}
+  - {pattern: '(?i)\b(import\s+ctypes|from\s+ctypes)\b', message: "native bindings are not allowed"}
+  - {pattern: '(?i)(GC\.set_threshold|sys\.setswitchinterval|sys\.setrecursionlimit|threading\.stack_size|resource\.setrlimit|PYTHONHASHSEED)', message: "runtime tuning is applied by the platform"}
+  - {pattern: '(?i)\b(synchronous_commit|fsync|full_page_writes|session_replication_role|pg_sleep|set\s+local|listen\s+\w+|prepare\s+\w+\s+as)\b', message: "database session/engine tuning is not allowed: the database is shared and fixed"}
+  - {pattern: '(?i)\b(create|alter|drop)\s+(temp\w*|unlogged|table|index|view|function|trigger|extension|role|database|system)\b', message: "DDL is not allowed"}
+  - {pattern: '(?i)\b(redis|aioredis|memcache\w*|pymemcache|dogpile\.cache|beaker|cachetools|functools\.cache|lru_cache)\b', message: "result caching is not allowed: every request must query the database"}
+  - {pattern: '(?i)\b(?:zrk|wrk2?)\b', message: "must not reference the load generator"}
+  - {pattern: '(?i)user-?agent', message: "request fingerprinting is not allowed"}
+  - {pattern: '(?i)benchnet|:9100', message: "must not reference platform internals"}
+env_patterns: ['os\.environ\s*\[\s*["'']([A-Za-z0-9_]+)["'']\s*\]', 'os\.environ\.get\s*\(\s*["'']([A-Za-z0-9_]+)["'']', 'os\.getenv\s*\(\s*["'']([A-Za-z0-9_]+)["'']']
+dynamic_env: ['os\.environ\s*\[\s*[^"''\s\]]', 'os\.environ\.get\s*\(\s*[^"''\s]', 'os\.environ\.items', 'os\.environ\.values', 'os\.environ\.copy', 'dict\s*\(\s*os\.environ']
+allowed_env: []                         # configuration arrives as create({url, poolSize}), never the environment

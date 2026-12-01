@@ -76,7 +76,13 @@ func (h *directCounts) percentile(p float64) float64 {
 	if n <= 0 {
 		return 0
 	}
-	rank := int64(math.Ceil(p * float64(n)))
+	// Same quantile definition as HdrHistogram (rank = round(p*n), at least 1): the engine merges
+	// these histograms and publishes the pooled percentiles next to the framework suite's HDR values,
+	// so p90 must mean the same thing in both suites.
+	rank := int64(p*float64(n) + 0.5)
+	if rank < 1 {
+		rank = 1
+	}
 	var count int64
 	for b, c := range h.hist {
 		count += c

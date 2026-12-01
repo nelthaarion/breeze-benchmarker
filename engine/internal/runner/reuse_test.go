@@ -5,10 +5,13 @@ import (
 
 	"benchplatform/internal/config"
 	"benchplatform/internal/model"
+	"benchplatform/internal/store"
 )
 
 func partialCfg() model.RunConfig {
-	return model.RunConfig{Mode: model.ModePartial, Endpoints: []string{"json"}, Connections: []int{64}, RateRampStart: 100, RateRampEnd: 5000}
+	// A normalized run always has rounds >= 1; the fixture reflects that (rampMatches requires it).
+	return model.RunConfig{Mode: model.ModePartial, Endpoints: []string{"json"}, Connections: []int{64},
+		RateRampStart: 100, RateRampEnd: 5000, Rounds: 2}
 }
 
 func stored(fp string) *model.IntegrationResult {
@@ -48,7 +51,7 @@ func TestOnlyMissingEndpointConnectionPairsAreMeasured(t *testing.T) {
 	cfg := partialCfg()
 	cfg.Connections = []int{64, 256}
 	cfg.Endpoints = []string{"json", "query"}
-	ru := reuseOf(stored("same"), cfg)
+	ru := reuseOf(stored("same"), cfg, 2)
 	if len(ru.Endpoints) != 1 {
 		t.Fatalf("finished json@64 must be kept: %+v", ru.Endpoints)
 	}
@@ -57,7 +60,7 @@ func TestOnlyMissingEndpointConnectionPairsAreMeasured(t *testing.T) {
 	}
 	changed := partialCfg()
 	changed.RateRampEnd = 6000
-	if got := reuseOf(stored("same"), changed); len(got.Endpoints) != 0 {
+	if got := reuseOf(stored("same"), changed, 2); len(got.Endpoints) != 0 {
 		t.Fatal("a result from another ramp must not be reused")
 	}
 }
@@ -67,14 +70,14 @@ func TestTransientFailuresAreRetriedButAuditFindingsAreKept(t *testing.T) {
 	flaky := stored("same")
 	flaky.Endpoints[0].Valid = false
 	flaky.Endpoints[0].InvalidReason = "Zrk failed: exit status 1"
-	if got := reuseOf(flaky, cfg); len(got.Endpoints) != 0 {
+	if got := reuseOf(flaky, cfg, 2); len(got.Endpoints) != 0 {
 		t.Fatal("transient measurement failure must be retried")
 	}
 	cheat := stored("same")
 	cheat.Endpoints[0].Valid = false
 	cheat.Endpoints[0].InvalidReason = "conformance failed: 3 of 30 randomised cases wrong"
 	cheat.Endpoints[0].Levels = nil
-	if got := reuseOf(cheat, cfg); len(got.Endpoints) != 1 {
+	if got := reuseOf(cheat, cfg, 2); len(got.Endpoints) != 1 {
 		t.Fatal("deterministic audit finding should be retained")
 	}
 }
@@ -88,11 +91,11 @@ func TestRampMatchingAndPhaseBPlanning(t *testing.T) {
 		t.Fatal("different end rate must not match")
 	}
 	cfg := partialCfg()
-	if needsPhaseB(cfg, ir, nil) {
+	if needsPhaseB(cfg, ir, nil, 2) {
 		t.Fatal("complete ramp should not need phase B")
 	}
 	cfg.RateRampStart = 200
-	if !needsPhaseB(cfg, ir, nil) {
+	if !needsPhaseB(cfg, ir, nil, 2) {
 		t.Fatal("changed ramp start must need phase B")
 	}
 	if got := capacityOnly(ir.Endpoints[0].Levels); len(got) != 1 || got[0].Kind != "capacity" {
@@ -198,4 +201,69 @@ func endpointWithRamp(n int) *model.EndpointResult {
 		rounds[i].Round = i + 1
 	}
 	return &model.EndpointResult{Valid: true, Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: rounds}}}
+}
+
+func TestInheritSettingsCopiesTheMeasurementSettings(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := model.RunConfig{Mode: model.ModePartial, Threads: 4, DurationSec: 20, Rounds: 3, CapacityRounds: 1,
+		RateRampStart: 200, RateRampEnd: 8000, PayloadValues: 50, MaxErrorRate: 0.02, AuditCases: 40,
+		SQLAudit: "report", Seed: 99, ORMConcurrency: 32, Connections: []int{64, 512},
+		EnergyDurationSec: 45, EnergyRounds: 4, IdleWindows: 3, IdleWindowSec: 5, IdleMaxSpread: 0.2, IdleMaxDrift: 0.1}
+	if err := st.SaveSnapshot(&model.Run{ID: "snapshot", Status: "completed", Config: old}); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{St: st}
+	got, err := r.InheritSettings(model.RunConfig{Mode: model.ModePartial, Suites: []string{model.SuiteFramework},
+		Frameworks: []string{"go-breeze"}, Threads: 16, DurationSec: 10, Rounds: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Threads != 4 || got.DurationSec != 20 || got.Rounds != 3 || got.CapacityRounds != 1 ||
+		got.RateRampStart != 200 || got.RateRampEnd != 8000 || got.PayloadValues != 50 || got.MaxErrorRate != 0.02 ||
+		got.AuditCases != 40 || got.SQLAudit != "report" || got.Seed != 99 || got.ORMConcurrency != 32 ||
+		got.EnergyDurationSec != 45 || got.EnergyRounds != 4 || got.IdleWindows != 3 || got.IdleWindowSec != 5 ||
+		got.IdleMaxSpread != 0.2 || got.IdleMaxDrift != 0.1 {
+		t.Fatalf("the dataset's measurement settings were not inherited: %+v", got)
+	}
+	if len(got.Connections) != 2 || got.Connections[0] != 64 || got.Connections[1] != 512 {
+		t.Fatalf("connections must be inherited too: %v", got.Connections)
+	}
+	// The selection is the caller's business and must not be overwritten.
+	if len(got.Suites) != 1 || got.Suites[0] != model.SuiteFramework || len(got.Frameworks) != 1 || got.Frameworks[0] != "go-breeze" {
+		t.Fatalf("the selection was overwritten: %+v", got)
+	}
+	// The point of inheriting: the settings signature matches the dataset's, so publishing this filtered run
+	// keeps every other stored implementation instead of dropping it as incompatible.
+	for _, kind := range []string{model.SuiteFramework, model.SuiteORM} {
+		if settingsSignature(old, "report", kind) != settingsSignature(got, "report", kind) {
+			t.Fatalf("the %s settings signature must match the dataset's after inheriting", kind)
+		}
+	}
+	// Inheriting must not alias the stored slice: a later change to the run config may not mutate the snapshot.
+	got.Connections[0] = 999
+	again, err := r.InheritSettings(model.RunConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Connections[0] != 64 {
+		t.Fatalf("the stored connections were mutated through the inherited config: %v", again.Connections)
+	}
+}
+
+func TestInheritSettingsIsANoOpWithoutASnapshot(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{St: st}
+	got, err := r.InheritSettings(model.RunConfig{Threads: 8, DurationSec: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Threads != 8 || got.DurationSec != 12 {
+		t.Fatalf("the first run of a dataset has nothing to inherit: %+v", got)
+	}
 }

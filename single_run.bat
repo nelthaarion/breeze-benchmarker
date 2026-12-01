@@ -27,8 +27,17 @@ where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
 docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
 docker compose version >nul 2>&1 || (echo Docker Compose v2 is required 1>&2 & exit /b 1)
 docker buildx version >nul 2>&1 || (echo Docker Buildx/BuildKit is required 1>&2 & exit /b 1)
-docker compose config --quiet
-if errorlevel 1 (echo docker compose config failed; check .env and compose files 1>&2 & exit /b 1)
+
+rem The base compose file always applies. The power override bind-mounts /sys/class/powercap for host
+rem RAPL access; it is only valid on a Linux host, so it is opt-in on Windows (set BENCH_POWER_OVERRIDE=1).
+set "COMPOSE=-f docker-compose.yml"
+if "%BENCH_POWER_OVERRIDE%"=="1" if exist "docker-compose.power.yml" set "COMPOSE=%COMPOSE% -f docker-compose.power.yml"
+
+docker compose %COMPOSE% config --quiet
+if errorlevel 1 (
+  echo docker compose config failed; check .env and compose files 1>&2
+  exit /b 1
+)
 
 for /f "tokens=1,2" %%A in ('docker info --format "{{.NCPU}} {{.MemTotal}}"') do (
   set "DOCKER_NCPU=%%A"
@@ -41,16 +50,31 @@ if errorlevel 1 (
 )
 
 echo Selected target: %SUITE%/%IMPLEMENTATION_ID%
-echo Inspecting current saved endpoint data before the run...
-docker compose --profile bench run --no-deps --build --rm runner plan -kind %SUITE% -id %IMPLEMENTATION_ID%
-if errorlevel 1 exit /b %ERRORLEVEL%
+echo Inspecting the saved dataset before the run...
+docker compose %COMPOSE% --profile bench run -T --no-deps --build --rm runner plan -kind %SUITE%
+if errorlevel 1 exit /b 1
 
-echo Running only %IMPLEMENTATION_ID% in partial mode; compatible endpoint measurements will be retained.
+echo.
+echo Running only %IMPLEMENTATION_ID% with the dataset's own settings (-inherit-settings).
+echo Its measurements replace the stored ones; every other compatible implementation is kept.
 if /I "%SUITE%"=="framework" (
-  docker compose --profile bench run --build --rm runner run -mode partial -threads 4 -suites framework -frameworks %IMPLEMENTATION_ID%
+  docker compose %COMPOSE% --profile bench run -T --build --rm runner run -mode partial -suites framework -inherit-settings -frameworks %IMPLEMENTATION_ID%
 ) else (
-  docker compose --profile bench run --build --rm runner run -mode partial -threads 4 -suites orm -orms %IMPLEMENTATION_ID%
+  docker compose %COMPOSE% --profile bench run -T --build --rm runner run -mode partial -suites orm -inherit-settings -orms %IMPLEMENTATION_ID%
 )
-set "RC=%ERRORLEVEL%"
-docker compose --profile bench stop postgres >nul 2>&1
+if errorlevel 1 (
+  set "RC=1"
+) else (
+  set "RC=0"
+)
+
+rem Stop the database: the run is a one-shot job, nothing should keep a container alive afterwards.
+docker compose %COMPOSE% --profile bench stop postgres >nul 2>&1
+
+echo.
+echo Merged dataset after the run:
+rem Informational only: the run above has already been published, so a failure to re-read the dataset
+rem must not turn a successful run into a failed one.
+docker compose %COMPOSE% --profile bench run -T --no-deps --rm runner plan -kind %SUITE%
+if errorlevel 1 echo warning: could not re-read the merged dataset (the run itself succeeded) 1>&2
 exit /b %RC%

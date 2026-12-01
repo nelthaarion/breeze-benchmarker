@@ -112,7 +112,13 @@ func pooledLatency(rounds []model.RoundResult) (map[string]float64, int64, error
 		return nil, 0, errors.New("merged ORM histogram is empty")
 	}
 	percentile := func(p float64) float64 {
-		rank := uint64(math.Ceil(p * float64(count)))
+		// rank = round(p*count), at least 1: the definition of HdrHistogram, which produces the framework
+		// suite's percentiles. The ORM drivers use the same rule, so a pooled ORM p90 and a pooled
+		// framework p90 are the same statistic.
+		rank := uint64(math.Floor(p*float64(count) + 0.5))
+		if rank < 1 {
+			rank = 1
+		}
 		var seen uint64
 		for i, n := range bins {
 			seen += n

@@ -1,0 +1,11 @@
+schema_version: 1
+name: Hibernate
+version: "6.6"
+website: https://hibernate.org/orm
+description: >-
+  Hibernate ORM's native API (find by id, HQL selects with pagination, HQL bulk update/delete,
+  projection queries for the relations graph) for single/multiple/update/delete/relations. The
+  correlated-subquery join, the generated-key insert and the multi-row insert run through
+  createNativeQuery with the canonical SQL.
+notes: Hibernate defaults (session per operation, transaction around every write, built-in connection pool). Pool size comes from the platform.
+raw_sql: [orm_complex, orm_insert, orm_bulk_insert]

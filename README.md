@@ -185,9 +185,16 @@ publishes the merged dashboard JSON. It preserves other compatible implementatio
 replacing the dataset with a one-implementation result. `benchd plan` can be run directly inside the runner container to
 inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
 
+The script passes `-inherit-settings`, so the run measures under the **settings of the stored snapshot** (threads,
+duration, rounds, ramp, cooldown, payload, error limit, probes, audit, energy settings, connections). That is what makes
+the result compatible with the dataset: a single-implementation run with different settings would change the settings
+signature, make every stored implementation incompatible, and publishing it would drop all of them from
+`results.json`. On Windows the RAPL override is opt-in (`set BENCH_POWER_OVERRIDE=1`), because `/sys/class/powercap`
+only exists on a Linux host.
+
 Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
 endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, rate_ramp_start, rate_ramp_end, cooldown_seconds,
-payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
+payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish, inherit_settings`.
 `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
 
 ## Direct ORM benchmarking

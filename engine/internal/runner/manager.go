@@ -41,6 +41,14 @@ func (m *Manager) Current() string {
 
 // Start validates cfg, creates the run and executes it in the background.
 func (m *Manager) Start(cfg model.RunConfig) (*model.Run, error) {
+	if cfg.InheritSettings {
+		inherited, err := m.R.InheritSettings(cfg)
+		if err != nil {
+			return nil, err
+		}
+		inherited.InheritSettings = cfg.InheritSettings
+		cfg = inherited
+	}
 	if err := cfg.Normalize(); err != nil {
 		return nil, err
 	}

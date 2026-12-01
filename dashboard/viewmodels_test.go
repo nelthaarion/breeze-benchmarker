@@ -277,8 +277,8 @@ func TestPerRequestJoulesAreRescaledToMillijoules(t *testing.T) {
 }
 
 func TestDashboardRefusesAnOlderSchema(t *testing.T) {
-	if supportedSchema != 3 {
-		t.Fatalf("the dashboard must track the v3 energy schema, got %d", supportedSchema)
+	if supportedSchema != 4 {
+		t.Fatalf("the dashboard must track the v4 schema (energy methodology v3 + pooled percentiles), got %d", supportedSchema)
 	}
 }
 

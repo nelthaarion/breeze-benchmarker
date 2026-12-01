@@ -1,0 +1,1264 @@
+diff --git a/README.md b/README.md
+index e9852a6ac064e96c621fa9706a470e96c9910529..663f56da66a1418cbe9ab958238d6c106067290c 100755
+--- a/README.md
++++ b/README.md
+@@ -185,9 +185,16 @@ publishes the merged dashboard JSON. It preserves other compatible implementatio
+ replacing the dataset with a one-implementation result. `benchd plan` can be run directly inside the runner container to
+ inspect all coverage, or just one target with `-kind framework -id go-breeze` / `-kind orm -id go-gorm`.
+ 
++The script passes `-inherit-settings`, so the run measures under the **settings of the stored snapshot** (threads,
++duration, rounds, ramp, cooldown, payload, error limit, probes, audit, energy settings, connections). That is what makes
++the result compatible with the dataset: a single-implementation run with different settings would change the settings
++signature, make every stored implementation incompatible, and publishing it would drop all of them from
++`results.json`. On Windows the RAPL override is opt-in (`set BENCH_POWER_OVERRIDE=1`), because `/sys/class/powercap`
++only exists on a Linux host.
++
+ Run options (`benchd run -h`, or `{"mode": "partial"}` in the API): `mode, suites, frameworks, orms, languages,
+ endpoints, connections, orm_concurrency, threads, duration_seconds, rounds, capacity_rounds, rate_ramp_start, rate_ramp_end, cooldown_seconds,
+-payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish`.
++payload_values, max_error_rate, probe_rate, audit_cases, sql_audit, seed, shuffle_order, no_publish, inherit_settings`.
+ `make bench-dev ARGS="-frameworks go-gin -endpoints json"` is the quick, unpublished development run.
+ 
+ ## Direct ORM benchmarking
+diff --git a/dashboard/viewmodels.go b/dashboard/viewmodels.go
+index 3ee249fc6cfb0ec0a412a153d781186b3957df49..d52f6a22fd950e721862337c4b3ea5e61a3ee21a 100644
+--- a/dashboard/viewmodels.go
++++ b/dashboard/viewmodels.go
+@@ -481,6 +481,8 @@ var allMetrics = []metricCol{
+ 		Note: "Dynamic package energy per second."},
+ 	{Key: "package_power_w", Label: "CPU package power", Short: "Package power", Unit: "W",
+ 		Note: "Raw RAPL package power of the device under test, including its idle draw."},
++	{Key: "idle_power_w", Label: "Idle power (baseline)", Short: "Idle power", Unit: "W",
++		Note: "Paired idle windows measured immediately before and after the workload, service running and unloaded. This is the figure subtracted from package energy."},
+ 	{Key: "wall_energy_j", Label: "Whole-server energy (AC meter)", Short: "Wall energy", Unit: "J",
+ 		Note: "Measured by an independent external AC power meter. Never derived from CPU counters."},
+ 	{Key: "attributed_energy_per_operation_j", Label: "Estimated attribution per database operation", Short: "Est. attribution / DB op", Unit: "mJ",
+@@ -498,7 +500,7 @@ func energyMetric(key string) bool {
+ 	switch key {
+ 	case "energy_per_success_j", "energy_per_1m_success_j", "dynamic_package_energy_j", "dynamic_package_power_w",
+ 		"package_energy_j", "package_power_w", "total_energy_j", "total_energy_wh", "energy_per_request_j",
+-		"avg_power_w", "idle_power_before_w", "idle_power_after_w", "idle_energy_j",
++		"avg_power_w", "idle_power_before_w", "idle_power_after_w", "idle_power_w", "idle_energy_j",
+ 		"wall_energy_j", "wall_power_w",
+ 		"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j":
+ 		return true
+diff --git a/dashboard/viewmodels_test.go b/dashboard/viewmodels_test.go
+index a56628c40f58e0b11c52ba2b1cf0534c46f1a9c3..89647fac40595667d0d62ba28f7ad949b905f800 100644
+--- a/dashboard/viewmodels_test.go
++++ b/dashboard/viewmodels_test.go
+@@ -277,8 +277,8 @@ func TestPerRequestJoulesAreRescaledToMillijoules(t *testing.T) {
+ }
+ 
+ func TestDashboardRefusesAnOlderSchema(t *testing.T) {
+-	if supportedSchema != 3 {
+-		t.Fatalf("the dashboard must track the v3 energy schema, got %d", supportedSchema)
++	if supportedSchema != 4 {
++		t.Fatalf("the dashboard must track the v4 schema (energy methodology v3 + pooled percentiles), got %d", supportedSchema)
+ 	}
+ }
+ 
+diff --git a/docker-compose.dut.yml b/docker-compose.dut.yml
+index 769b9e5c1a019a37848a907654991fb50f2d969f..3db077583c46b10f2275bc691afed42f94b017b6 100755
+--- a/docker-compose.dut.yml
++++ b/docker-compose.dut.yml
+@@ -32,6 +32,9 @@ services:
+     # Root and the host PID namespace: the counters and /proc/stat describe the machine, not a container.
+     user: "0:0"
+     pid: host
++    # Host cgroup namespace: the SUT and PostgreSQL containers are siblings of this agent on the host,
++    # so their cgroup v2 directories are only visible from the host's cgroup namespace.
++    cgroup: host
+     environment:
+       BENCH_AGENT_LISTEN: ":8100"
+       BENCH_AGENT_TOKEN: "${BENCH_AGENT_TOKEN:?set BENCH_AGENT_TOKEN to a random secret of at least 16 characters}"
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 8383085c8846c2a1fd1772981f87f88b49429e35..4c686455f38272baa1e61e80e035bdfabf881e21 100755
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -23,6 +23,11 @@ x-runner: &runner
+   depends_on:
+     postgres:
+       condition: service_healthy
++  # The runner reads the cgroup v2 counters of the systems under test, which are sibling containers on
++  # the host. That needs the host cgroup hierarchy and the host cgroup namespace: with Docker's default
++  # private namespace the runner only ever sees its own subtree, every SUT cgroup read fails, and with it
++  # CPU/throttling diagnostics and (in the isolated topology) the whole energy measurement.
++  cgroup: host
+   environment:
+     BENCH_DB_URL: postgres://bench:bench@postgres:5432/bench?sslmode=disable
+     BENCH_APP_DB_URL: postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable
+@@ -40,6 +45,7 @@ x-runner: &runner
+     BENCH_API_TOKEN: "${BENCH_API_TOKEN:-}"
+   volumes:
+     - /var/run/docker.sock:/var/run/docker.sock   # the runner builds and starts the implementations
++    - /sys/fs/cgroup:/sys/fs/cgroup:ro            # cgroup v2 counters of the SUT and PostgreSQL containers
+     - ./frameworks:/frameworks:ro
+     - ./orms:/orms:ro
+     - ./db:/db:ro
+diff --git a/engine/cmd/benchd/main.go b/engine/cmd/benchd/main.go
+index bc87adecc2688bc1dacef518cdcc2ed76e46c441..2a8af2ecb7fdfe0768265337881e7cbfc1a5918e 100644
+--- a/engine/cmd/benchd/main.go
++++ b/engine/cmd/benchd/main.go
+@@ -65,6 +65,10 @@ run flags:
+   -seed N                  -config FILE.json (a run configuration; flags override it)
+   -no-publish              keep the results with the run, but do not update results.json
+   -require-valid           exit non-zero unless every selected implementation passes every check
++  -inherit-settings        measure with the settings of the stored snapshot (threads, duration, rounds,
++                           ramp, cooldown, payload, error limit, probes, audit, energy settings, connections),
++                           so a filtered/single-implementation run merges into the existing dataset instead
++                           of making every stored implementation incompatible
+ 
+ energy flags (all part of the result fingerprint; changing one re-measures):
+   -energy-duration SECONDS      measured window of a rate-ramp energy run (default 30)
+@@ -462,6 +466,7 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
+ 	seed := fs.Int64("seed", 0, "")
+ 	noPublish := fs.Bool("no-publish", false, "")
+ 	require := fs.Bool("require-valid", false, "")
++	inheritSettings := fs.Bool("inherit-settings", false, "")
+ 	energyDuration := fs.Int("energy-duration", 0, "")
+ 	energyRounds := fs.Int("energy-rounds", 0, "")
+ 	idleWindows := fs.Int("idle-windows", 0, "")
+@@ -550,6 +555,9 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
+ 	if set["no-publish"] {
+ 		cfg.NoPublish = *noPublish
+ 	}
++	if set["inherit-settings"] {
++		cfg.InheritSettings = *inheritSettings
++	}
+ 	if set["energy-duration"] {
+ 		cfg.EnergyDurationSec = *energyDuration
+ 	}
+diff --git a/engine/internal/compare/compare.go b/engine/internal/compare/compare.go
+index 57394063dfff686d141d94a9fbdefbed35a23c13..4d88877b452d1eb17f6b57bf50393b9a04b335dd 100644
+--- a/engine/internal/compare/compare.go
++++ b/engine/internal/compare/compare.go
+@@ -360,10 +360,13 @@ func OverallRanking(run *model.Run, suite string, conns int, languages []string)
+ 
+ // ---------------------------------------------------------------- dashboard report
+ 
+-var ReportMetrics = []string{model.MThroughput, model.MLatAvg, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MLatP999, model.MCPUPerReq, model.MCPUPercent,
++// ReportMetrics are the metrics rendered into every published view (results.json). Values computed
++// by the engine must be listed here or they are silently dropped from the dashboard data.
++var ReportMetrics = []string{model.MThroughput, model.MLatAvg, model.MLatP50, model.MLatP90, model.MLatP95, model.MLatP99, model.MLatP999,
++        model.MCPUPerReq, model.MCPUPercent, model.MCPUCores,
+         model.MMemAvg, model.MMemPeak, model.MAllocs, model.MAllocBytes,
+-        model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyPerReq,
+-        model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
++        model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh, model.MEnergyPerReq,
++        model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdlePowerW, model.MIdleEnergyJ,
+         model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+         model.MWallEnergyJ, model.MWallPowerW,
+         model.MAttrPower, model.MAttrEnergyPerReq, model.MAttrEnergyPerOp, model.MDBCalls, model.MErrorRate}
+diff --git a/engine/internal/dut/dut_test.go b/engine/internal/dut/dut_test.go
+index bfc61c1ad346e514b23c209f7121a72d30bbcdd4..65704a11ff2eb29000438f2ef2ceaf9fec21e8d7 100644
+--- a/engine/internal/dut/dut_test.go
++++ b/engine/internal/dut/dut_test.go
+@@ -200,8 +200,18 @@ func TestAgentAndRemoteCarryTheMeasurementAcrossTheNetwork(t *testing.T) {
+ 	if !info.RAPLAvailable || info.Packages != 2 || len(info.Domains) != 2 {
+ 		t.Fatalf("the remote host description lost information: %+v", info)
+ 	}
+-	if !r.Isolated() {
+-		t.Fatal("an attested remote DUT with a different kernel boot id is the isolated topology")
++	// This test agent runs on the same kernel as the client; a remote URL alone is not isolation.
++	if r.Isolated() {
++		t.Fatal("a remote agent on the same kernel boot must not be classified as an isolated DUT")
++	}
++	local := sysmetrics.KernelBootID()
++	if local == "" {
++		t.Skip("this host does not expose /proc/sys/kernel/random/boot_id")
++	}
++	attested := &Remote{BaseURL: r.BaseURL, Token: r.Token, HC: r.HC,
++		confirmPhysicalIsolation: true, info: HostInfo{KernelBootID: local + "-other-machine"}}
++	if !attested.Isolated() {
++		t.Fatal("an attested remote DUT with a different kernel boot ID must be the isolated topology")
+ 	}
+ 
+ 	f.setEnergy(t, 1_000_000, 1_000_000)
+diff --git a/engine/internal/dut/idle.go b/engine/internal/dut/idle.go
+index 0f2887f811a8bee68c4869d11599fbb54b29173f..3e5993ec8bd947ddefb1ee68d3175cd4b75daa1d 100644
+--- a/engine/internal/dut/idle.go
++++ b/engine/internal/dut/idle.go
+@@ -49,6 +49,17 @@ func MeasureIdle(ctx context.Context, src Source, d time.Duration, t Targets, wh
+ 		return energy.IdleWindow{}, err
+ 	}
+ 	w := energy.IdleWindow{Seconds: delta.Seconds, PackageJ: delta.PackageJ, When: when}
++	// A window whose host CPU counters could not be read must not pass the "the machine is idle"
++	// gate: an unread /proc/stat is not a quiet machine. Fail the window instead. (A counter that
++	// does not advance is left at zero: some virtualised /proc/stat files are static, and the
++	// stability gate already judges the window on the power it measured.)
++	if a.HostBusyErr != "" || b.HostBusyErr != "" {
++		why := a.HostBusyErr
++		if why == "" {
++			why = b.HostBusyErr
++		}
++		return w, fmt.Errorf("the DUT's CPU-busy counters are unreadable: %s", why)
++	}
+ 	if a.HostBusySeconds > 0 && b.HostBusySeconds >= a.HostBusySeconds {
+ 		w.HostBusy = b.HostBusySeconds - a.HostBusySeconds
+ 	}
+diff --git a/engine/internal/energycheck/energycheck_test.go b/engine/internal/energycheck/energycheck_test.go
+index 82629dbb8aac74399bf3cfaf75b65543ae445c7d..aa100d4c24dcc95281a33e0984fbad951a733423 100644
+--- a/engine/internal/energycheck/energycheck_test.go
++++ b/engine/internal/energycheck/energycheck_test.go
+@@ -2,6 +2,7 @@ package energycheck
+ 
+ import (
+ 	"context"
++	"math"
+ 	"os"
+ 	"path/filepath"
+ 	"strconv"
+@@ -203,6 +204,20 @@ func TestRunMeasuresRealProcessesAgainstAFakePowercap(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 	var idle, alone int
++	// The baseline windows may run on a machine that is not actually idle (a loaded CI host is normal).
++	// Remember how busy the host was while the baseline was taken, so the loaded window can be judged
++	// against the simulated machine's physics (20 W + 4 W per busy CPU) instead of against a quiet-host
++	// assumption the environment cannot guarantee.
++	idleBusy, idleWindows := 0.0, 0.0
++	for _, r := range rep.Rows {
++		if r.Kind == "idle" && r.Seconds > 0 {
++			idleBusy += r.HostBusy / r.Seconds
++			idleWindows++
++		}
++	}
++	if idleWindows > 0 {
++		idleBusy /= idleWindows
++	}
+ 	for _, r := range rep.Rows {
+ 		if r.Seconds < 0.5 {
+ 			t.Fatalf("a window of %.2f s was requested as 0.7 s: %+v", r.Seconds, r.Phase)
+@@ -213,14 +228,17 @@ func TestRunMeasuresRealProcessesAgainstAFakePowercap(t *testing.T) {
+ 		case "alone":
+ 			alone++
+ 			// the burner thread must have been billed some CPU time (a loaded CI machine may starve it, so only
+-			// "some"), the host must have seen at least that much, and the simulated machine must draw more
+-			// than its baseline in proportion to the CPU time that was really used
++			// "some"), and the host must have seen at least that much
+ 			if r.Own <= 0 || r.HostBusy < 0.9*r.Own {
+ 				t.Fatalf("the burner's CPU time did not reach /proc: own %.2f s, host busy %.2f s in %.2f s", r.Own, r.HostBusy, r.Seconds)
+ 			}
+-			if r.TotalW-rep.BaselineW < 2*r.Own/r.Seconds {
+-				t.Fatalf("busy CPU must draw more than the baseline on the simulated machine (4 W per CPU): %.1f W vs %.1f W with %.2f CPUs of burner",
+-					r.TotalW, rep.BaselineW, r.Own/r.Seconds)
++			// The simulated machine draws 4 W per busy CPU. Whatever the host was doing while the
++			// baseline was taken, the window must show exactly the extra busy CPUs the burner added.
++			want := 4 * (r.HostBusy/r.Seconds - idleBusy)
++			if got := r.TotalW - rep.BaselineW; math.Abs(got-want) > math.Max(0.6, 0.3*math.Abs(want)) {
++				t.Fatalf("dynamic power must follow the simulated 4 W per busy CPU: got %.2f W, want %.2f W "+
++						"(total %.1f W, baseline %.1f W, host busy %.2f CPUs vs %.2f idle)",
++						got, want, r.TotalW, rep.BaselineW, r.HostBusy/r.Seconds, idleBusy)
+ 			}
+ 		}
+ 	}
+diff --git a/engine/internal/model/model.go b/engine/internal/model/model.go
+index 24d559afd38c616f44b33c60bbac693491e46cd0..91625d8c8777ea355eda4695c6dbfc3e38a3ce0f 100644
+--- a/engine/internal/model/model.go
++++ b/engine/internal/model/model.go
+@@ -60,6 +60,7 @@ const (
+ 	// derived from the raw counters and the paired idle baseline
+ 	MIdlePowerBeforeW = "idle_power_before_w"
+ 	MIdlePowerAfterW  = "idle_power_after_w"
++	MIdlePowerW       = "idle_power_w" // the figure actually subtracted: mean of both sides
+ 	MIdleEnergyJ      = "idle_energy_j"
+ 	MDynPackageJ      = "dynamic_package_energy_j"
+ 	MDynPackageW      = "dynamic_package_power_w"
+@@ -77,7 +78,7 @@ const (
+ var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MLatP999, MCPUPercent, MCPUCores,
+ 	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes,
+ 	MPackageJ, MPackageW, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq,
+-	MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
++	MIdlePowerBeforeW, MIdlePowerAfterW, MIdlePowerW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
+ 	MWallEnergyJ, MWallPowerW,
+ 	MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
+ 
+@@ -87,7 +88,7 @@ var Units = map[string]string{
+ 	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
+ 	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
+ 	MPackageJ: "J", MPackageW: "W",
+-	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdleEnergyJ: "J",
++	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdlePowerW: "W", MIdleEnergyJ: "J",
+ 	MDynPackageJ: "J", MDynPackageW: "W", MEnergyPerSuccess: "J/request", MEnergyPer1M: "J/1M requests",
+ 	MWallEnergyJ: "J", MWallPowerW: "W",
+ 	MAttrPower: "W", MAttrEnergyPerReq: "J/request", MAttrEnergyPerOp: "J/operation",
+@@ -106,7 +107,7 @@ var metricKind = map[string]string{
+ 	MPackageJ: KindMeasurement, MPackageW: KindMeasurement, MPower: KindMeasurement,
+ 	MEnergyJ: KindMeasurement, MEnergyWh: KindMeasurement, MEnergyPerReq: KindMeasurement,
+ 	MWallEnergyJ: KindMeasurement, MWallPowerW: KindMeasurement,
+-	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement,
++	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement, MIdlePowerW: KindMeasurement,
+ 	MIdleEnergyJ: KindDerived, MDynPackageJ: KindDerived, MDynPackageW: KindDerived,
+ 	MEnergyPerSuccess: KindDerived, MEnergyPer1M: KindDerived,
+ 	MAttrPower: KindEstimate, MAttrEnergyPerReq: KindEstimate, MAttrEnergyPerOp: KindEstimate,
+@@ -313,6 +314,11 @@ type RunConfig struct {
+ 	Seed           int64     `json:"seed,omitempty"`
+ 	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
+ 	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
++	// InheritSettings copies the measurement settings of the stored snapshot into this run before
++	// anything is measured. A filtered run (single implementation, -frameworks, -endpoints) then
++	// measures under the same settings as the dataset it is merged into, so publishing it can only
++	// replace the selected measurements instead of making every other implementation incompatible.
++	InheritSettings bool `json:"inherit_settings,omitempty"`
+ 
+ 	// Energy-specific measurement settings. Energy uses a longer window because counters are coarse
+ 	// and the idle baseline is re-established around every workload. EnergyRounds defaults to Rounds.
+diff --git a/engine/internal/runner/energy_test.go b/engine/internal/runner/energy_test.go
+index 96bc6100f3a2d4c58106526944d19b95f1d34b9d..2bcfb3204936df13dc951072756acbc6d55de5f7 100644
+--- a/engine/internal/runner/energy_test.go
++++ b/engine/internal/runner/energy_test.go
+@@ -603,3 +603,75 @@ func (s stubSource) Sample(context.Context, dut.Targets) (dut.Sample, error) {
+ func (s stubSource) Isolated() bool   { return s.isolated }
+ func (s stubSource) Describe() string { return "stub" }
+ func (s stubSource) Close() error     { return nil }
++
++// The figure every dynamic energy value subtracts is itself a published attribute: without it a reader
++// cannot reproduce dynamic_package_energy_j from the data.
++func TestIdlePowerBaselineIsPublished(t *testing.T) {
++	rr, _, _ := buildRound(synthetic())
++	m := metricOf(t, rr, model.MIdlePowerW)
++	if !m.Available || m.Value == nil || !near(*m.Value, 10, 1e-9) {
++		t.Fatalf("idle_power_w must carry the paired baseline: %+v", m)
++	}
++	if m.Kind != model.KindMeasurement || m.Quality != string(energy.QualityIsolatedDUT) {
++		t.Fatalf("idle_power_w must be labelled as a hardware measurement with its quality: %+v", m)
++	}
++	if got := value(t, rr, model.MIdleEnergyJ); !near(got, *m.Value*rr.Energy.DurationSec, 1e-6) {
++		t.Fatalf("idle energy must be the published idle power times the window: %v vs %v x %v", got, *m.Value, rr.Energy.DurationSec)
++	}
++}
++
++// A counter that did not advance produced no measurement. Publishing its zero would present "the CPU
++// used nothing" as a hardware fact, and it would rank as the most efficient implementation.
++func TestACounterThatDidNotAdvanceIsUnavailableNotZero(t *testing.T) {
++	in := synthetic()
++	for i := range in.smp.raw {
++		if in.smp.raw[i].Energy != nil {
++			in.smp.raw[i].Energy.UJ = []uint64{1000, 500}
++		}
++	}
++	rr, _, _ := buildRound(in)
++	for _, key := range []string{model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh,
++		model.MEnergyPerReq, model.MEnergyPerSuccess, model.MEnergyPer1M, model.MDynPackageJ, model.MIdleEnergyJ} {
++		m := metricOf(t, rr, key)
++		if m.Available || m.Value != nil {
++			t.Errorf("%s must not publish a zero counter as a measurement: %+v", key, m)
++		}
++		if m.Reason == "" {
++			t.Errorf("%s must explain why it is unavailable", key)
++		}
++	}
++}
++
++// Readings that stop before the window ends must be reported as the misalignment they are, with the
++// covered fraction, so the operator can see that the sampler stopped early.
++func TestASamplerThatStopsEarlyReportsTheSkew(t *testing.T) {
++	in := synthetic()
++	in.smp = syntheticSampler(time.Unix(5000, 0), 60, 40, 1.5, 1.8) // covers 5010..5015 of the 5010..5030 window
++	rr, _, _ := buildRound(in)
++	if rr.Energy.Quality != energy.QualityUnavailable {
++		t.Fatalf("a misaligned window must not be trusted: %q", rr.Energy.Quality)
++	}
++	if !strings.Contains(rr.Energy.Unavailable, "skew") || !strings.Contains(rr.Energy.Unavailable, "5.000 s of the 20.000 s") {
++		t.Fatalf("the reason must name the covered span and the skew: %q", rr.Energy.Unavailable)
++	}
++}
++
++// The cgroup record declares user and system CPU time; they must actually be filled, because "the same
++// total CPU time" can be mostly user or mostly kernel work.
++func TestCgroupDiagnosticsCarryUserAndSystemCPUTime(t *testing.T) {
++	rr, _, _ := buildRound(synthetic())
++	cg := rr.Energy.Cgroup
++	if cg == nil || !cg.Available {
++		t.Fatalf("cgroup diagnostics missing: %+v", cg)
++	}
++	// The synthetic SUT burns 1.5 cores for 20 s = 30 CPU seconds, all of it user time.
++	if !near(cg.SUTUserSeconds, 30, 1e-6) {
++		t.Fatalf("user CPU seconds %v, want 30", cg.SUTUserSeconds)
++	}
++	if !near(cg.SUTSysSeconds, 0, 1e-9) {
++		t.Fatalf("system CPU seconds %v, want 0", cg.SUTSysSeconds)
++	}
++	if !near(cg.SUTUserSeconds+cg.SUTSysSeconds, cg.SUTCPUSeconds, 1e-9) {
++		t.Fatalf("user + system must add up to the cgroup total: %v + %v vs %v", cg.SUTUserSeconds, cg.SUTSysSeconds, cg.SUTCPUSeconds)
++	}
++}
+diff --git a/engine/internal/runner/latency_histogram.go b/engine/internal/runner/latency_histogram.go
+index 545f853f5973de27504d951f261a4c4c3f58154a..8d5909297fcaf6750dd36578662d70f6e19d7eff 100644
+--- a/engine/internal/runner/latency_histogram.go
++++ b/engine/internal/runner/latency_histogram.go
+@@ -112,7 +112,13 @@ func pooledLatency(rounds []model.RoundResult) (map[string]float64, int64, error
+ 		return nil, 0, errors.New("merged ORM histogram is empty")
+ 	}
+ 	percentile := func(p float64) float64 {
+-		rank := uint64(math.Ceil(p * float64(count)))
++		// rank = round(p*count), at least 1: the definition of HdrHistogram, which produces the framework
++		// suite's percentiles. The ORM drivers use the same rule, so a pooled ORM p90 and a pooled
++		// framework p90 are the same statistic.
++		rank := uint64(math.Floor(p*float64(count) + 0.5))
++		if rank < 1 {
++			rank = 1
++		}
+ 		var seen uint64
+ 		for i, n := range bins {
+ 			seen += n
+diff --git a/engine/internal/runner/manager.go b/engine/internal/runner/manager.go
+index edfb7e75543fcabfc09914c0d1f32de5977bd44b..ee9c8eea8eaf44d709ccd0d5770e830cadd15538 100644
+--- a/engine/internal/runner/manager.go
++++ b/engine/internal/runner/manager.go
+@@ -41,6 +41,14 @@ func (m *Manager) Current() string {
+ 
+ // Start validates cfg, creates the run and executes it in the background.
+ func (m *Manager) Start(cfg model.RunConfig) (*model.Run, error) {
++	if cfg.InheritSettings {
++		inherited, err := m.R.InheritSettings(cfg)
++		if err != nil {
++			return nil, err
++		}
++		inherited.InheritSettings = cfg.InheritSettings
++		cfg = inherited
++	}
+ 	if err := cfg.Normalize(); err != nil {
+ 		return nil, err
+ 	}
+diff --git a/engine/internal/runner/measure.go b/engine/internal/runner/measure.go
+index 6ee84cdd149b20cb47134125bd5163c9d22f1126..68b8681efff1123c3209a0e1fef64f15e24c9e5d 100644
+--- a/engine/internal/runner/measure.go
++++ b/engine/internal/runner/measure.go
+@@ -43,7 +43,7 @@ const (
+ // energyKeys are every metric governed by the energy methodology.
+ var energyKeys = []string{
+         model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh, model.MEnergyPerReq,
+-        model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
++	model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdlePowerW, model.MIdleEnergyJ,
+         model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M,
+         model.MWallEnergyJ, model.MWallPowerW,
+         model.MAttrPower, model.MAttrEnergyPerReq,
+@@ -296,6 +296,9 @@ func cgroupDiagnostics(in roundInput, w0, w1 time.Time, dur float64) *model.Cgro
+         if dur > 0 {
+                 d.SUTCores = d.SUTCPUSeconds / dur
+         }
++	if user, system, ok := smp.cpuTimeDelta(w0, w1); ok {
++		d.SUTUserSeconds, d.SUTSysSeconds = user, system
++	}
+         d.SUTProcs = smp.procsPeak()
+         for _, b := range smp.mem.within(w0, w1) {
+                 d.SUTMemPeakMB = max(d.SUTMemPeakMB, b/(1<<20))
+@@ -471,6 +474,18 @@ func applyEnergyMetrics(m map[string]model.Metric, em *model.EnergyMeasurement)
+         set := func(key string, v float64, src string) {
+                 m[key] = model.MeasuredAt(key, v, src, q)
+         }
++	// A counter that did not advance produced no measurement. Publishing its zero as a value would
++	// present "the CPU used nothing" as a hardware fact, so every energy key stays unavailable.
++	if em.PackageEnergyJ <= 0 {
++		reason := em.Unavailable
++		if reason == "" {
++			reason = "the RAPL package counters did not advance during the measured window"
++		}
++		markUnavailable(m, energyKeys, reason)
++		applyLegacyMetrics(m, em)
++		applyWallMetrics(m, em)
++		return
++	}
+         // raw hardware counters
+         set(model.MPackageJ, em.PackageEnergyJ, srcPackage)
+         set(model.MPackageW, em.PackagePowerW, srcPackage)
+@@ -491,13 +506,14 @@ func applyEnergyMetrics(m map[string]model.Metric, em *model.EnergyMeasurement)
+         if em.Baseline != nil && em.Baseline.Stable {
+                 set(model.MIdlePowerBeforeW, em.IdlePowerBeforeW, srcIdle)
+                 set(model.MIdlePowerAfterW, em.IdlePowerAfterW, srcIdle)
++		set(model.MIdlePowerW, em.IdlePowerW, srcIdle+" (the mean of both sides: the figure every dynamic energy value subtracts)")
+                 set(model.MIdleEnergyJ, em.IdleEnergyJ, srcIdle)
+         } else {
+                 reason := "no stable paired idle baseline"
+                 if em.Baseline != nil && em.Baseline.Reason != "" {
+                         reason = em.Baseline.Reason
+                 }
+-                markUnavailable(m, []string{model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdleEnergyJ,
++		markUnavailable(m, []string{model.MIdlePowerBeforeW, model.MIdlePowerAfterW, model.MIdlePowerW, model.MIdleEnergyJ,
+                         model.MDynPackageJ, model.MDynPackageW, model.MEnergyPerSuccess, model.MEnergyPer1M}, reason)
+                 applyLegacyMetrics(m, em)
+                 applyWallMetrics(m, em)
+@@ -757,6 +773,25 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult)
+         if len(rounds) == 0 {
+                 l.EnergyQuality = energy.QualityUnavailable
+         }
++	// Rounds measured under different qualities answer different questions (one may include the
++	// load generator in the package counters, the other not). Averaging them would produce a number
++	// that is neither, so the whole energy aggregate is withheld and the reason names both qualities.
++	mixedQualityReason := ""
++	if !sameEnergyQuality {
++		var labels []string
++		for _, rd := range rounds {
++			q := energy.QualityUnavailable
++			if rd.Energy != nil {
++				q = rd.Energy.Quality
++			}
++			label := q.Label()
++			if !contains(labels, label) {
++				labels = append(labels, label)
++			}
++		}
++		mixedQualityReason = fmt.Sprintf("rounds were measured with different measurement qualities (%s): "+
++			"energy results from different measurement topologies are never pooled", strings.Join(labels, ", "))
++	}
+         for _, key := range model.MetricOrder {
+                 var vals []float64
+                 var source, reason string
+@@ -769,9 +804,9 @@ func levelOf(kind string, fraction, target float64, rounds []model.RoundResult)
+                 // round next to a shared-host round) must never be pooled into one figure: the pooled
+                 // number would describe neither condition. Every energy aggregate of such a level is
+                 // withheld with this reason; the level still reports the worst of those qualities.
+-                if isEnergy && !sameEnergyQuality {
++                if isEnergy && mixedQualityReason != "" {
+                         l.Aggregate[key] = model.Aggregated{Unit: model.Units[key], Kind: model.KindOf(key), Quality: string(quality),
+-                                Reason: "rounds of different measurement qualities (isolated and shared-host or unavailable) must never be pooled"}
++                                Reason: mixedQualityReason}
+                         continue
+                 }
+                 for _, rd := range rounds {
+diff --git a/engine/internal/runner/percentiles_test.go b/engine/internal/runner/percentiles_test.go
+index 1bdc9e063e5b64c2a3188a33ba8338784532a746..e295672a0ee46038e72a90e40d4a1412945f16ce 100644
+--- a/engine/internal/runner/percentiles_test.go
++++ b/engine/internal/runner/percentiles_test.go
+@@ -135,7 +135,7 @@ func TestPooledPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
+                         }
+                         for key, v := range want {
+                                 ag := copied.Aggregate[key]
+-                                if ag.PooledValue == nil || math.Abs(*ag.PooledValue-v) > .5 {
++				if ag.PooledValue == nil || math.Abs(*ag.PooledValue-v) > math.Max(.5, .01*v) { // 1% geometric buckets
+                                         t.Fatalf("JSON pooled %s: %+v, want about %g", key, ag, v)
+                                 }
+                         }
+@@ -153,7 +153,7 @@ func TestPooledPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
+                                         for _, row := range ep.Rows {
+                                                 for key, v := range want {
+                                                         cell := row.Cells[key]
+-                                                        if cell.Value == nil || math.Abs(*cell.Value-v) > .5 {
++							if cell.Value == nil || math.Abs(*cell.Value-v) > math.Max(.5, .01*v) {
+                                                                 t.Fatalf("published pooled %s: %+v, want about %g", key, cell, v)
+                                                         }
+                                                 }
+@@ -186,7 +186,7 @@ func TestPooledPercentilesSurviveJSONCSVAndPublishedViews(t *testing.T) {
+                                         t.Fatalf("missing CSV column %s", key)
+                                 }
+                                 got, parseErr := strconv.ParseFloat(pooledRow[n], 64)
+-                                if parseErr != nil || math.Abs(got-v) > .5 {
++				if parseErr != nil || math.Abs(got-v) > math.Max(.5, .01*v) {
+                                         t.Fatalf("CSV pooled %s: %s (%v), want about %g", key, pooledRow[n], parseErr, v)
+                                 }
+                         }
+diff --git a/engine/internal/runner/plan.go b/engine/internal/runner/plan.go
+index db53942523cebadb81458b49f0be70f368750bf5..0f1d69fc246d9362278ee05702076b797da288e9 100644
+--- a/engine/internal/runner/plan.go
++++ b/engine/internal/runner/plan.go
+@@ -35,12 +35,18 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
+ 		return nil, fmt.Errorf("read benchmark snapshot: %w", err)
+ 	}
+ 	stored := map[string]*model.IntegrationResult{}
++	requiredRounds := 2
+ 	if snap != nil {
+ 		for _, ir := range snap.Integrations {
+ 			if ir != nil {
+ 				stored[ir.Kind+"/"+ir.ID] = ir
+ 			}
+ 		}
++		// Coverage is judged against the dataset's own settings: a ramp is complete when it carries the
++		// number of rounds that dataset was measured with (energy repetitions included).
++		if n := snap.Config.EnergyRoundCount(); n > 0 {
++			requiredRounds = n
++		}
+ 	}
+ 	var out []Coverage
+ 	for _, impl := range reg.List(kind) {
+@@ -59,7 +65,7 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
+ 				coverage.Total++
+ 				er := findEndpoint(ir, ep.ID, conn)
+ 				label := ep.ID + "@" + strconv.Itoa(conn)
+-				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, rateStart, rateEnd, 2) {
++				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, rateStart, rateEnd, requiredRounds) {
+ 					coverage.Missing = append(coverage.Missing, label)
+ 					continue
+ 				}
+diff --git a/engine/internal/runner/remote_test.go b/engine/internal/runner/remote_test.go
+index 4d334a54590d0574c4e8a669ab583f8ed2b6a922..1170a46c681b000f6c26a75f5f3264c4cfcf4210 100644
+--- a/engine/internal/runner/remote_test.go
++++ b/engine/internal/runner/remote_test.go
+@@ -138,8 +138,16 @@ func TestRemoteDUTProducesAnIsolatedHardwareMeasurement(t *testing.T) {
+ 	if !r.energyAvailable() {
+ 		t.Fatalf("the agent reports readable counters: %s", r.energyReason())
+ 	}
+-	if !r.isolated() || r.bestQuality() != energy.QualityIsolatedDUT {
+-		t.Fatalf("a remote DUT is the isolated topology, got isolated=%v quality=%q", r.isolated(), r.bestQuality())
++	// A remote agent that shares this machine's kernel boot is NOT accepted as a physically isolated DUT:
++	// that needs the operator attestation (BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1) and a different boot ID.
++	// This fixture runs the agent and the orchestrator on the same machine, so the topology check must say
++	// "shared host" here; the classification of a genuinely isolated measurement is exercised below by
++	// feeding buildRound the isolated topology explicitly.
++	if r.isolated() {
++		t.Fatal("a remote agent on the same kernel boot must not be accepted as an isolated DUT")
++	}
++	if r.bestQuality() != energy.QualitySharedHost {
++		t.Fatalf("without physical isolation the best quality is a shared-host estimate, got %q", r.bestQuality())
+ 	}
+ 
+ 	// idle windows before the workload: 10 W, nothing running
+@@ -158,7 +166,9 @@ func TestRemoteDUTProducesAnIsolatedHardwareMeasurement(t *testing.T) {
+ 		MeanUS: 100, P50: 90, P90: 150, P95: 170, P99: 200}
+ 	in := roundInput{res: res, t0: t0, t1: t1, smp: smp, rapl: true, info: r.DUTInfo,
+ 		isolated: true, loadgenHost: r.LoadgenHost, maxErrorRate: 0.01,
+-		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())}
++		// The gate under test is the topology, not the steadiness of this particular machine: judge the
++		// real wall-clock baseline with a policy a loaded CI host can satisfy.
++		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.BaselinePolicy{MinWindowsPerSide: 2, MaxSpreadRatio: 1, MaxDriftRatio: 1, MaxHostBusyCores: 1e9})}
+ 	rr, _, _ := buildRound(in)
+ 
+ 	em := rr.Energy
+@@ -222,7 +232,8 @@ func TestLocalDUTIsClassifiedAsASharedHostEstimate(t *testing.T) {
+ 		res:  loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
+ 		t0:   t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
+ 		loadgenHost: "same-host", maxErrorRate: 0.01,
+-		baseline:    energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
++		// See TestLocalDUTIsClassifiedAsASharedHostEstimate: the gate under test is the topology.
++		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.BaselinePolicy{MinWindowsPerSide: 2, MaxSpreadRatio: 1, MaxDriftRatio: 1, MaxHostBusyCores: 1e9})})
+ 
+ 	if rr.Energy.Quality != energy.QualitySharedHost {
+ 		t.Fatalf("quality %q, want %q (%s)", rr.Energy.Quality, energy.QualitySharedHost, rr.Energy.Unavailable)
+diff --git a/engine/internal/runner/reuse.go b/engine/internal/runner/reuse.go
+index e11ed0ce49d01cef55b3a392fa5fa021c10ab794..f257a566d4016bb945f19e3813f258637016d728 100644
+--- a/engine/internal/runner/reuse.go
++++ b/engine/internal/runner/reuse.go
+@@ -49,9 +49,12 @@ import (
+ // Frameworks 11: two new contract endpoints, cached-plaintext and cached-query, with their own audits
+ // (the unknown-route allowance set grew) and a pool-based load script. Every implementation's source
+ // changed with the new routes, so all framework results are re-measured rather than carried over.
++// ORMs 13: the direct drivers resolve a latency quantile at rank round(p*n) like HdrHistogram instead
++// of ceil(p*n), so a pooled ORM percentile means the same thing as a framework one. Stored ORM
++// percentiles were produced with the old rule and are measured again.
+ const (
+ 	frameworkMethodVersion = 11
+-	ormMethodVersion       = 12
++	ormMethodVersion       = 13
+ )
+ 
+ // methodVersionOf is the method version of a suite's results.
+@@ -208,11 +211,23 @@ func containsInt(xs []int, x int) bool {
+ 	return false
+ }
+ 
++// rampRoundsOf is how many rate-ramp rounds a run with these settings actually takes: the energy
++// repetition count when energy is being measured, the ordinary round count otherwise. Reuse and
++// planning must compare against this number, not cfg.Rounds: otherwise a complete energy ramp is
++// measured again (energy_rounds > rounds) or a ramp that is short by the energy repetitions is
++// accepted as complete (energy_rounds < rounds).
++func rampRoundsOf(cfg model.RunConfig, energyAvailable bool) int {
++	if energyAvailable {
++		return cfg.EnergyRoundCount()
++	}
++	return cfg.Rounds
++}
++
+ // reuseOf returns the copy of prev that goes into this run: the same numbers and provenance (source
+ // hash, image, when and in which run they were measured), restricted to the endpoints and connection
+ // counts this run asks for, and flagged as carried over. Endpoints that were not measured completely
+ // (for example because Zrk failed) are dropped here so they are measured again.
+-func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
++func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig, requiredRounds int) *model.IntegrationResult {
+ 	ru := clone(prev)
+ 	if ru == nil {
+ 		return nil
+@@ -222,7 +237,7 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
+ 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
+ 			continue
+ 		}
+-		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
++		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.RateRampStart, cfg.RateRampEnd, requiredRounds) {
+ 			continue
+ 		}
+ 		kept = append(kept, er)
+@@ -239,12 +254,12 @@ func rampMatches(er *model.EndpointResult, rateStart, rateEnd, requiredRounds in
+ }
+ 
+ // needsPhaseB reports whether a carried implementation has any endpoint that lacks the configured ramp.
+-func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, _ map[string]float64) bool {
++func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, _ map[string]float64, requiredRounds int) bool {
+ 	if ir == nil {
+ 		return false
+ 	}
+ 	for _, er := range ir.Endpoints {
+-		if er != nil && er.Valid && !rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
++		if er != nil && er.Valid && !rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, requiredRounds) {
+ 			return true
+ 		}
+ 	}
+@@ -262,3 +277,51 @@ func capacityOnly(levels []*model.LevelResult) []*model.LevelResult {
+ 	}
+ 	return levels
+ }
++
++// InheritSettings copies the measurement settings of the stored snapshot into cfg. The selection
++// (mode, suites, implementations, languages, endpoints) is deliberately left alone: it says WHAT to
++// measure, while the inherited settings say HOW, and two results are only comparable when the "how"
++// is identical.
++//
++// Without this, a single-implementation run with a different -threads / -duration / -rounds would
++// change the settings signature, every stored implementation would become incompatible, and
++// publishing the filtered run would silently drop all of them from the dataset. With it, a filtered
++// run can only replace the measurements it actually took.
++func (r *Runner) InheritSettings(cfg model.RunConfig) (model.RunConfig, error) {
++	if r.St == nil {
++		return cfg, nil
++	}
++	snap, err := r.St.LoadSnapshot()
++	if err != nil {
++		return cfg, fmt.Errorf("cannot read the stored snapshot to inherit its settings: %w", err)
++	}
++	if snap == nil {
++		return cfg, nil // first run of this dataset: nothing to inherit
++	}
++	old := snap.Config
++	cfg.Threads = old.Threads
++	cfg.DurationSec = old.DurationSec
++	cfg.Rounds = old.Rounds
++	cfg.CapacityRounds = old.CapacityRounds
++	cfg.RateRampStart = old.RateRampStart
++	cfg.RateRampEnd = old.RateRampEnd
++	cfg.CooldownSec = old.CooldownSec
++	cfg.PayloadValues = old.PayloadValues
++	cfg.MaxErrorRate = old.MaxErrorRate
++	cfg.ProbeRate = old.ProbeRate
++	cfg.AuditCases = old.AuditCases
++	cfg.SQLAudit = old.SQLAudit
++	cfg.Seed = old.Seed
++	cfg.ShuffleOrder = old.ShuffleOrder
++	cfg.ORMConcurrency = old.ORMConcurrency
++	if len(old.Connections) > 0 {
++		cfg.Connections = append([]int(nil), old.Connections...)
++	}
++	cfg.EnergyDurationSec = old.EnergyDurationSec
++	cfg.EnergyRounds = old.EnergyRounds
++	cfg.IdleWindows = old.IdleWindows
++	cfg.IdleWindowSec = old.IdleWindowSec
++	cfg.IdleMaxSpread = old.IdleMaxSpread
++	cfg.IdleMaxDrift = old.IdleMaxDrift
++	return cfg, nil
++}
+diff --git a/engine/internal/runner/reuse_test.go b/engine/internal/runner/reuse_test.go
+index f7842d49baf819288a85a4fc14bba521af6d3881..79cc8aed28a148da93bba149a2b3bcfb8a82c348 100644
+--- a/engine/internal/runner/reuse_test.go
++++ b/engine/internal/runner/reuse_test.go
+@@ -5,6 +5,7 @@ import (
+ 
+ 	"benchplatform/internal/config"
+ 	"benchplatform/internal/model"
++	"benchplatform/internal/store"
+ )
+ 
+ func partialCfg() model.RunConfig {
+@@ -50,7 +51,7 @@ func TestOnlyMissingEndpointConnectionPairsAreMeasured(t *testing.T) {
+ 	cfg := partialCfg()
+ 	cfg.Connections = []int{64, 256}
+ 	cfg.Endpoints = []string{"json", "query"}
+-	ru := reuseOf(stored("same"), cfg)
++	ru := reuseOf(stored("same"), cfg, 2)
+ 	if len(ru.Endpoints) != 1 {
+ 		t.Fatalf("finished json@64 must be kept: %+v", ru.Endpoints)
+ 	}
+@@ -59,7 +60,7 @@ func TestOnlyMissingEndpointConnectionPairsAreMeasured(t *testing.T) {
+ 	}
+ 	changed := partialCfg()
+ 	changed.RateRampEnd = 6000
+-	if got := reuseOf(stored("same"), changed); len(got.Endpoints) != 0 {
++	if got := reuseOf(stored("same"), changed, 2); len(got.Endpoints) != 0 {
+ 		t.Fatal("a result from another ramp must not be reused")
+ 	}
+ }
+@@ -69,14 +70,14 @@ func TestTransientFailuresAreRetriedButAuditFindingsAreKept(t *testing.T) {
+ 	flaky := stored("same")
+ 	flaky.Endpoints[0].Valid = false
+ 	flaky.Endpoints[0].InvalidReason = "Zrk failed: exit status 1"
+-	if got := reuseOf(flaky, cfg); len(got.Endpoints) != 0 {
++	if got := reuseOf(flaky, cfg, 2); len(got.Endpoints) != 0 {
+ 		t.Fatal("transient measurement failure must be retried")
+ 	}
+ 	cheat := stored("same")
+ 	cheat.Endpoints[0].Valid = false
+ 	cheat.Endpoints[0].InvalidReason = "conformance failed: 3 of 30 randomised cases wrong"
+ 	cheat.Endpoints[0].Levels = nil
+-	if got := reuseOf(cheat, cfg); len(got.Endpoints) != 1 {
++	if got := reuseOf(cheat, cfg, 2); len(got.Endpoints) != 1 {
+ 		t.Fatal("deterministic audit finding should be retained")
+ 	}
+ }
+@@ -90,11 +91,11 @@ func TestRampMatchingAndPhaseBPlanning(t *testing.T) {
+ 		t.Fatal("different end rate must not match")
+ 	}
+ 	cfg := partialCfg()
+-	if needsPhaseB(cfg, ir, nil) {
++	if needsPhaseB(cfg, ir, nil, 2) {
+ 		t.Fatal("complete ramp should not need phase B")
+ 	}
+ 	cfg.RateRampStart = 200
+-	if !needsPhaseB(cfg, ir, nil) {
++	if !needsPhaseB(cfg, ir, nil, 2) {
+ 		t.Fatal("changed ramp start must need phase B")
+ 	}
+ 	if got := capacityOnly(ir.Endpoints[0].Levels); len(got) != 1 || got[0].Kind != "capacity" {
+@@ -201,3 +202,68 @@ func endpointWithRamp(n int) *model.EndpointResult {
+ 	}
+ 	return &model.EndpointResult{Valid: true, Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: rounds}}}
+ }
++
++func TestInheritSettingsCopiesTheMeasurementSettings(t *testing.T) {
++	st, err := store.New(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	old := model.RunConfig{Mode: model.ModePartial, Threads: 4, DurationSec: 20, Rounds: 3, CapacityRounds: 1,
++		RateRampStart: 200, RateRampEnd: 8000, PayloadValues: 50, MaxErrorRate: 0.02, AuditCases: 40,
++		SQLAudit: "report", Seed: 99, ORMConcurrency: 32, Connections: []int{64, 512},
++		EnergyDurationSec: 45, EnergyRounds: 4, IdleWindows: 3, IdleWindowSec: 5, IdleMaxSpread: 0.2, IdleMaxDrift: 0.1}
++	if err := st.SaveSnapshot(&model.Run{ID: "snapshot", Status: "completed", Config: old}); err != nil {
++		t.Fatal(err)
++	}
++	r := &Runner{St: st}
++	got, err := r.InheritSettings(model.RunConfig{Mode: model.ModePartial, Suites: []string{model.SuiteFramework},
++		Frameworks: []string{"go-breeze"}, Threads: 16, DurationSec: 10, Rounds: 2})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got.Threads != 4 || got.DurationSec != 20 || got.Rounds != 3 || got.CapacityRounds != 1 ||
++		got.RateRampStart != 200 || got.RateRampEnd != 8000 || got.PayloadValues != 50 || got.MaxErrorRate != 0.02 ||
++		got.AuditCases != 40 || got.SQLAudit != "report" || got.Seed != 99 || got.ORMConcurrency != 32 ||
++		got.EnergyDurationSec != 45 || got.EnergyRounds != 4 || got.IdleWindows != 3 || got.IdleWindowSec != 5 ||
++		got.IdleMaxSpread != 0.2 || got.IdleMaxDrift != 0.1 {
++		t.Fatalf("the dataset's measurement settings were not inherited: %+v", got)
++	}
++	if len(got.Connections) != 2 || got.Connections[0] != 64 || got.Connections[1] != 512 {
++		t.Fatalf("connections must be inherited too: %v", got.Connections)
++	}
++	// The selection is the caller's business and must not be overwritten.
++	if len(got.Suites) != 1 || got.Suites[0] != model.SuiteFramework || len(got.Frameworks) != 1 || got.Frameworks[0] != "go-breeze" {
++		t.Fatalf("the selection was overwritten: %+v", got)
++	}
++	// The point of inheriting: the settings signature matches the dataset's, so publishing this filtered run
++	// keeps every other stored implementation instead of dropping it as incompatible.
++	for _, kind := range []string{model.SuiteFramework, model.SuiteORM} {
++		if settingsSignature(old, "report", kind) != settingsSignature(got, "report", kind) {
++			t.Fatalf("the %s settings signature must match the dataset's after inheriting", kind)
++		}
++	}
++	// Inheriting must not alias the stored slice: a later change to the run config may not mutate the snapshot.
++	got.Connections[0] = 999
++	again, err := r.InheritSettings(model.RunConfig{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if again.Connections[0] != 64 {
++		t.Fatalf("the stored connections were mutated through the inherited config: %v", again.Connections)
++	}
++}
++
++func TestInheritSettingsIsANoOpWithoutASnapshot(t *testing.T) {
++	st, err := store.New(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	r := &Runner{St: st}
++	got, err := r.InheritSettings(model.RunConfig{Threads: 8, DurationSec: 12})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got.Threads != 8 || got.DurationSec != 12 {
++		t.Fatalf("the first run of a dataset has nothing to inherit: %+v", got)
++	}
++}
+diff --git a/engine/internal/runner/runner.go b/engine/internal/runner/runner.go
+index f2eeff2c5cd65a15337b08a5355c623905550ccb..a0482a8a5fcc5efa23c67de60c5d90f77f01b32d 100644
+--- a/engine/internal/runner/runner.go
++++ b/engine/internal/runner/runner.go
+@@ -363,7 +363,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
+ 			continue
+ 		}
+ 		if old := prev[b.impl.Kind+"/"+b.impl.ID]; reusable(run.Config, b.impl, b.ir, old) {
+-			if ru := reuseOf(old, run.Config); ru != nil {
++			if ru := reuseOf(old, run.Config, rampRoundsOf(run.Config, r.energyAvailable())); ru != nil {
+ 				b.ir, b.reused = ru, true
+ 				// the audit and the capacity runs of the kept endpoints are done; the rate-ramp runs are
+ 				// credited as they are kept or repeated
+@@ -453,7 +453,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
+ 			if b.ir.Status != "ok" {
+ 				continue
+ 			}
+-			if b.reused && !needsPhaseB(run.Config, b.ir, refs) {
++			if b.reused && !needsPhaseB(run.Config, b.ir, refs, rampRoundsOf(run.Config, r.energyAvailable())) {
+ 				run.Progress.Done += len(b.ir.Endpoints) * r.rampRounds(run.Config)
+ 				continue
+ 			}
+diff --git a/engine/internal/runner/runner_test.go b/engine/internal/runner/runner_test.go
+index f5f1f5e10b9ac65d0ab951a928ff2640fc5099c8..37f6375483dcb39099450eeb1e107d63688a1f12 100644
+--- a/engine/internal/runner/runner_test.go
++++ b/engine/internal/runner/runner_test.go
+@@ -42,7 +42,7 @@ func syntheticSampler(base time.Time, steps int, watts, sutCores, hostCores floa
+                                 UJ: []uint64{uj, uj / 4}}, // the dram sub-domain also advances and must never be summed in
+                         HostBusySeconds: secs * hostCores,
+                         SUT: &sysmetrics.CgroupSample{
+-                                CPU:        sysmetrics.CPUStat{UsageUsec: uint64(secs * sutCores * 1e6)},
++				CPU:        sysmetrics.CPUStat{UsageUsec: uint64(secs * sutCores * 1e6), UserUsec: uint64(secs * sutCores * 1e6)},
+                                 MemCurrent: 100 << 20, Procs: 7},
+                 })
+                 smp.allocs.add(at, secs*10000) // 10 000 allocs/s
+@@ -154,6 +154,11 @@ func TestLevelAggregationAndSaturation(t *testing.T) {
+         if l.Saturated || !near(median(l, model.MThroughput), 1000, 1e-9) || l.Aggregate[model.MLatP99].Summary.N != 3 {
+                 t.Fatalf("%+v", l)
+         }
++        // Successful throughput alone does not prove that the SUT was saturated; delivery of the
++        // offered schedule is the independent check.
++        if levelOf("ramp", 0, 1000, lvl(800, 3)).Saturated {
++                t.Fatal("a throughput shortfall alone must not be labelled SUT saturation")
++        }
+         // Under-delivery is judged from Zrk's own rate ratio (how much of the offered schedule the
+         // load generator actually sent), not from successful throughput.
+         under := lvl(800, 3)
+diff --git a/engine/internal/runner/sampler.go b/engine/internal/runner/sampler.go
+index 2497ac56d55ff859422c120c5b6d8124f1d2af3e..e180b261ca6e7d7758beb2154f4aeb9cc6332e75 100644
+--- a/engine/internal/runner/sampler.go
++++ b/engine/internal/runner/sampler.go
+@@ -193,6 +193,29 @@ func (s *sampler) hostBusyDelta(w0, w1 time.Time) (delta, seconds float64, ok bo
+ 
+ 
+ 
++// cpuTimeDelta returns the SUT cgroup's user and system CPU seconds between readings that enclose
++// the measured window. These are diagnostics alongside total CPU time, not energy estimates.
++func (s *sampler) cpuTimeDelta(w0, w1 time.Time) (user, system float64, ok bool) {
++	var before, after *dut.Sample
++	for i := range s.raw {
++		x := &s.raw[i]
++		if !x.Wall.After(w0) {
++			before = x
++		}
++		if after == nil && !x.Wall.Before(w1) {
++			after = x
++		}
++	}
++	if before == nil || after == nil || before.SUT == nil || after.SUT == nil {
++		return 0, 0, false
++	}
++	a, b := before.SUT.CPU, after.SUT.CPU
++	if b.UserUsec < a.UserUsec || b.SystemUsec < a.SystemUsec {
++		return 0, 0, false
++	}
++	return float64(b.UserUsec-a.UserUsec) / 1e6, float64(b.SystemUsec-a.SystemUsec) / 1e6, true
++}
++
+ // procsPeak is the largest process count observed in the SUT's cgroup sub-tree.
+ func (s *sampler) procsPeak() int {
+ 	n := 0
+diff --git a/engine/internal/sysmetrics/cgroup.go b/engine/internal/sysmetrics/cgroup.go
+index c8dcc7e7bbb2556ffd80a1be2d118f08ac666b2c..7fd991d0dd14c075ca0b398750ab61aaaf68e9c5 100644
+--- a/engine/internal/sysmetrics/cgroup.go
++++ b/engine/internal/sysmetrics/cgroup.go
+@@ -92,17 +92,37 @@ func parseKV(path string) (map[string]uint64, error) {
+ // ReadCPUStat reads cpu.stat of one cgroup directory. The counters already include every descendant
+ // process of the cgroup, which is what makes them the right diagnostic for a container that forks
+ // workers (PostgreSQL, pre-forking runtimes).
++//
++// `usage_usec` is mandatory. The throttling counters (`nr_periods`, `nr_throttled`, `throttled_usec`)
++// exist only when the cpu controller is enabled for the cgroup: a container started without a CPU
++// quota - the platform default - has no quota to exceed, so "no throttling" is a fact there and not a
++// guess. They are therefore accepted as an all-or-nothing group: all three present (used as measured),
++// none present (reported as zero, because nothing could have been throttled), or an error when the file
++// is malformed and only some are present.
+ func ReadCPUStat(dir string) (CPUStat, error) {
+ 	path := filepath.Join(dir, "cpu.stat")
+ 	kv, err := parseKV(path)
+ 	if err != nil {
+ 		return CPUStat{}, err
+ 	}
+-	for _, key := range []string{"usage_usec", "nr_periods", "nr_throttled", "throttled_usec"} {
+-		if _, ok := kv[key]; !ok {
+-			return CPUStat{}, fmt.Errorf("%s is missing %s; refusing to treat unavailable throttling data as zero", path, key)
++	if _, ok := kv["usage_usec"]; !ok {
++		return CPUStat{}, fmt.Errorf("%s is missing usage_usec; CPU time is unavailable", path)
++	}
++	throttling := []string{"nr_periods", "nr_throttled", "throttled_usec"}
++	present := 0
++	for _, key := range throttling {
++		if _, ok := kv[key]; ok {
++			present++
+ 		}
+ 	}
++	switch present {
++	case 0:
++		// No cpu controller for this cgroup: there is no quota, so no throttling can have happened.
++	case len(throttling):
++	default:
++		return CPUStat{}, fmt.Errorf("%s has only %d of its %d throttling counters; refusing to treat partial throttling data as zero",
++			path, present, len(throttling))
++	}
+ 	return CPUStat{UsageUsec: kv["usage_usec"], UserUsec: kv["user_usec"], SystemUsec: kv["system_usec"],
+ 		NrPeriods: kv["nr_periods"], NrThrottled: kv["nr_throttled"], ThrottledUsec: kv["throttled_usec"]}, nil
+ }
+diff --git a/engine/internal/sysmetrics/cgroup_test.go b/engine/internal/sysmetrics/cgroup_test.go
+index 4b7ca72988877301083f755aae201ebcb029589d..205a81ef2c9b6cb85cf6f9970ff5d1ae8de223f5 100644
+--- a/engine/internal/sysmetrics/cgroup_test.go
++++ b/engine/internal/sysmetrics/cgroup_test.go
+@@ -63,6 +63,27 @@ func TestReadCPUStatRejectsAFileWithoutUsage(t *testing.T) {
+ 	}
+ }
+ 
++// A cgroup without the CPU controller has no throttling counters and cannot have been throttled.
++func TestReadCPUStatAcceptsACgroupWithoutAThrottlingController(t *testing.T) {
++	dir := t.TempDir()
++	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\n")
++	st, err := ReadCPUStat(dir)
++	if err != nil {
++		t.Fatalf("a cgroup without the CPU controller must still report CPU time: %v", err)
++	}
++	if st.UsageUsec != 4000000 || st.NrThrottled != 0 || st.ThrottledUsec != 0 {
++		t.Fatalf("CPU time read, throttling reported as zero: %+v", st)
++	}
++}
++
++func TestReadCPUStatRejectsPartialThrottlingCounters(t *testing.T) {
++	dir := t.TempDir()
++	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nnr_throttled 3\nthrottled_usec 900\n")
++	if _, err := ReadCPUStat(dir); err == nil {
++		t.Fatal("partial throttling counters are malformed, not a measurement of zero")
++	}
++}
++
+ func TestReadCgroupCollectsCPUMemoryAndProcesses(t *testing.T) {
+ 	dir := t.TempDir()
+ 	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\nnr_periods 100000\nnr_throttled 0\nthrottled_usec 0\n")
+diff --git a/orms/go/_platform/harness/direct.go b/orms/go/_platform/harness/direct.go
+index ed79ed6117ab16dc2c8d1f8633b7fb0b4bddc7c0..3509a934061ef9af241c2d83f0555c07d833134c 100644
+--- a/orms/go/_platform/harness/direct.go
++++ b/orms/go/_platform/harness/direct.go
+@@ -76,7 +76,13 @@ func (h *directCounts) percentile(p float64) float64 {
+ 	if n <= 0 {
+ 		return 0
+ 	}
+-	rank := int64(math.Ceil(p * float64(n)))
++	// Same quantile definition as HdrHistogram (rank = round(p*n), at least 1): the engine merges
++	// these histograms and publishes the pooled percentiles next to the framework suite's HDR values,
++	// so p90 must mean the same thing in both suites.
++	rank := int64(p*float64(n) + 0.5)
++	if rank < 1 {
++		rank = 1
++	}
+ 	var count int64
+ 	for b, c := range h.hist {
+ 		count += c
+diff --git a/orms/node/_platform/direct.js b/orms/node/_platform/direct.js
+index 0dc1e64b1e1e3c03948093fe42cb76f2ad374640..b77009a9855c803de1a5a27eb3920bfaff72793c 100644
+--- a/orms/node/_platform/direct.js
++++ b/orms/node/_platform/direct.js
+@@ -87,7 +87,9 @@ async function runDirect(store, c, cancelled = () => false) {
+   if (cancelled()) throw Error('direct run cancelled');
+   function percentile(p) {
+     if (!samples) return 0;
+-    const rank = Math.ceil(p * samples); let count = 0;
++    // Same quantile definition as HdrHistogram (rank = round(p*n), at least 1), so pooled ORM
++    // percentiles mean the same thing as the framework suite's HDR percentiles.
++    const rank = Math.max(1, Math.round(p * samples)); let count = 0;
+     for (let b = 0; b < BUCKETS; b++) { count += hist[b]; if (count >= rank) return Math.pow(1.01, b); }
+     return 0;
+   }
+diff --git a/single_run.bat b/single_run.bat
+index 596de12af1a62ddaae5e908c71bfee1525670b67..3f4642d0273fab4b5fc015297b12733cf7c51333 100755
+--- a/single_run.bat
++++ b/single_run.bat
+@@ -1,56 +1,80 @@
+-@echo off
+-setlocal EnableExtensions
+-if "%~1"=="" (
+-  echo Usage: single_run.bat ^<framework-or-orm-directory^> 1>&2
+-  echo Example: single_run.bat ..\frameworks\go\breeze 1>&2
+-  exit /b 2
+-)
+-
+-for %%I in ("%~1") do set "TARGET=%%~fI"
+-if not exist "%TARGET%\benchmark.yaml" (
+-  echo Implementation directory not found or benchmark.yaml is missing: %~1 1>&2
+-  exit /b 2
+-)
+-for %%I in ("%~dp0.") do set "ROOT=%%~fI"
+-
+-for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$root=[IO.Path]::GetFullPath($env:ROOT).TrimEnd('\','/'); $p=[IO.Path]::GetFullPath($env:TARGET); $fw=[IO.Path]::GetFullPath((Join-Path $root 'frameworks')).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar; $orm=[IO.Path]::GetFullPath((Join-Path $root 'orms')).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar; if ($p.StartsWith($fw,[StringComparison]::OrdinalIgnoreCase)) { $s='framework'; $rel=$p.Substring($fw.Length) } elseif ($p.StartsWith($orm,[StringComparison]::OrdinalIgnoreCase)) { $s='orm'; $rel=$p.Substring($orm.Length) } else { exit 2 }; $parts=$rel -split '[\\/]'; if ($parts.Length -ne 2 -or $parts[0].StartsWith('_') -or $parts[1].StartsWith('_')) { exit 2 }; Write-Output ($s + '|' + $parts[0] + '-' + $parts[1])"`) do (
+-  set "SUITE=%%A"
+-  set "IMPLEMENTATION_ID=%%B"
+-)
+-if not defined IMPLEMENTATION_ID (
+-  echo Target must be exactly frameworks\^<language^>\^<implementation^> or orms\^<language^>\^<implementation^>. 1>&2
+-  exit /b 2
+-)
+-cd /d "%ROOT%" || exit /b 2
+-
+-where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
+-docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
+-docker compose version >nul 2>&1 || (echo Docker Compose v2 is required 1>&2 & exit /b 1)
+-docker buildx version >nul 2>&1 || (echo Docker Buildx/BuildKit is required 1>&2 & exit /b 1)
+-docker compose config --quiet
+-if errorlevel 1 (echo docker compose config failed; check .env and compose files 1>&2 & exit /b 1)
+-
+-for /f "tokens=1,2" %%A in ('docker info --format "{{.NCPU}} {{.MemTotal}}"') do (
+-  set "DOCKER_NCPU=%%A"
+-  set "DOCKER_MEM=%%B"
+-)
+-powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([int]$env:DOCKER_NCPU -lt 8 -or [double]$env:DOCKER_MEM -lt 17179869184) { exit 1 }" >nul 2>&1
+-if errorlevel 1 (
+-  echo Docker Engine must expose at least 8 CPUs and 16 GiB RAM. Increase Docker Desktop/VM resources. 1>&2
+-  exit /b 1
+-)
+-
+-echo Selected target: %SUITE%/%IMPLEMENTATION_ID%
+-echo Inspecting current saved endpoint data before the run...
+-docker compose --profile bench run --no-deps --build --rm runner plan -kind %SUITE% -id %IMPLEMENTATION_ID%
+-if errorlevel 1 exit /b %ERRORLEVEL%
+-
+-echo Running only %IMPLEMENTATION_ID% in partial mode; compatible endpoint measurements will be retained.
+-if /I "%SUITE%"=="framework" (
+-  docker compose --profile bench run --build --rm runner run -mode partial -threads 4 -suites framework -frameworks %IMPLEMENTATION_ID%
+-) else (
+-  docker compose --profile bench run --build --rm runner run -mode partial -threads 4 -suites orm -orms %IMPLEMENTATION_ID%
+-)
+-set "RC=%ERRORLEVEL%"
+-docker compose --profile bench stop postgres >nul 2>&1
+-exit /b %RC%
++@echo off
++setlocal EnableExtensions
++if "%~1"=="" (
++  echo Usage: single_run.bat ^<framework-or-orm-directory^> 1>&2
++  echo Example: single_run.bat ..\frameworks\go\breeze 1>&2
++  exit /b 2
++)
++
++for %%I in ("%~1") do set "TARGET=%%~fI"
++if not exist "%TARGET%\benchmark.yaml" (
++  echo Implementation directory not found or benchmark.yaml is missing: %~1 1>&2
++  exit /b 2
++)
++for %%I in ("%~dp0.") do set "ROOT=%%~fI"
++
++for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$root=[IO.Path]::GetFullPath($env:ROOT).TrimEnd('\','/'); $p=[IO.Path]::GetFullPath($env:TARGET); $fw=[IO.Path]::GetFullPath((Join-Path $root 'frameworks')).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar; $orm=[IO.Path]::GetFullPath((Join-Path $root 'orms')).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar; if ($p.StartsWith($fw,[StringComparison]::OrdinalIgnoreCase)) { $s='framework'; $rel=$p.Substring($fw.Length) } elseif ($p.StartsWith($orm,[StringComparison]::OrdinalIgnoreCase)) { $s='orm'; $rel=$p.Substring($orm.Length) } else { exit 2 }; $parts=$rel -split '[\\/]'; if ($parts.Length -ne 2 -or $parts[0].StartsWith('_') -or $parts[1].StartsWith('_')) { exit 2 }; Write-Output ($s + '|' + $parts[0] + '-' + $parts[1])"`) do (
++  set "SUITE=%%A"
++  set "IMPLEMENTATION_ID=%%B"
++)
++if not defined IMPLEMENTATION_ID (
++  echo Target must be exactly frameworks\^<language^>\^<implementation^> or orms\^<language^>\^<implementation^>. 1>&2
++  exit /b 2
++)
++cd /d "%ROOT%" || exit /b 2
++
++where docker >nul 2>&1 || (echo docker CLI not found 1>&2 & exit /b 1)
++docker info >nul 2>&1 || (echo Docker Engine is not reachable 1>&2 & exit /b 1)
++docker compose version >nul 2>&1 || (echo Docker Compose v2 is required 1>&2 & exit /b 1)
++docker buildx version >nul 2>&1 || (echo Docker Buildx/BuildKit is required 1>&2 & exit /b 1)
++
++rem The base compose file always applies. The power override bind-mounts /sys/class/powercap for host
++rem RAPL access; it is only valid on a Linux host, so it is opt-in on Windows (set BENCH_POWER_OVERRIDE=1).
++set "COMPOSE=-f docker-compose.yml"
++if "%BENCH_POWER_OVERRIDE%"=="1" if exist "docker-compose.power.yml" set "COMPOSE=%COMPOSE% -f docker-compose.power.yml"
++
++docker compose %COMPOSE% config --quiet
++if errorlevel 1 (
++  echo docker compose config failed; check .env and compose files 1>&2
++  exit /b 1
++)
++
++for /f "tokens=1,2" %%A in ('docker info --format "{{.NCPU}} {{.MemTotal}}"') do (
++  set "DOCKER_NCPU=%%A"
++  set "DOCKER_MEM=%%B"
++)
++powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([int]$env:DOCKER_NCPU -lt 8 -or [double]$env:DOCKER_MEM -lt 17179869184) { exit 1 }" >nul 2>&1
++if errorlevel 1 (
++  echo Docker Engine must expose at least 8 CPUs and 16 GiB RAM. Increase Docker Desktop/VM resources. 1>&2
++  exit /b 1
++)
++
++echo Selected target: %SUITE%/%IMPLEMENTATION_ID%
++echo Inspecting the saved dataset before the run...
++docker compose %COMPOSE% --profile bench run -T --no-deps --build --rm runner plan -kind %SUITE%
++if errorlevel 1 exit /b 1
++
++echo.
++echo Running only %IMPLEMENTATION_ID% with the dataset's own settings (-inherit-settings).
++echo Its measurements replace the stored ones; every other compatible implementation is kept.
++if /I "%SUITE%"=="framework" (
++  docker compose %COMPOSE% --profile bench run -T --build --rm runner run -mode partial -suites framework -inherit-settings -frameworks %IMPLEMENTATION_ID%
++) else (
++  docker compose %COMPOSE% --profile bench run -T --build --rm runner run -mode partial -suites orm -inherit-settings -orms %IMPLEMENTATION_ID%
++)
++if errorlevel 1 (
++  set "RC=1"
++) else (
++  set "RC=0"
++)
++
++rem Stop the database: the run is a one-shot job, nothing should keep a container alive afterwards.
++docker compose %COMPOSE% --profile bench stop postgres >nul 2>&1
++
++echo.
++echo Merged dataset after the run:
++rem Informational only: the run above has already been published, so a failure to re-read the dataset
++rem must not turn a successful run into a failed one.
++docker compose %COMPOSE% --profile bench run -T --no-deps --rm runner plan -kind %SUITE%
++if errorlevel 1 echo warning: could not re-read the merged dataset (the run itself succeeded) 1>&2
++exit /b %RC%
+diff --git a/single_run.sh b/single_run.sh
+index b7d814a635aa516f657c12979cc01bed7ce42a77..3e22ac67625f5db9379530e8a9ce6c904f1fc4d3 100755
+--- a/single_run.sh
++++ b/single_run.sh
+@@ -1,5 +1,10 @@
+ #!/usr/bin/env bash
+ # Benchmark exactly one implementation directory and merge its data into the saved dashboard results.
++#
++# The run measures with the settings of the stored snapshot (-inherit-settings), so the result is
++# comparable with everything already in the dataset. Publishing then replaces only the selected
++# implementation's measurements and keeps every other compatible implementation and endpoint pair.
++# It must never replace the whole dataset with a one-implementation result.
+ set -Eeuo pipefail
+ 
+ if [[ $# -lt 1 ]]; then
+@@ -116,22 +121,34 @@ cd "$ROOT"
+ 
+ echo "Selected target: $SUITE/$IMPLEMENTATION_ID"
+ echo "Power metrics override: enabled"
+-echo "Inspecting current saved endpoint data before the run..."
+-
++echo "Inspecting the saved dataset before the run..."
+ docker compose "${COMPOSE[@]}" --profile bench run -T \
+   --no-deps --build --rm runner \
+-  plan -kind "$SUITE" -id "$IMPLEMENTATION_ID"
++  plan -kind "$SUITE"
+ 
+-echo "Running only $IMPLEMENTATION_ID in partial mode; existing compatible endpoint measurements will be retained."
++echo
++echo "Running only $IMPLEMENTATION_ID with the dataset's own settings (-inherit-settings)."
++echo "Its measurements replace the stored ones; every other compatible implementation and endpoint pair is kept."
+ 
++# -inherit-settings is what makes this a merge instead of a replacement: the run measures under the
++# threads/duration/rounds/ramp/... of the stored snapshot, so its fingerprint and settings signature
++# stay compatible with the dataset and publish.Merge keeps the rest of it.
+ if [[ "$SUITE" == framework ]]; then
+   docker compose "${COMPOSE[@]}" --profile bench run -T \
+     --build --rm runner \
+-    run -mode partial -threads 4 -suites framework \
++    run -mode partial -suites framework -inherit-settings \
+     -frameworks "$IMPLEMENTATION_ID"
+ else
+   docker compose "${COMPOSE[@]}" --profile bench run -T \
+     --build --rm runner \
+-    run -mode partial -threads 4 -suites orm \
++    run -mode partial -suites orm -inherit-settings \
+     -orms "$IMPLEMENTATION_ID"
+ fi
++
++echo
++echo "Merged dataset after the run:"
++# Informational only: the run above has already been published, so a failure to re-read the dataset
++# must not turn a successful run into a failed one.
++docker compose "${COMPOSE[@]}" --profile bench run -T \
++  --no-deps --rm runner \
++  plan -kind "$SUITE" || echo "warning: could not re-read the merged dataset (the run itself succeeded)" >&2

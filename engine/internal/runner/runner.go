@@ -127,6 +127,7 @@ type session struct {
 	sqlProblems map[string][]string
 	dirty       bool // database changed since the last reset
 	n           int  // Zrk invocations so far (unique nonces)
+	idledAfter  bool // the last invocation ended with a measured idle window: the machine already sat quiet
 }
 
 func (s *session) enforce() bool { return s.sqlMode == "enforce" }
@@ -362,7 +363,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 			continue
 		}
 		if old := prev[b.impl.Kind+"/"+b.impl.ID]; reusable(run.Config, b.impl, b.ir, old) {
-			if ru := reuseOf(old, run.Config); ru != nil {
+			if ru := reuseOf(old, run.Config, rampRoundsOf(run.Config, r.energyAvailable())); ru != nil {
 				b.ir, b.reused = ru, true
 				// the audit and the capacity runs of the kept endpoints are done; the rate-ramp runs are
 				// credited as they are kept or repeated
@@ -452,7 +453,7 @@ func (r *Runner) Execute(ctx context.Context, run *model.Run) {
 			if b.ir.Status != "ok" {
 				continue
 			}
-			if b.reused && !needsPhaseB(run.Config, b.ir, refs) {
+			if b.reused && !needsPhaseB(run.Config, b.ir, refs, rampRoundsOf(run.Config, r.energyAvailable())) {
 				run.Progress.Done += len(b.ir.Endpoints) * r.rampRounds(run.Config)
 				continue
 			}
@@ -835,7 +836,12 @@ func (r *Runner) phaseA(ctx context.Context, s *session) {
 				if rr.Probes.Failed > 0 {
 					break
 				}
-				sleepCtx(ctx, cooldown)
+				// The paired idle baseline measured right after the load IS a cooldown: the
+				// machine has already sat quiet for the whole baseline, so the fixed cooldown
+				// would only add dead time on top of it.
+				if !s.idledAfter {
+					sleepCtx(ctx, cooldown)
+				}
 			}
 			if len(rounds) > 0 {
 				er.Levels = append(er.Levels, levelOf("capacity", 0, 0, rounds))
@@ -919,7 +925,12 @@ func (r *Runner) phaseB(ctx context.Context, s *session, refs map[string]float64
 			if rr.Probes.Failed > 0 {
 				break
 			}
-			sleepCtx(ctx, cooldown)
+			// The paired idle baseline measured right after the load IS a cooldown: the
+			// machine has already sat quiet for the whole baseline, so the fixed cooldown
+			// would only add dead time on top of it.
+			if !s.idledAfter {
+				sleepCtx(ctx, cooldown)
+			}
 		}
 		if len(measured) > 0 {
 			avgRate := float64(cfg.RateRampStart+cfg.RateRampEnd) / 2

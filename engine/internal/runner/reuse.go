@@ -49,9 +49,12 @@ import (
 // Frameworks 11: two new contract endpoints, cached-plaintext and cached-query, with their own audits
 // (the unknown-route allowance set grew) and a pool-based load script. Every implementation's source
 // changed with the new routes, so all framework results are re-measured rather than carried over.
+// ORMs 13: the direct drivers resolve a latency quantile at rank round(p*n) like HdrHistogram instead
+// of ceil(p*n), so a pooled ORM percentile means the same thing as a framework one. Stored ORM
+// percentiles were produced with the old rule and are measured again.
 const (
 	frameworkMethodVersion = 11
-	ormMethodVersion       = 12
+	ormMethodVersion       = 13
 )
 
 // methodVersionOf is the method version of a suite's results.
@@ -208,11 +211,23 @@ func containsInt(xs []int, x int) bool {
 	return false
 }
 
+// rampRoundsOf is how many rate-ramp rounds a run with these settings actually takes: the energy
+// repetition count when energy is being measured, the ordinary round count otherwise. Reuse and
+// planning must compare against this number, not cfg.Rounds: otherwise a complete energy ramp is
+// measured again (energy_rounds > rounds) or a ramp that is short by the energy repetitions is
+// accepted as complete (energy_rounds < rounds).
+func rampRoundsOf(cfg model.RunConfig, energyAvailable bool) int {
+	if energyAvailable {
+		return cfg.EnergyRoundCount()
+	}
+	return cfg.Rounds
+}
+
 // reuseOf returns the copy of prev that goes into this run: the same numbers and provenance (source
 // hash, image, when and in which run they were measured), restricted to the endpoints and connection
 // counts this run asks for, and flagged as carried over. Endpoints that were not measured completely
 // (for example because Zrk failed) are dropped here so they are measured again.
-func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.IntegrationResult {
+func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig, requiredRounds int) *model.IntegrationResult {
 	ru := clone(prev)
 	if ru == nil {
 		return nil
@@ -222,7 +237,7 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig) *model.Integrat
 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
 			continue
 		}
-		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
+		if !containsInt(cfg.ConnectionsFor(prev.Kind), er.Connections) || !settled(er, cfg.RateRampStart, cfg.RateRampEnd, requiredRounds) {
 			continue
 		}
 		kept = append(kept, er)
@@ -239,12 +254,12 @@ func rampMatches(er *model.EndpointResult, rateStart, rateEnd, requiredRounds in
 }
 
 // needsPhaseB reports whether a carried implementation has any endpoint that lacks the configured ramp.
-func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, _ map[string]float64) bool {
+func needsPhaseB(cfg model.RunConfig, ir *model.IntegrationResult, _ map[string]float64, requiredRounds int) bool {
 	if ir == nil {
 		return false
 	}
 	for _, er := range ir.Endpoints {
-		if er != nil && er.Valid && !rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, cfg.Rounds) {
+		if er != nil && er.Valid && !rampMatches(er, cfg.RateRampStart, cfg.RateRampEnd, requiredRounds) {
 			return true
 		}
 	}
@@ -261,4 +276,52 @@ func capacityOnly(levels []*model.LevelResult) []*model.LevelResult {
 		return levels[:1]
 	}
 	return levels
+}
+
+// InheritSettings copies the measurement settings of the stored snapshot into cfg. The selection
+// (mode, suites, implementations, languages, endpoints) is deliberately left alone: it says WHAT to
+// measure, while the inherited settings say HOW, and two results are only comparable when the "how"
+// is identical.
+//
+// Without this, a single-implementation run with a different -threads / -duration / -rounds would
+// change the settings signature, every stored implementation would become incompatible, and
+// publishing the filtered run would silently drop all of them from the dataset. With it, a filtered
+// run can only replace the measurements it actually took.
+func (r *Runner) InheritSettings(cfg model.RunConfig) (model.RunConfig, error) {
+	if r.St == nil {
+		return cfg, nil
+	}
+	snap, err := r.St.LoadSnapshot()
+	if err != nil {
+		return cfg, fmt.Errorf("cannot read the stored snapshot to inherit its settings: %w", err)
+	}
+	if snap == nil {
+		return cfg, nil // first run of this dataset: nothing to inherit
+	}
+	old := snap.Config
+	cfg.Threads = old.Threads
+	cfg.DurationSec = old.DurationSec
+	cfg.Rounds = old.Rounds
+	cfg.CapacityRounds = old.CapacityRounds
+	cfg.RateRampStart = old.RateRampStart
+	cfg.RateRampEnd = old.RateRampEnd
+	cfg.CooldownSec = old.CooldownSec
+	cfg.PayloadValues = old.PayloadValues
+	cfg.MaxErrorRate = old.MaxErrorRate
+	cfg.ProbeRate = old.ProbeRate
+	cfg.AuditCases = old.AuditCases
+	cfg.SQLAudit = old.SQLAudit
+	cfg.Seed = old.Seed
+	cfg.ShuffleOrder = old.ShuffleOrder
+	cfg.ORMConcurrency = old.ORMConcurrency
+	if len(old.Connections) > 0 {
+		cfg.Connections = append([]int(nil), old.Connections...)
+	}
+	cfg.EnergyDurationSec = old.EnergyDurationSec
+	cfg.EnergyRounds = old.EnergyRounds
+	cfg.IdleWindows = old.IdleWindows
+	cfg.IdleWindowSec = old.IdleWindowSec
+	cfg.IdleMaxSpread = old.IdleMaxSpread
+	cfg.IdleMaxDrift = old.IdleMaxDrift
+	return cfg, nil
 }

@@ -73,6 +73,9 @@ func (f *fixture) setCgroup(t *testing.T, usageUsec, throttled, throttledUsec ui
 func (f *fixture) local(isolated bool) *Local {
 	l := NewLocal(f.raplRoot, f.cgroupRoot, isolated)
 	l.Resolve = func(context.Context, string) (string, error) { return "abc123", nil }
+	// The fixture simulates a DIFFERENT physical machine: its kernel boot id must differ from the
+	// test host's real one, or the Remote correctly rejects it as the same machine.
+	l.BootID = func() string { return "fixture-dut-boot-id-not-this-host" }
 	return l
 }
 
@@ -180,8 +183,15 @@ func agentServer(t *testing.T, f *fixture) (*httptest.Server, *Remote) {
 
 func TestAgentAndRemoteCarryTheMeasurementAcrossTheNetwork(t *testing.T) {
 	f := newFixture(t)
+	// A remote agent is only accepted as a physically isolated DUT when the operator attests it
+	// (BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1) AND the DUT's kernel boot id differs from this host's.
+	// The flag is read when the client is built, so it must be set before agentServer constructs it.
+	t.Setenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION", "1")
 	_, r := agentServer(t, f)
 	ctx := context.Background()
+	if r.Isolated() {
+		t.Fatal("without a host description nothing may be claimed yet")
+	}
 
 	info, err := r.Host(ctx)
 	if err != nil {
@@ -190,8 +200,18 @@ func TestAgentAndRemoteCarryTheMeasurementAcrossTheNetwork(t *testing.T) {
 	if !info.RAPLAvailable || info.Packages != 2 || len(info.Domains) != 2 {
 		t.Fatalf("the remote host description lost information: %+v", info)
 	}
-	if !r.Isolated() {
-		t.Fatal("a remote DUT is isolated by construction: the orchestrator runs elsewhere")
+	// This test agent runs on the same kernel as the client; a remote URL alone is not isolation.
+	if r.Isolated() {
+		t.Fatal("a remote agent on the same kernel boot must not be classified as an isolated DUT")
+	}
+	local := sysmetrics.KernelBootID()
+	if local == "" {
+		t.Skip("this host does not expose /proc/sys/kernel/random/boot_id")
+	}
+	attested := &Remote{BaseURL: r.BaseURL, Token: r.Token, HC: r.HC,
+		confirmPhysicalIsolation: true, info: HostInfo{KernelBootID: local + "-other-machine"}}
+	if !attested.Isolated() {
+		t.Fatal("an attested remote DUT with a different kernel boot ID must be the isolated topology")
 	}
 
 	f.setEnergy(t, 1_000_000, 1_000_000)
@@ -431,3 +451,44 @@ func TestEnergyDeltaNeedsTwoReadings(t *testing.T) {
 }
 
 var _ = sysmetrics.DefaultCgroupRoot
+
+
+// TestRemoteDUTWithSharedKernelIsRejected: an attested agent that turns out to share this
+// machine's kernel must never be treated as an isolated DUT.
+func TestRemoteDUTWithSharedKernelIsRejected(t *testing.T) {
+	f := newFixture(t)
+	srv := httptest.NewServer((&Agent{Src: func() *Local {
+		l := f.local(true)
+		l.BootID = sysmetrics.KernelBootID // the agent runs on THIS machine's kernel
+		return l
+	}(), Token: testToken, Log: slog.New(slog.DiscardHandler)}).Handler())
+	t.Cleanup(srv.Close)
+	t.Setenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION", "1")
+	r, err := NewRemote(srv.URL, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Host(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if sysmetrics.KernelBootID() == "" {
+		t.Skip("this host exposes no kernel boot id to compare against")
+	}
+	if r.Isolated() {
+		t.Fatal("a shared kernel boot id must be rejected even when the operator attested isolation")
+	}
+}
+
+// TestRemoteDUTWithoutAttestationIsShared: the attestation flag is what upgrades a remote DUT
+// from an unproven claim to an isolated measurement.
+func TestRemoteDUTWithoutAttestationIsShared(t *testing.T) {
+	f := newFixture(t)
+	_, r := agentServer(t, f)
+	t.Setenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION", "0")
+	if _, err := r.Host(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.Isolated() {
+		t.Fatal("an unattested remote DUT must not be ranked as isolated_dut_hardware")
+	}
+}

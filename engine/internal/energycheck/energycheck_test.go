@@ -2,6 +2,7 @@ package energycheck
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -203,6 +204,20 @@ func TestRunMeasuresRealProcessesAgainstAFakePowercap(t *testing.T) {
 		t.Fatal(err)
 	}
 	var idle, alone int
+	// The baseline windows may run on a machine that is not actually idle (a loaded CI host is normal).
+	// Remember how busy the host was while the baseline was taken, so the loaded window can be judged
+	// against the simulated machine's physics (20 W + 4 W per busy CPU) instead of against a quiet-host
+	// assumption the environment cannot guarantee.
+	idleBusy, idleWindows := 0.0, 0.0
+	for _, r := range rep.Rows {
+		if r.Kind == "idle" && r.Seconds > 0 {
+			idleBusy += r.HostBusy / r.Seconds
+			idleWindows++
+		}
+	}
+	if idleWindows > 0 {
+		idleBusy /= idleWindows
+	}
 	for _, r := range rep.Rows {
 		if r.Seconds < 0.5 {
 			t.Fatalf("a window of %.2f s was requested as 0.7 s: %+v", r.Seconds, r.Phase)
@@ -213,14 +228,17 @@ func TestRunMeasuresRealProcessesAgainstAFakePowercap(t *testing.T) {
 		case "alone":
 			alone++
 			// the burner thread must have been billed some CPU time (a loaded CI machine may starve it, so only
-			// "some"), the host must have seen at least that much, and the simulated machine must draw more
-			// than its baseline in proportion to the CPU time that was really used
+			// "some"), and the host must have seen at least that much
 			if r.Own <= 0 || r.HostBusy < 0.9*r.Own {
 				t.Fatalf("the burner's CPU time did not reach /proc: own %.2f s, host busy %.2f s in %.2f s", r.Own, r.HostBusy, r.Seconds)
 			}
-			if r.TotalW-rep.BaselineW < 2*r.Own/r.Seconds {
-				t.Fatalf("busy CPU must draw more than the baseline on the simulated machine (4 W per CPU): %.1f W vs %.1f W with %.2f CPUs of burner",
-					r.TotalW, rep.BaselineW, r.Own/r.Seconds)
+			// The simulated machine draws 4 W per busy CPU. Whatever the host was doing while the
+			// baseline was taken, the window must show exactly the extra busy CPUs the burner added.
+			want := 4 * (r.HostBusy/r.Seconds - idleBusy)
+			if got := r.TotalW - rep.BaselineW; math.Abs(got-want) > math.Max(0.6, 0.3*math.Abs(want)) {
+				t.Fatalf("dynamic power must follow the simulated 4 W per busy CPU: got %.2f W, want %.2f W "+
+						"(total %.1f W, baseline %.1f W, host busy %.2f CPUs vs %.2f idle)",
+						got, want, r.TotalW, rep.BaselineW, r.HostBusy/r.Seconds, idleBusy)
 			}
 		}
 	}

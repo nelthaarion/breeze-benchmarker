@@ -31,7 +31,8 @@ func TestInspectCoverageReportsMissingAndPartialImplementations(t *testing.T) {
 	}
 	env := &model.Environment{CPUModel: "test", LogicalCPUs: 8}
 	old := &model.IntegrationResult{Kind: chosen.Kind, ID: chosen.ID, Status: "ok", EnvSig: env.Signature(false), Fingerprint: "fp"}
-	old.Endpoints = []*model.EndpointResult{{Endpoint: "plaintext", Connections: 64, Valid: true, Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000}}}}
+	old.Endpoints = []*model.EndpointResult{{Endpoint: "plaintext", Connections: 64, Valid: true, Levels: []*model.LevelResult{{Kind: "capacity"},
+		{Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: []model.RoundResult{{Round: 1}, {Round: 2}}}}}}
 	if err := st.SaveSnapshot(&model.Run{ID: "snapshot", Status: "completed", Environment: env, Integrations: []*model.IntegrationResult{old}}); err != nil {
 		t.Fatal(err)
 	}

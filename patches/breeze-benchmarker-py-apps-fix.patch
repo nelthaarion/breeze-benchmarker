@@ -1,0 +1,43 @@
+diff --git a/frameworks/python/django/server.py b/frameworks/python/django/server.py
+index 37bd923..641aaa2 100644
+--- a/frameworks/python/django/server.py
++++ b/frameworks/python/django/server.py
+@@ -1,7 +1,7 @@
+ """Django implementation of the eight benchmark routes.
+ 
+ One file: settings, views and the URLconf are configured inline, and the module exposes
+-`application`, the WSGI entry point the platform serves through gunicorn (one sync worker
++`application`, the WSGI entry point the platform's launcher serves (one sync worker
+ per CPU, exactly like every other language's launcher).
+ """
+ import json
+@@ -74,7 +74,7 @@ CACHED_PLAINTEXT = "Hello, World!"
+ 
+ # A bounded cache of complete serialized JSON responses. The key covers every input the
+ # /cached-query response depends on: the exact name and the parsed age, the same two
+-# parameters /query reads. One dict per worker process (gunicorn runs one worker per CPU),
++# parameters /query reads. One dict per worker process (the platform runs one worker per CPU),
+ # so no lock is needed; one arbitrary entry is evicted when the capacity is reached, which
+ # bounds memory; the benchmark's ~256-key working set never reaches it.
+ QUERY_CACHE = {}
+diff --git a/frameworks/python/fastapi/server.py b/frameworks/python/fastapi/server.py
+index cfbf900..e81398c 100644
+--- a/frameworks/python/fastapi/server.py
++++ b/frameworks/python/fastapi/server.py
+@@ -1,6 +1,6 @@
+ """FastAPI implementation of the eight benchmark routes.
+ 
+-The module exposes `app`, the ASGI entry point the platform serves through uvicorn
++The module exposes `app`, the ASGI entry point the platform's launcher serves
+ (one event-loop worker per CPU, exactly like every other language's launcher).
+ """
+ import json
+@@ -65,7 +65,7 @@ CACHED_PLAINTEXT = "Hello, World!"
+ 
+ # A bounded cache of complete serialized JSON responses. The key covers every input the
+ # /cached-query response depends on: the exact name and the parsed age, the same two
+-# parameters /query reads. One dict per worker process (uvicorn runs one event loop per
++# parameters /query reads. One dict per worker process (the platform runs one event loop per
+ # CPU), so no lock is needed; one arbitrary entry is evicted when the capacity is reached,
+ # which bounds memory; the benchmark's ~256-key working set never reaches it.
+ QUERY_CACHE: dict[tuple[str, int], bytes] = {}

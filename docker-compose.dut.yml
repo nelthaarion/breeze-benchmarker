@@ -32,6 +32,9 @@ services:
     # Root and the host PID namespace: the counters and /proc/stat describe the machine, not a container.
     user: "0:0"
     pid: host
+    # Host cgroup namespace: the SUT and PostgreSQL containers are siblings of this agent on the host,
+    # so their cgroup v2 directories are only visible from the host's cgroup namespace.
+    cgroup: host
     environment:
       BENCH_AGENT_LISTEN: ":8100"
       BENCH_AGENT_TOKEN: "${BENCH_AGENT_TOKEN:?set BENCH_AGENT_TOKEN to a random secret of at least 16 characters}"

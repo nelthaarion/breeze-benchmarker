@@ -1,0 +1,8 @@
+schema_version: 1
+name: "Django"
+version: "6.x"
+website: https://www.djangoproject.com
+description: >-
+  Django views with JsonResponse/HttpResponse serialization (single-file settings.configure;
+  gunicorn sync workers, one per CPU). The correlated cached routes keep a bounded per-worker
+  response cache, matching the other implementations.

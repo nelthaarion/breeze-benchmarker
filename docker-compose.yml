@@ -23,6 +23,11 @@ x-runner: &runner
   depends_on:
     postgres:
       condition: service_healthy
+  # The runner reads the cgroup v2 counters of the systems under test, which are sibling containers on
+  # the host. That needs the host cgroup hierarchy and the host cgroup namespace: with Docker's default
+  # private namespace the runner only ever sees its own subtree, every SUT cgroup read fails, and with it
+  # CPU/throttling diagnostics and (in the isolated topology) the whole energy measurement.
+  cgroup: host
   environment:
     BENCH_DB_URL: postgres://bench:bench@postgres:5432/bench?sslmode=disable
     BENCH_APP_DB_URL: postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable
@@ -40,6 +45,7 @@ x-runner: &runner
     BENCH_API_TOKEN: "${BENCH_API_TOKEN:-}"
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock   # the runner builds and starts the implementations
+    - /sys/fs/cgroup:/sys/fs/cgroup:ro            # cgroup v2 counters of the SUT and PostgreSQL containers
     - ./frameworks:/frameworks:ro
     - ./orms:/orms:ro
     - ./db:/db:ro

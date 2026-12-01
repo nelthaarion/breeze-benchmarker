@@ -49,6 +49,17 @@ func MeasureIdle(ctx context.Context, src Source, d time.Duration, t Targets, wh
 		return energy.IdleWindow{}, err
 	}
 	w := energy.IdleWindow{Seconds: delta.Seconds, PackageJ: delta.PackageJ, When: when}
+	// A window whose host CPU counters could not be read must not pass the "the machine is idle"
+	// gate: an unread /proc/stat is not a quiet machine. Fail the window instead. (A counter that
+	// does not advance is left at zero: some virtualised /proc/stat files are static, and the
+	// stability gate already judges the window on the power it measured.)
+	if a.HostBusyErr != "" || b.HostBusyErr != "" {
+		why := a.HostBusyErr
+		if why == "" {
+			why = b.HostBusyErr
+		}
+		return w, fmt.Errorf("the DUT's CPU-busy counters are unreadable: %s", why)
+	}
 	if a.HostBusySeconds > 0 && b.HostBusySeconds >= a.HostBusySeconds {
 		w.HostBusy = b.HostBusySeconds - a.HostBusySeconds
 	}

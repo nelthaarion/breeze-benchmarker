@@ -481,6 +481,8 @@ var allMetrics = []metricCol{
 		Note: "Dynamic package energy per second."},
 	{Key: "package_power_w", Label: "CPU package power", Short: "Package power", Unit: "W",
 		Note: "Raw RAPL package power of the device under test, including its idle draw."},
+	{Key: "idle_power_w", Label: "Idle power (baseline)", Short: "Idle power", Unit: "W",
+		Note: "Paired idle windows measured immediately before and after the workload, service running and unloaded. This is the figure subtracted from package energy."},
 	{Key: "wall_energy_j", Label: "Whole-server energy (AC meter)", Short: "Wall energy", Unit: "J",
 		Note: "Measured by an independent external AC power meter. Never derived from CPU counters."},
 	{Key: "attributed_energy_per_operation_j", Label: "Estimated attribution per database operation", Short: "Est. attribution / DB op", Unit: "mJ",
@@ -498,7 +500,7 @@ func energyMetric(key string) bool {
 	switch key {
 	case "energy_per_success_j", "energy_per_1m_success_j", "dynamic_package_energy_j", "dynamic_package_power_w",
 		"package_energy_j", "package_power_w", "total_energy_j", "total_energy_wh", "energy_per_request_j",
-		"avg_power_w", "idle_power_before_w", "idle_power_after_w", "idle_energy_j",
+		"avg_power_w", "idle_power_before_w", "idle_power_after_w", "idle_power_w", "idle_energy_j",
 		"wall_energy_j", "wall_power_w",
 		"attributed_energy_per_request_j", "attributed_power_w", "attributed_energy_per_operation_j":
 		return true

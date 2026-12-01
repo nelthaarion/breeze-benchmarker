@@ -35,11 +35,17 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
 		return nil, fmt.Errorf("read benchmark snapshot: %w", err)
 	}
 	stored := map[string]*model.IntegrationResult{}
+	requiredRounds := 2
 	if snap != nil {
 		for _, ir := range snap.Integrations {
 			if ir != nil {
 				stored[ir.Kind+"/"+ir.ID] = ir
 			}
+		}
+		// Coverage is judged against the dataset's own settings: a ramp is complete when it carries the
+		// number of rounds that dataset was measured with (energy repetitions included).
+		if n := snap.Config.EnergyRoundCount(); n > 0 {
+			requiredRounds = n
 		}
 	}
 	var out []Coverage
@@ -59,7 +65,7 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
 				coverage.Total++
 				er := findEndpoint(ir, ep.ID, conn)
 				label := ep.ID + "@" + strconv.Itoa(conn)
-				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, rateStart, rateEnd, 2) {
+				if ir == nil || ir.Status != "ok" || er == nil || (impl.Kind == model.SuiteORM && er.Method != "DIRECT") || !settled(er, rateStart, rateEnd, requiredRounds) {
 					coverage.Missing = append(coverage.Missing, label)
 					continue
 				}

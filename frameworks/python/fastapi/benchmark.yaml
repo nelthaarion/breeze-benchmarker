@@ -1,0 +1,8 @@
+schema_version: 1
+name: "FastAPI"
+version: "0.165"
+website: https://fastapi.tiangolo.com
+description: >-
+  FastAPI with pydantic request models and plain dict responses (uvicorn workers, one event
+  loop per CPU). The correlated cached routes keep a bounded per-worker response cache,
+  matching the other implementations.

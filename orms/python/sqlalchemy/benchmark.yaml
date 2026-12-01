@@ -1,0 +1,10 @@
+schema_version: 1
+name: SQLAlchemy
+version: "2.x"
+website: https://www.sqlalchemy.org
+description: >-
+  SQLAlchemy 2.0 ORM for single/multiple/insert/bulk/update/delete/relations (select/scalars,
+  insert().returning(), literal column arithmetic). The correlated-subquery join runs through
+  text() with the canonical SQL.
+notes: SQLAlchemy defaults (session-per-operation, fixed engine pool with no overflow). Pool size comes from the platform.
+raw_sql: [orm_complex]

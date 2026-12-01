@@ -104,6 +104,25 @@ func (s *sampler) energyWindow(w0, w1 time.Time) (dut.Sample, dut.Sample, bool) 
 	return before, after, true
 }
 
+// energySpan returns the first and last usable energy readings the sampler took, regardless of where
+// the measured window lies. When the readings exist but do not bracket the window, their span says
+// how much of the window was actually covered, which is the number the failure reason must report.
+func (s *sampler) energySpan() (dut.Sample, dut.Sample, bool) {
+        var first, last dut.Sample
+        have := false
+        for _, x := range s.raw {
+                if x.Energy == nil || x.ClockUncertaintyNS > int64(dut.MaxClockUncertainty) {
+                        continue
+                }
+                if !have {
+                        first = x
+                        have = true
+                }
+                last = x
+        }
+        return first, last, have && last.MonoNS > first.MonoNS
+}
+
 // throttleDelta is the SUT cgroup throttling that happened between two readings enclosing the window.
 func (s *sampler) throttleDelta(w0, w1 time.Time) (periods uint64, seconds float64, ok bool) {
 	var before, after *dut.Sample
@@ -173,6 +192,29 @@ func (s *sampler) hostBusyDelta(w0, w1 time.Time) (delta, seconds float64, ok bo
 }
 
 
+
+// cpuTimeDelta returns the SUT cgroup's user and system CPU seconds between readings that enclose
+// the measured window. These are diagnostics alongside total CPU time, not energy estimates.
+func (s *sampler) cpuTimeDelta(w0, w1 time.Time) (user, system float64, ok bool) {
+	var before, after *dut.Sample
+	for i := range s.raw {
+		x := &s.raw[i]
+		if !x.Wall.After(w0) {
+			before = x
+		}
+		if after == nil && !x.Wall.Before(w1) {
+			after = x
+		}
+	}
+	if before == nil || after == nil || before.SUT == nil || after.SUT == nil {
+		return 0, 0, false
+	}
+	a, b := before.SUT.CPU, after.SUT.CPU
+	if b.UserUsec < a.UserUsec || b.SystemUsec < a.SystemUsec {
+		return 0, 0, false
+	}
+	return float64(b.UserUsec-a.UserUsec) / 1e6, float64(b.SystemUsec-a.SystemUsec) / 1e6, true
+}
 
 // procsPeak is the largest process count observed in the SUT's cgroup sub-tree.
 func (s *sampler) procsPeak() int {

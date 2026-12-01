@@ -65,6 +65,10 @@ run flags:
   -seed N                  -config FILE.json (a run configuration; flags override it)
   -no-publish              keep the results with the run, but do not update results.json
   -require-valid           exit non-zero unless every selected implementation passes every check
+  -inherit-settings        measure with the settings of the stored snapshot (threads, duration, rounds,
+                           ramp, cooldown, payload, error limit, probes, audit, energy settings, connections),
+                           so a filtered/single-implementation run merges into the existing dataset instead
+                           of making every stored implementation incompatible
 
 energy flags (all part of the result fingerprint; changing one re-measures):
   -energy-duration SECONDS      measured window of a rate-ramp energy run (default 30)
@@ -462,6 +466,7 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	seed := fs.Int64("seed", 0, "")
 	noPublish := fs.Bool("no-publish", false, "")
 	require := fs.Bool("require-valid", false, "")
+	inheritSettings := fs.Bool("inherit-settings", false, "")
 	energyDuration := fs.Int("energy-duration", 0, "")
 	energyRounds := fs.Int("energy-rounds", 0, "")
 	idleWindows := fs.Int("idle-windows", 0, "")
@@ -549,6 +554,9 @@ func parseRunFlags(args []string) (model.RunConfig, bool, error) {
 	}
 	if set["no-publish"] {
 		cfg.NoPublish = *noPublish
+	}
+	if set["inherit-settings"] {
+		cfg.InheritSettings = *inheritSettings
 	}
 	if set["energy-duration"] {
 		cfg.EnergyDurationSec = *energyDuration

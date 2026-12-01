@@ -603,3 +603,75 @@ func (s stubSource) Sample(context.Context, dut.Targets) (dut.Sample, error) {
 func (s stubSource) Isolated() bool   { return s.isolated }
 func (s stubSource) Describe() string { return "stub" }
 func (s stubSource) Close() error     { return nil }
+
+// The figure every dynamic energy value subtracts is itself a published attribute: without it a reader
+// cannot reproduce dynamic_package_energy_j from the data.
+func TestIdlePowerBaselineIsPublished(t *testing.T) {
+	rr, _, _ := buildRound(synthetic())
+	m := metricOf(t, rr, model.MIdlePowerW)
+	if !m.Available || m.Value == nil || !near(*m.Value, 10, 1e-9) {
+		t.Fatalf("idle_power_w must carry the paired baseline: %+v", m)
+	}
+	if m.Kind != model.KindMeasurement || m.Quality != string(energy.QualityIsolatedDUT) {
+		t.Fatalf("idle_power_w must be labelled as a hardware measurement with its quality: %+v", m)
+	}
+	if got := value(t, rr, model.MIdleEnergyJ); !near(got, *m.Value*rr.Energy.DurationSec, 1e-6) {
+		t.Fatalf("idle energy must be the published idle power times the window: %v vs %v x %v", got, *m.Value, rr.Energy.DurationSec)
+	}
+}
+
+// A counter that did not advance produced no measurement. Publishing its zero would present "the CPU
+// used nothing" as a hardware fact, and it would rank as the most efficient implementation.
+func TestACounterThatDidNotAdvanceIsUnavailableNotZero(t *testing.T) {
+	in := synthetic()
+	for i := range in.smp.raw {
+		if in.smp.raw[i].Energy != nil {
+			in.smp.raw[i].Energy.UJ = []uint64{1000, 500}
+		}
+	}
+	rr, _, _ := buildRound(in)
+	for _, key := range []string{model.MPackageJ, model.MPackageW, model.MPower, model.MEnergyJ, model.MEnergyWh,
+		model.MEnergyPerReq, model.MEnergyPerSuccess, model.MEnergyPer1M, model.MDynPackageJ, model.MIdleEnergyJ} {
+		m := metricOf(t, rr, key)
+		if m.Available || m.Value != nil {
+			t.Errorf("%s must not publish a zero counter as a measurement: %+v", key, m)
+		}
+		if m.Reason == "" {
+			t.Errorf("%s must explain why it is unavailable", key)
+		}
+	}
+}
+
+// Readings that stop before the window ends must be reported as the misalignment they are, with the
+// covered fraction, so the operator can see that the sampler stopped early.
+func TestASamplerThatStopsEarlyReportsTheSkew(t *testing.T) {
+	in := synthetic()
+	in.smp = syntheticSampler(time.Unix(5000, 0), 60, 40, 1.5, 1.8) // covers 5010..5015 of the 5010..5030 window
+	rr, _, _ := buildRound(in)
+	if rr.Energy.Quality != energy.QualityUnavailable {
+		t.Fatalf("a misaligned window must not be trusted: %q", rr.Energy.Quality)
+	}
+	if !strings.Contains(rr.Energy.Unavailable, "skew") || !strings.Contains(rr.Energy.Unavailable, "5.000 s of the 20.000 s") {
+		t.Fatalf("the reason must name the covered span and the skew: %q", rr.Energy.Unavailable)
+	}
+}
+
+// The cgroup record declares user and system CPU time; they must actually be filled, because "the same
+// total CPU time" can be mostly user or mostly kernel work.
+func TestCgroupDiagnosticsCarryUserAndSystemCPUTime(t *testing.T) {
+	rr, _, _ := buildRound(synthetic())
+	cg := rr.Energy.Cgroup
+	if cg == nil || !cg.Available {
+		t.Fatalf("cgroup diagnostics missing: %+v", cg)
+	}
+	// The synthetic SUT burns 1.5 cores for 20 s = 30 CPU seconds, all of it user time.
+	if !near(cg.SUTUserSeconds, 30, 1e-6) {
+		t.Fatalf("user CPU seconds %v, want 30", cg.SUTUserSeconds)
+	}
+	if !near(cg.SUTSysSeconds, 0, 1e-9) {
+		t.Fatalf("system CPU seconds %v, want 0", cg.SUTSysSeconds)
+	}
+	if !near(cg.SUTUserSeconds+cg.SUTSysSeconds, cg.SUTCPUSeconds, 1e-9) {
+		t.Fatalf("user + system must add up to the cgroup total: %v + %v vs %v", cg.SUTUserSeconds, cg.SUTSysSeconds, cg.SUTCPUSeconds)
+	}
+}

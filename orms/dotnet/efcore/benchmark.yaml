@@ -1,0 +1,11 @@
+schema_version: 1
+name: EF Core
+version: "9.x"
+website: https://learn.microsoft.com/en-us/ef/core
+description: >-
+  EF Core 9 LINQ for single/multiple/relations (AsNoTracking, pagination, projections),
+  ExecuteUpdate/ExecuteDelete for the write endpoints, and Add/SaveChanges for the generated-key
+  insert. The correlated-subquery join and the multi-row insert run through FromSqlRaw/
+  ExecuteSqlRaw with the canonical SQL.
+notes: EF Core defaults (one DbContext per operation, Npgsql pool sized by the platform). Pool size comes from the platform.
+raw_sql: [orm_complex, orm_bulk_insert]

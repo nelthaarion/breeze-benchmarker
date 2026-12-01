@@ -18,7 +18,7 @@ func encodedZRKHistogram(t *testing.T, values ...int64) string {
 			t.Fatalf("RecordValue(%d): %v", value, err)
 		}
 	}
-	encoded, err := h.Encode(2)
+	encoded, err := h.Encode(hdrhistogram.V2CompressedEncodingCookieBase)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}

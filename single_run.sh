@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Benchmark exactly one implementation directory and merge its data into the saved dashboard results.
+#
+# The run measures with the settings of the stored snapshot (-inherit-settings), so the result is
+# comparable with everything already in the dataset. Publishing then replaces only the selected
+# implementation's measurements and keeps every other compatible implementation and endpoint pair.
+# It must never replace the whole dataset with a one-implementation result.
 set -Eeuo pipefail
 
 if [[ $# -lt 1 ]]; then
@@ -116,22 +121,34 @@ cd "$ROOT"
 
 echo "Selected target: $SUITE/$IMPLEMENTATION_ID"
 echo "Power metrics override: enabled"
-echo "Inspecting current saved endpoint data before the run..."
-
+echo "Inspecting the saved dataset before the run..."
 docker compose "${COMPOSE[@]}" --profile bench run -T \
   --no-deps --build --rm runner \
-  plan -kind "$SUITE" -id "$IMPLEMENTATION_ID"
+  plan -kind "$SUITE"
 
-echo "Running only $IMPLEMENTATION_ID in partial mode; existing compatible endpoint measurements will be retained."
+echo
+echo "Running only $IMPLEMENTATION_ID with the dataset's own settings (-inherit-settings)."
+echo "Its measurements replace the stored ones; every other compatible implementation and endpoint pair is kept."
 
+# -inherit-settings is what makes this a merge instead of a replacement: the run measures under the
+# threads/duration/rounds/ramp/... of the stored snapshot, so its fingerprint and settings signature
+# stay compatible with the dataset and publish.Merge keeps the rest of it.
 if [[ "$SUITE" == framework ]]; then
   docker compose "${COMPOSE[@]}" --profile bench run -T \
     --build --rm runner \
-    run -mode partial -threads 4 -suites framework \
+    run -mode partial -suites framework -inherit-settings \
     -frameworks "$IMPLEMENTATION_ID"
 else
   docker compose "${COMPOSE[@]}" --profile bench run -T \
     --build --rm runner \
-    run -mode partial -threads 4 -suites orm \
+    run -mode partial -suites orm -inherit-settings \
     -orms "$IMPLEMENTATION_ID"
 fi
+
+echo
+echo "Merged dataset after the run:"
+# Informational only: the run above has already been published, so a failure to re-read the dataset
+# must not turn a successful run into a failed one.
+docker compose "${COMPOSE[@]}" --profile bench run -T \
+  --no-deps --rm runner \
+  plan -kind "$SUITE" || echo "warning: could not re-read the merged dataset (the run itself succeeded)" >&2

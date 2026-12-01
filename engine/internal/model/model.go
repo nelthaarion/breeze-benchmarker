@@ -60,6 +60,7 @@ const (
 	// derived from the raw counters and the paired idle baseline
 	MIdlePowerBeforeW = "idle_power_before_w"
 	MIdlePowerAfterW  = "idle_power_after_w"
+	MIdlePowerW       = "idle_power_w" // the figure actually subtracted: mean of both sides
 	MIdleEnergyJ      = "idle_energy_j"
 	MDynPackageJ      = "dynamic_package_energy_j"
 	MDynPackageW      = "dynamic_package_power_w"
@@ -77,7 +78,7 @@ const (
 var MetricOrder = []string{MThroughput, MLatAvg, MLatP50, MLatP90, MLatP95, MLatP99, MLatP999, MCPUPercent, MCPUCores,
 	MCPUPerReq, MMemAvg, MMemPeak, MAllocs, MAllocBytes,
 	MPackageJ, MPackageW, MPower, MEnergyJ, MEnergyWh, MEnergyPerReq,
-	MIdlePowerBeforeW, MIdlePowerAfterW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
+	MIdlePowerBeforeW, MIdlePowerAfterW, MIdlePowerW, MIdleEnergyJ, MDynPackageJ, MDynPackageW, MEnergyPerSuccess, MEnergyPer1M,
 	MWallEnergyJ, MWallPowerW,
 	MAttrPower, MAttrEnergyPerReq, MAttrEnergyPerOp, MDBCalls, MErrorRate}
 
@@ -87,7 +88,7 @@ var Units = map[string]string{
 	MMemAvg: "MB", MMemPeak: "MB", MAllocs: "allocs/op", MAllocBytes: "B/op",
 	MPower: "W", MEnergyJ: "J", MEnergyWh: "Wh", MEnergyPerReq: "J/request",
 	MPackageJ: "J", MPackageW: "W",
-	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdleEnergyJ: "J",
+	MIdlePowerBeforeW: "W", MIdlePowerAfterW: "W", MIdlePowerW: "W", MIdleEnergyJ: "J",
 	MDynPackageJ: "J", MDynPackageW: "W", MEnergyPerSuccess: "J/request", MEnergyPer1M: "J/1M requests",
 	MWallEnergyJ: "J", MWallPowerW: "W",
 	MAttrPower: "W", MAttrEnergyPerReq: "J/request", MAttrEnergyPerOp: "J/operation",
@@ -106,7 +107,7 @@ var metricKind = map[string]string{
 	MPackageJ: KindMeasurement, MPackageW: KindMeasurement, MPower: KindMeasurement,
 	MEnergyJ: KindMeasurement, MEnergyWh: KindMeasurement, MEnergyPerReq: KindMeasurement,
 	MWallEnergyJ: KindMeasurement, MWallPowerW: KindMeasurement,
-	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement,
+	MIdlePowerBeforeW: KindMeasurement, MIdlePowerAfterW: KindMeasurement, MIdlePowerW: KindMeasurement,
 	MIdleEnergyJ: KindDerived, MDynPackageJ: KindDerived, MDynPackageW: KindDerived,
 	MEnergyPerSuccess: KindDerived, MEnergyPer1M: KindDerived,
 	MAttrPower: KindEstimate, MAttrEnergyPerReq: KindEstimate, MAttrEnergyPerOp: KindEstimate,
@@ -313,6 +314,11 @@ type RunConfig struct {
 	Seed           int64     `json:"seed,omitempty"`
 	ShuffleOrder   *bool     `json:"shuffle_order,omitempty"`
 	NoPublish      bool      `json:"no_publish,omitempty"` // dry run: do not touch the snapshot or results.json (used by CI)
+	// InheritSettings copies the measurement settings of the stored snapshot into this run before
+	// anything is measured. A filtered run (single implementation, -frameworks, -endpoints) then
+	// measures under the same settings as the dataset it is merged into, so publishing it can only
+	// replace the selected measurements instead of making every other implementation incompatible.
+	InheritSettings bool `json:"inherit_settings,omitempty"`
 
 	// Energy-specific measurement settings. Energy uses a longer window because counters are coarse
 	// and the idle baseline is re-established around every workload. EnergyRounds defaults to Rounds.

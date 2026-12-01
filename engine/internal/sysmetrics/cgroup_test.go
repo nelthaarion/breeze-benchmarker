@@ -63,9 +63,30 @@ func TestReadCPUStatRejectsAFileWithoutUsage(t *testing.T) {
 	}
 }
 
+// A cgroup without the CPU controller has no throttling counters and cannot have been throttled.
+func TestReadCPUStatAcceptsACgroupWithoutAThrottlingController(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\n")
+	st, err := ReadCPUStat(dir)
+	if err != nil {
+		t.Fatalf("a cgroup without the CPU controller must still report CPU time: %v", err)
+	}
+	if st.UsageUsec != 4000000 || st.NrThrottled != 0 || st.ThrottledUsec != 0 {
+		t.Fatalf("CPU time read, throttling reported as zero: %+v", st)
+	}
+}
+
+func TestReadCPUStatRejectsPartialThrottlingCounters(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nnr_throttled 3\nthrottled_usec 900\n")
+	if _, err := ReadCPUStat(dir); err == nil {
+		t.Fatal("partial throttling counters are malformed, not a measurement of zero")
+	}
+}
+
 func TestReadCgroupCollectsCPUMemoryAndProcesses(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\nnr_throttled 0\nthrottled_usec 0\n")
+	writeFile(t, dir, "cpu.stat", "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\nnr_periods 100000\nnr_throttled 0\nthrottled_usec 0\n")
 	writeFile(t, dir, "memory.current", "209715200\n")
 	writeFile(t, dir, "memory.stat", "anon 104857600\nfile 104857600\ninactive_file 52428800\n")
 	writeFile(t, dir, "cgroup.procs", "101\n102\n103\n104\n")

@@ -87,7 +87,9 @@ async function runDirect(store, c, cancelled = () => false) {
   if (cancelled()) throw Error('direct run cancelled');
   function percentile(p) {
     if (!samples) return 0;
-    const rank = Math.ceil(p * samples); let count = 0;
+    // Same quantile definition as HdrHistogram (rank = round(p*n), at least 1), so pooled ORM
+    // percentiles mean the same thing as the framework suite's HDR percentiles.
+    const rank = Math.max(1, Math.round(p * samples)); let count = 0;
     for (let b = 0; b < BUCKETS; b++) { count += hist[b]; if (count >= rank) return Math.pow(1.01, b); }
     return 0;
   }

@@ -92,16 +92,36 @@ func parseKV(path string) (map[string]uint64, error) {
 // ReadCPUStat reads cpu.stat of one cgroup directory. The counters already include every descendant
 // process of the cgroup, which is what makes them the right diagnostic for a container that forks
 // workers (PostgreSQL, pre-forking runtimes).
+//
+// `usage_usec` is mandatory. The throttling counters (`nr_periods`, `nr_throttled`, `throttled_usec`)
+// exist only when the cpu controller is enabled for the cgroup: a container started without a CPU
+// quota - the platform default - has no quota to exceed, so "no throttling" is a fact there and not a
+// guess. They are therefore accepted as an all-or-nothing group: all three present (used as measured),
+// none present (reported as zero, because nothing could have been throttled), or an error when the file
+// is malformed and only some are present.
 func ReadCPUStat(dir string) (CPUStat, error) {
 	path := filepath.Join(dir, "cpu.stat")
 	kv, err := parseKV(path)
 	if err != nil {
 		return CPUStat{}, err
 	}
-	for _, key := range []string{"usage_usec", "nr_periods", "nr_throttled", "throttled_usec"} {
-		if _, ok := kv[key]; !ok {
-			return CPUStat{}, fmt.Errorf("%s is missing %s; refusing to treat unavailable throttling data as zero", path, key)
+	if _, ok := kv["usage_usec"]; !ok {
+		return CPUStat{}, fmt.Errorf("%s is missing usage_usec; CPU time is unavailable", path)
+	}
+	throttling := []string{"nr_periods", "nr_throttled", "throttled_usec"}
+	present := 0
+	for _, key := range throttling {
+		if _, ok := kv[key]; ok {
+			present++
 		}
+	}
+	switch present {
+	case 0:
+		// No cpu controller for this cgroup: there is no quota, so no throttling can have happened.
+	case len(throttling):
+	default:
+		return CPUStat{}, fmt.Errorf("%s has only %d of its %d throttling counters; refusing to treat partial throttling data as zero",
+			path, present, len(throttling))
 	}
 	return CPUStat{UsageUsec: kv["usage_usec"], UserUsec: kv["user_usec"], SystemUsec: kv["system_usec"],
 		NrPeriods: kv["nr_periods"], NrThrottled: kv["nr_throttled"], ThrottledUsec: kv["throttled_usec"]}, nil

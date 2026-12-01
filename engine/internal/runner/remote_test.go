@@ -37,10 +37,13 @@ func (f *fakeDUT) hostBusySeconds() (float64, error) {
 }
 
 // newLocalSource builds a Local reading this fixture's trees and its simulated /proc/stat.
+// The fixture simulates a DIFFERENT machine, so its kernel boot id must differ from the test
+// host's real one; the attestation flag is read when the Remote client is built.
 func (f *fakeDUT) newLocalSource(isolated bool) *dut.Local {
 	src := dut.NewLocal(f.raplRoot, f.cgroupRoot, isolated)
 	src.Resolve = func(context.Context, string) (string, error) { return "feedface", nil }
 	src.HostBusy = f.hostBusySeconds
+	src.BootID = func() string { return "fake-dut-boot-id" }
 	return src
 }
 
@@ -127,6 +130,7 @@ func (f *fakeDUT) runner(t *testing.T) *Runner {
 // The full remote path: the orchestrator samples another machine's counters through the agent,
 // measures idle windows around a workload, and classifies the result as a hardware measurement.
 func TestRemoteDUTProducesAnIsolatedHardwareMeasurement(t *testing.T) {
+	t.Setenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION", "1") // attested before the Remote is built
 	f := newFakeDUT(t)
 	r := f.runner(t)
 	ctx := context.Background()
@@ -134,8 +138,16 @@ func TestRemoteDUTProducesAnIsolatedHardwareMeasurement(t *testing.T) {
 	if !r.energyAvailable() {
 		t.Fatalf("the agent reports readable counters: %s", r.energyReason())
 	}
-	if !r.isolated() || r.bestQuality() != energy.QualityIsolatedDUT {
-		t.Fatalf("a remote DUT is the isolated topology, got isolated=%v quality=%q", r.isolated(), r.bestQuality())
+	// A remote agent that shares this machine's kernel boot is NOT accepted as a physically isolated DUT:
+	// that needs the operator attestation (BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1) and a different boot ID.
+	// This fixture runs the agent and the orchestrator on the same machine, so the topology check must say
+	// "shared host" here; the classification of a genuinely isolated measurement is exercised below by
+	// feeding buildRound the isolated topology explicitly.
+	if r.isolated() {
+		t.Fatal("a remote agent on the same kernel boot must not be accepted as an isolated DUT")
+	}
+	if r.bestQuality() != energy.QualitySharedHost {
+		t.Fatalf("without physical isolation the best quality is a shared-host estimate, got %q", r.bestQuality())
 	}
 
 	// idle windows before the workload: 10 W, nothing running
@@ -154,7 +166,9 @@ func TestRemoteDUTProducesAnIsolatedHardwareMeasurement(t *testing.T) {
 		MeanUS: 100, P50: 90, P90: 150, P95: 170, P99: 200}
 	in := roundInput{res: res, t0: t0, t1: t1, smp: smp, rapl: true, info: r.DUTInfo,
 		isolated: true, loadgenHost: r.LoadgenHost, maxErrorRate: 0.01,
-		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())}
+		// The gate under test is the topology, not the steadiness of this particular machine: judge the
+		// real wall-clock baseline with a policy a loaded CI host can satisfy.
+		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.BaselinePolicy{MinWindowsPerSide: 2, MaxSpreadRatio: 1, MaxDriftRatio: 1, MaxHostBusyCores: 1e9})}
 	rr, _, _ := buildRound(in)
 
 	em := rr.Energy
@@ -218,7 +232,8 @@ func TestLocalDUTIsClassifiedAsASharedHostEstimate(t *testing.T) {
 		res:  loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
 		t0:   t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
 		loadgenHost: "same-host", maxErrorRate: 0.01,
-		baseline:    energy.EstimateBaseline(idleBefore, idleAfter, energy.DefaultPolicy())})
+		// See TestLocalDUTIsClassifiedAsASharedHostEstimate: the gate under test is the topology.
+		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.BaselinePolicy{MinWindowsPerSide: 2, MaxSpreadRatio: 1, MaxDriftRatio: 1, MaxHostBusyCores: 1e9})})
 
 	if rr.Energy.Quality != energy.QualitySharedHost {
 		t.Fatalf("quality %q, want %q (%s)", rr.Energy.Quality, energy.QualitySharedHost, rr.Energy.Unavailable)
