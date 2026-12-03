@@ -52,6 +52,45 @@ func TestMergeKeepsOnlyComparableResultsOfRegisteredImplementations(t *testing.T
 	}
 }
 
+// This is the single_run regression: a new runner container gets a new hostname. The stored
+// signature was written with the old hostname-inclusive algorithm, and the stored environment
+// carries that old hostname. Merging must keep every other implementation, not replace the whole
+// dataset with the one implementation this run measured.
+func TestMergeKeepsOtherImplementationsWhenOnlyTheContainerHostnameChanged(t *testing.T) {
+	oldEnv := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, DUTHost: "container-old"}
+	newEnv := *oldEnv
+	newEnv.DUTHost = "container-new"
+	oldSig := oldEnv.LegacyPerformanceSignature(false)
+	prev := &model.Run{ID: "full", Environment: oldEnv, Integrations: []*model.IntegrationResult{
+		result("framework", "go-gin", "go", oldSig),
+		result("framework", "node-express", "node", oldSig),
+	}}
+	run := &model.Run{ID: "single", Environment: &newEnv,
+		Integrations: []*model.IntegrationResult{result("framework", "go-breeze", "go", newEnv.Signature(false))}}
+	registered := map[string]bool{"framework/go-gin": true, "framework/node-express": true, "framework/go-breeze": true}
+
+	snap := Merge(prev, run, registered)
+	if len(snap.Integrations) != 3 {
+		ids := []string{}
+		for _, ir := range snap.Integrations {
+			ids = append(ids, ir.ID)
+		}
+		t.Fatalf("a single-implementation run must replace only its own result; snapshot has %d: %v", len(snap.Integrations), ids)
+	}
+	for _, ir := range snap.Integrations {
+		if ir.ID == "go-breeze" && ir.Reused {
+			t.Fatal("the measured implementation must be the fresh result, not a carried-over one")
+		}
+	}
+	// A real hardware change must still refuse to merge.
+	newEnv.CPUModel = "different cpu"
+	run.Environment = &newEnv
+	snap = Merge(prev, run, registered)
+	if len(snap.Integrations) != 1 {
+		t.Fatalf("different performance hardware must not be merged; got %d", len(snap.Integrations))
+	}
+}
+
 func TestMergeRetainsUnselectedLegacyResultsWhenOnlyEnergyTopologyChanges(t *testing.T) {
 	oldEnv := &model.Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, EnergyQuality: "unavailable", EnergyMethodology: "breeze-energy/3"}
 	newEnv := *oldEnv
@@ -77,7 +116,7 @@ func TestMergeAppendsFilteredEndpointsOnlyForIdenticalFingerprint(t *testing.T) 
 	old := result("framework", "go-gin", "go", sig)
 	old.Fingerprint = "same-source-and-settings"
 	old.Endpoints = append(old.Endpoints, &model.EndpointResult{Endpoint: "query", Method: "GET", Path: "/query", Connections: 64, Valid: true,
-		Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000}}})
+		Levels: []*model.LevelResult{{Kind: "capacity", Rounds: []model.RoundResult{{Round: 1}}}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000}}})
 	current := result("framework", "go-gin", "go", sig)
 	current.Fingerprint = old.Fingerprint
 	current.Endpoints[0].Endpoint = "json"
@@ -100,7 +139,7 @@ func TestMergeDoesNotReviveIncompleteEndpointSelectedByRun(t *testing.T) {
 	old := result("framework", "go-gin", "go", sig)
 	old.Fingerprint = "same"
 	old.Endpoints = []*model.EndpointResult{{Endpoint: "query", Connections: 64, Valid: true,
-		Levels: []*model.LevelResult{{Kind: "capacity"}}}}
+		Levels: []*model.LevelResult{{Kind: "capacity", Rounds: []model.RoundResult{{Round: 1}}}}}}
 	current := result("framework", "go-gin", "go", sig)
 	current.Fingerprint = "same"
 	current.Endpoints = nil // the selected endpoint failed before producing a result

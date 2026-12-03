@@ -10,18 +10,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
-	"time"
 )
 
 const label = "benchplatform.sut=1"
 
 type Docker struct {
-	hc                            *http.Client
+	// host is a custom Unix socket (BENCH_DOCKER_SOCK) when DOCKER_HOST is not set. DOCKER_HOST
+	// always wins because it is how the isolated topology points the CLI at the DUT.
+	host                          string
 	Network, CPUs, Memory, CPUSet string
 	// PublishBind is the interface the SUT's ports are published on. It is only set in the isolated
 	// topology, where the orchestrator lives on another machine and cannot resolve the container
@@ -30,85 +30,30 @@ type Docker struct {
 	PublishBind string
 }
 
+// NewDocker returns a Docker client. Every operation goes through the `docker` CLI, which honors
+// DOCKER_HOST, including ssh:// in the isolated/network topology. The sock argument is kept for
+// compatibility with the platform configuration; the CLI's context (DOCKER_HOST or the default
+// /var/run/docker.sock) decides which daemon is used.
 func NewDocker(sock string) *Docker {
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", sock)
-	}}
-	return &Docker{hc: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
-}
-
-type ContainerStat struct {
-	At       time.Time
-	CPUNanos uint64 // cumulative CPU time consumed by the container's cgroup
-	MemBytes uint64 // working set: usage minus inactive file cache (same definition as `docker stats`)
-}
-
-// Stat reads one cgroup snapshot. one-shot avoids the daemon's 1 s sampling delay.
-func (d *Docker) Stat(ctx context.Context, name string) (ContainerStat, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/containers/"+name+"/stats?stream=false&one-shot=true", nil)
-	if err != nil {
-		return ContainerStat{}, err
+	d := &Docker{}
+	if os.Getenv("DOCKER_HOST") == "" && sock != "" && sock != "/var/run/docker.sock" {
+		d.host = "unix://" + sock
 	}
-	resp, err := d.hc.Do(req)
-	if err != nil {
-		return ContainerStat{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return ContainerStat{}, fmt.Errorf("docker stats %s: %s", resp.Status, bytes.TrimSpace(b))
-	}
-	var raw struct {
-		CPU struct {
-			Usage struct {
-				Total uint64 `json:"total_usage"`
-			} `json:"cpu_usage"`
-		} `json:"cpu_stats"`
-		Mem struct {
-			Usage uint64            `json:"usage"`
-			Stats map[string]uint64 `json:"stats"`
-		} `json:"memory_stats"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return ContainerStat{}, err
-	}
-	mem := raw.Mem.Usage
-	inactive := raw.Mem.Stats["inactive_file"]             // cgroup v2
-	if v, ok := raw.Mem.Stats["total_inactive_file"]; ok { // cgroup v1
-		inactive = v
-	}
-	if inactive < mem {
-		mem -= inactive
-	}
-	return ContainerStat{At: time.Now(), CPUNanos: raw.CPU.Usage.Total, MemBytes: mem}, nil
+	return d
 }
 
 func (d *Docker) Running(ctx context.Context, name string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/containers/"+name+"/json", nil)
+	out, err := d.cli(ctx, "container", "inspect", "--format", "{{.State.Running}}", name)
 	if err != nil {
 		return false, err
 	}
-	resp, err := d.hc.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 404 {
-		return false, nil
-	}
-	var v struct {
-		State struct {
-			Running bool `json:"Running"`
-		} `json:"State"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-		return false, err
-	}
-	return v.State.Running, nil
+	return strings.TrimSpace(out) == "true", nil
 }
 
 func (d *Docker) cli(ctx context.Context, args ...string) (string, error) {
+	if d.host != "" {
+		args = append([]string{"-H", d.host}, args...)
+	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

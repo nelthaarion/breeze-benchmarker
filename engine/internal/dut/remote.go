@@ -33,7 +33,17 @@ type Remote struct {
 }
 
 // NewRemote builds a client for an agent. The URL is the agent's base address, e.g. http://dut:8100.
+// The physical-isolation attestation is read from BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION, which keeps
+// the CLI behaviour unchanged. The network coordinator uses NewRemoteWithIsolation instead so it can
+// pass the attestation that came with the DUT registration.
 func NewRemote(base, token string) (*Remote, error) {
+	return NewRemoteWithIsolation(base, token, os.Getenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION") == "1")
+}
+
+// NewRemoteWithIsolation is NewRemote with an explicit operator attestation. confirm says the
+// operator has verified that the agent runs on a separate physical machine; a shared kernel boot ID
+// is still rejected automatically, so the attestation can only upgrade a genuinely different boot.
+func NewRemoteWithIsolation(base, token string, confirm bool) (*Remote, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid DUT agent URL %q: it must look like http://dut-host:8100", base)
@@ -43,8 +53,7 @@ func NewRemote(base, token string) (*Remote, error) {
 	}
 	return &Remote{BaseURL: u.String(), Token: token,
 		HC:                       &http.Client{Timeout: 10 * time.Second},
-		confirmPhysicalIsolation: os.Getenv("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION") == "1",
-	}, nil
+		confirmPhysicalIsolation: confirm}, nil
 }
 
 func (r *Remote) Isolated() bool {

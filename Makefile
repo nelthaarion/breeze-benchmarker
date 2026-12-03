@@ -55,12 +55,32 @@ DUT     := $(COMPOSE) -f docker-compose.dut.yml
 ISOLATED := $(COMPOSE) -f docker-compose.yml -f docker-compose.isolated.yml --profile bench
 
 # Machine B: the measurement agent and PostgreSQL. No load generator, no orchestrator.
+# The script also registers the agent with the network coordinator when BENCH_COORDINATOR_URL is set.
 dut-up:
-	@test -n "$$BENCH_AGENT_TOKEN" || { echo "set BENCH_AGENT_TOKEN (openssl rand -hex 24) and keep it: machine A needs the same value"; exit 2; }
-	$(DUT) up -d --build
-	@echo "agent health:"; sleep 2; curl -fsS http://127.0.0.1:8100/health || echo "  not answering yet; check 'docker compose -f docker-compose.dut.yml logs agent'"
+	@scripts/dut-up.sh
 dut-down:
 	$(DUT) down
+
+# ---------------------------------------------------------------- network mode (Breeze coordinator)
+#
+#   on the DUT (machine B):    BENCH_AGENT_TOKEN=$(openssl rand -hex 24) \
+#                              BENCH_COORDINATOR_URL=http://machine-A:8090 BENCH_API_TOKEN=... \
+#                              BENCH_DUT_AGENT_URL=http://machine-B:8100 scripts/dut-up.sh
+#   on the driver (machine A): BENCH_API_TOKEN=... DOCKER_HOST=ssh://user@machine-B \
+#                              make network-up
+#                              scripts/bench-network.sh partial
+NETWORK := $(COMPOSE) -f docker-compose.yml -f docker-compose.coordinator.yml --profile coordinator
+
+network-up:
+	@test -n "$$BENCH_API_TOKEN" || { echo "set BENCH_API_TOKEN to a random secret of at least 16 characters"; exit 2; }
+	$(NETWORK) up -d --build
+	@echo "coordinator:"; curl -fsS http://127.0.0.1:8090/health || echo "  not answering yet; check 'docker compose -f docker-compose.yml -f docker-compose.coordinator.yml logs coordinator'"
+network-down:
+	$(NETWORK) down
+bench-network:
+	@scripts/bench-network.sh $(or $(MODE),partial) $(ARGS)
+network-status:
+	@scripts/network-status.sh
 
 # Machine A: orchestrate and generate load against the DUT. --no-deps: PostgreSQL lives on the DUT.
 bench-isolated:

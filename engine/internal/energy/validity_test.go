@@ -218,3 +218,19 @@ func TestFirstProblemAndProblemsReportFailures(t *testing.T) {
 		t.Fatalf("problems: %v", v.Problems())
 	}
 }
+
+// A socket error is a failed attempt, not a missing one: the denominator of the error rate must
+// include it, exactly like Zrk's own error_rate. Otherwise a run with connection errors would be
+// rejected even when its real failure fraction is below the limit.
+func TestErrorRateCountsSocketErrorsInTheDenominator(t *testing.T) {
+	in := goodInputs()
+	in.Requests, in.SocketErrors, in.Errors = 1000, 100, 100
+	in.MaxErrorRate = 0.095 // 100/1100 = 9.09% passes; 100/1000 = 10% would not
+	v, q := Validate(in)
+	if q == QualityUnavailable {
+		t.Fatalf("a 9.09%% error rate is below the 9.5%% limit; problems: %v", v.Problems())
+	}
+	if c := check(t, v, "error_rate"); !c.OK {
+		t.Fatalf("the error-rate check must count socket errors in the denominator: %+v", c)
+	}
+}

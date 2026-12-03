@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"benchplatform/internal/model"
+	"benchplatform/internal/spec"
 )
 
 var header = []string{"run_id", "kind", "id", "name", "language", "declared_version", "endpoint", "method", "path",
@@ -37,6 +38,9 @@ func WriteCSV(w io.Writer, run *model.Run, suite string) error {
 			continue
 		}
 		for _, er := range ir.Endpoints {
+			if !spec.ValidID(er.Endpoint) {
+				continue // a route removed from the contract is not exported
+			}
 			for _, l := range er.Levels {
 				base := []string{run.ID, ir.Kind, ir.ID, ir.Name, ir.Language, ir.Version, er.Endpoint, er.Method, er.Path,
 					strconv.Itoa(er.Connections), l.Kind, f(l.Fraction), f(l.TargetRPS), strconv.Itoa(l.RateRampStart), strconv.Itoa(l.RateRampEnd), strconv.FormatBool(l.Saturated)}

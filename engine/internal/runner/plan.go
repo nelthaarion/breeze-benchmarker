@@ -43,9 +43,17 @@ func InspectCoverage(st *store.Store, reg *config.Registry, kind, id string, con
 			}
 		}
 		// Coverage is judged against the dataset's own settings: a ramp is complete when it carries the
-		// number of rounds that dataset was measured with (energy repetitions included).
-		if n := snap.Config.EnergyRoundCount(); n > 0 {
-			requiredRounds = n
+		// number of rounds that dataset was measured with. Energy repetitions only apply when the
+		// dataset was actually measured with energy; on a host without RAPL the ramp uses the ordinary
+		// round count, and requiring energy_rounds here would report every stored endpoint as missing.
+		requiredRounds = snap.Config.Rounds
+		if snap.Environment != nil && snap.Environment.PowerAvailable {
+			if n := snap.Config.EnergyRoundCount(); n > 0 {
+				requiredRounds = n
+			}
+		}
+		if requiredRounds <= 0 {
+			requiredRounds = 2
 		}
 	}
 	var out []Coverage

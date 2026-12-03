@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -29,14 +30,15 @@ import (
 	"time"
 
 	"benchplatform/internal/api"
+	"benchplatform/internal/bootstrap"
 	"benchplatform/internal/config"
+	"benchplatform/internal/coordinator"
 	"benchplatform/internal/dut"
 	"benchplatform/internal/energycheck"
 	"benchplatform/internal/lint"
 	"benchplatform/internal/model"
 	"benchplatform/internal/platform"
 	"benchplatform/internal/runner"
-	"benchplatform/internal/sqlaudit"
 	"benchplatform/internal/store"
 	"benchplatform/internal/sysmetrics"
 )
@@ -46,6 +48,9 @@ const usageText = `benchd - benchmark engine
 usage:
   benchd run [flags]       run a benchmark once and exit
   benchd serve             start the HTTP API (BENCH_API_TOKEN is required, at least 16 characters)
+  benchd coordinate        start the network-mode backend (Breeze): the DUT agent registers at
+                           POST /api/v1/dut/register, runs are started at POST /api/v1/runs. Needs
+                           BENCH_API_TOKEN and BENCH_COORDINATOR_LISTEN (default :8090).
   benchd export            rewrite results.json from the stored results
   benchd plan              inspect saved endpoint coverage before a partial/single run
   benchd validate -kind framework|orm -language go -dir name
@@ -93,70 +98,17 @@ type engine struct {
 // to Docker, fingerprints the canonical SQL through PostgreSQL and prepares the runner.
 func newEngine(ctx context.Context, log *slog.Logger, withRunner bool) (*engine, error) {
 	cfg := platform.FromEnv()
-	st, err := store.New(cfg.DataDir)
+	eng, err := bootstrap.Open(ctx, log, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("cannot open data dir: %w", err)
+		return nil, err
 	}
-	reg := config.NewRegistry(cfg.FrameworksDir, cfg.ORMsDir)
-	_ = reg.Scan()
-	for _, i := range reg.List("") {
-		log.Info("registered", "kind", i.Kind, "id", i.ID, "name", i.Manifest.Name)
-	}
-	for _, inv := range reg.Invalid() {
-		log.Warn("rejected", "kind", inv.Kind, "path", inv.Path, "reason", inv.Error)
-	}
-	e := &engine{cfg: cfg, log: log, st: st, reg: reg}
+	e := &engine{cfg: cfg, log: log, st: eng.St, reg: eng.Reg}
 	if !withRunner {
 		return e, nil
 	}
-
-	d := sysmetrics.NewDocker(cfg.DockerSock)
-	d.Network, d.CPUs, d.Memory, d.CPUSet = cfg.Network, cfg.SUTCPUs, cfg.SUTMemory, cfg.SUTCPUSet
-	d.PublishBind = cfg.SUTPublishBind
-	if cfg.DUTAgentURL != "" && cfg.SUTHost == "" {
-		log.Warn("an isolated DUT agent is configured but BENCH_SUT_HOST is not: the orchestrator will try to " +
-			"reach the system under test by container name, which only works when it shares a Docker network with it")
-	}
-
-	src, info := openDUT(ctx, log, cfg)
-	loadgen := cfg.LoadgenHost
-	if loadgen == "" {
-		loadgen = sysmetrics.Hostname()
-	}
-	meterName := ""
-	if m := dut.NewHTTPMeter(cfg.PowerMeterURL, cfg.PowerMeterToken, cfg.PowerMeterName); m != nil {
-		meterName = m.Describe()
-	}
-
-	rn := &runner.Runner{P: cfg, D: d, Reg: reg, St: st, DUT: src, DUTInfo: info,
-		LoadgenHost: loadgen, MeterName: meterName, Log: log,
-		DB: sqlaudit.New(cfg.DBURL, cfg.AppRole)}
-	if cfg.SQLAudit != "off" {
-		// The canonical SQL is fingerprinted through PostgreSQL itself, so the database must be reachable.
-		var perr error
-		for i := 0; i < 20 && ctx.Err() == nil; i++ {
-			f, lerr := sqlaudit.Load(cfg.QueriesPath)
-			if lerr != nil {
-				perr = lerr
-				break
-			}
-			if perr = rn.DB.CheckServer(ctx); perr == nil {
-				if perr = rn.DB.Prepare(ctx, f); perr == nil {
-					rn.Canon = f
-					break
-				}
-			}
-			time.Sleep(3 * time.Second)
-		}
-		if rn.Canon == nil {
-			rn.CanonErr = "canonical SQL not prepared"
-			if perr != nil {
-				rn.CanonErr = perr.Error()
-			}
-			log.Warn("SQL audit unavailable; ORM runs will be refused unless sql_audit=off", "err", rn.CanonErr)
-		} else {
-			log.Info("canonical SQL fingerprinted", "endpoints", len(rn.Canon.Endpoints))
-		}
+	rn, err := eng.Runner(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
 	e.rn = rn
 	e.mgr = runner.NewManager(ctx, rn)
@@ -179,6 +131,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		code = serve(ctx, log)
+	case "coordinate":
+		code = coordinate(ctx, log, args)
 	case "run":
 		code = runOnce(ctx, log, args)
 	case "export":
@@ -199,75 +153,6 @@ func main() {
 	}
 	stop()
 	os.Exit(code)
-}
-
-// ---------------------------------------------------------------- device under test
-
-// openDUT builds the measurement source of the device under test.
-//
-// With BENCH_DUT_AGENT_URL set, the DUT is another machine and this process only generates load and
-// orchestrates: that is the isolated topology, and the only one whose energy numbers are hardware
-// measurements of the workload. Without it the counters of THIS machine are read, Zrk runs on the
-// same packages, and every energy figure is marked `shared_host_estimate`.
-func openDUT(ctx context.Context, log *slog.Logger, cfg platform.Config) (dut.Source, dut.HostInfo) {
-	if cfg.DUTAgentURL != "" {
-		remote, err := dut.NewRemote(cfg.DUTAgentURL, cfg.DUTAgentToken)
-		if err != nil {
-			log.Error("isolated DUT measurement disabled", "err", err)
-			return nil, dut.HostInfo{}
-		}
-		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		info, err := remote.Host(hctx)
-		cancel()
-		if err != nil {
-			log.Error("cannot reach the DUT agent; energy will not be measured", "url", cfg.DUTAgentURL, "err", err)
-			return nil, dut.HostInfo{}
-		}
-		log.Info("remote DUT measurement", "agent", remote.Describe(), "dut_host", info.Host,
-			"physical_isolation_confirmed", remote.Isolated(), "cpu", info.CPUModel,
-			"packages", info.Packages, "rapl", info.RAPLAvailable, "cgroup_v2", info.CgroupV2)
-		if !remote.Isolated() {
-			log.Warn("remote agent is not accepted as a physically isolated DUT: set BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1 only after verifying separate physical machines; a shared kernel boot ID is always rejected")
-		}
-		if !info.RAPLAvailable {
-			log.Warn("the DUT agent cannot read hardware energy counters", "reason", info.RAPLReason)
-		}
-		return remote, info
-	}
-	local := dut.NewLocal(cfg.RAPLPath, cfg.CgroupRoot, false)
-	local.Meter = meterOrNil(cfg)
-	local.Resolve = containerResolver(cfg)
-	info, _ := local.Host(ctx)
-	switch {
-	case !info.RAPLAvailable:
-		log.Info("power/energy metrics disabled", "reason", info.RAPLReason)
-	default:
-		log.Warn("energy will be measured on the machine that also runs the load generator: "+
-			"results are marked shared_host_estimate and must not be compared with isolated-DUT results; "+
-			"set BENCH_DUT_AGENT_URL to measure a separate machine",
-			"packages", info.Packages, "cgroup_v2", info.CgroupV2)
-	}
-	return local, info
-}
-
-func meterOrNil(cfg platform.Config) dut.Meter {
-	if m := dut.NewHTTPMeter(cfg.PowerMeterURL, cfg.PowerMeterToken, cfg.PowerMeterName); m != nil {
-		return m
-	}
-	return nil
-}
-
-// containerResolver maps a container name to its id through the local Docker daemon, so cgroup
-// lookup works with names the orchestrator uses.
-func containerResolver(cfg platform.Config) func(context.Context, string) (string, error) {
-	d := sysmetrics.NewDocker(cfg.DockerSock)
-	return func(ctx context.Context, name string) (string, error) {
-		id, err := d.ContainerID(ctx, name)
-		if err != nil {
-			return name, nil // fall back to treating the name as an id; the cgroup search may still find it
-		}
-		return id, nil
-	}
 }
 
 // ---------------------------------------------------------------- agent
@@ -291,8 +176,8 @@ func agentCmd(ctx context.Context, log *slog.Logger, args []string) int {
 		return 2
 	}
 	src := dut.NewLocal(cfg.RAPLPath, cfg.CgroupRoot, true)
-	src.Meter = meterOrNil(cfg)
-	src.Resolve = containerResolver(cfg)
+	src.Meter = bootstrap.MeterOrNil(cfg)
+	src.Resolve = bootstrap.ContainerResolver(cfg)
 	info, err := src.Host(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "benchd agent:", err)
@@ -359,6 +244,73 @@ func energyCheck(ctx context.Context, args []string) int {
 }
 
 // ---------------------------------------------------------------- serve
+
+// coordinate runs the network-mode backend: a Breeze HTTP service on the orchestrator machine that
+// the DUT agent registers with and through which runs are started, observed and cancelled. It uses
+// the same runner as the local one-shot command; the only difference is where the measurements are
+// read from and how the run is controlled.
+func coordinate(ctx context.Context, log *slog.Logger, args []string) int {
+	fs := flag.NewFlagSet("coordinate", flag.ContinueOnError)
+	listen := fs.String("listen", "", "address to listen on (default BENCH_COORDINATOR_LISTEN or :8090)")
+	token := fs.String("token", "", "bearer token (default BENCH_API_TOKEN; at least 16 characters)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg := platform.FromEnv()
+	if *listen != "" {
+		cfg.Listen = *listen
+	} else if v := os.Getenv("BENCH_COORDINATOR_LISTEN"); v != "" {
+		cfg.Listen = v
+	} else {
+		cfg.Listen = ":8090"
+	}
+	if *token != "" {
+		cfg.APIToken = *token
+	}
+	if len(cfg.APIToken) < 16 {
+		log.Error("refusing to start the network coordinator without a strong token: set BENCH_API_TOKEN to a random secret of at least 16 characters, e.g. `openssl rand -hex 24`")
+		return 2
+	}
+	host, portStr, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		log.Error("invalid listen address", "addr", cfg.Listen, "err", err)
+		return 2
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		log.Error("invalid listen port", "addr", cfg.Listen)
+		return 2
+	}
+	unlock, err := acquireLock(cfg.DataDir)
+	if err != nil {
+		log.Error("startup failed", "err", err)
+		return 1
+	}
+	defer unlock()
+	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 60*time.Second)
+	if err := bootstrap.Cleanup(cleanupCtx, cfg); err != nil {
+		log.Warn("cannot clean up stale benchmark containers", "err", err)
+	}
+	cancelCleanup()
+	eng, err := bootstrap.Open(ctx, log, cfg)
+	if err != nil {
+		log.Error("startup failed", "err", err)
+		return 1
+	}
+	_ = eng.St.MarkInterrupted()
+	srv := coordinator.New(eng, cfg.APIToken)
+	if err := srv.LoadDUT(); err != nil {
+		log.Warn("cannot restore the stored DUT registration; register the DUT again", "err", err)
+	}
+	log.Info("network coordinator listening (keep it on a private network)", "addr", cfg.Listen,
+		"data", cfg.DataDir, "publish", cfg.PublishDir)
+	if err := srv.RunOn(ctx, host, port); err != nil {
+		log.Error("coordinator server error", "err", err)
+		return 1
+	}
+	srv.Close()
+	return 0
+}
 
 func serve(ctx context.Context, log *slog.Logger) int {
 	if len(os.Getenv("BENCH_API_TOKEN")) < 16 {

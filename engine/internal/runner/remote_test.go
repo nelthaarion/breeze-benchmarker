@@ -16,6 +16,7 @@ import (
 	"benchplatform/internal/energy"
 	"benchplatform/internal/loadresult"
 	"benchplatform/internal/model"
+	"benchplatform/internal/sysmetrics"
 )
 
 // A fake device under test: a powercap tree and a cgroup v2 tree on disk, served by a real
@@ -43,7 +44,7 @@ func (f *fakeDUT) newLocalSource(isolated bool) *dut.Local {
 	src := dut.NewLocal(f.raplRoot, f.cgroupRoot, isolated)
 	src.Resolve = func(context.Context, string) (string, error) { return "feedface", nil }
 	src.HostBusy = f.hostBusySeconds
-	src.BootID = func() string { return "fake-dut-boot-id" }
+	src.BootID = func() string { return sysmetrics.KernelBootID() }
 	return src
 }
 
@@ -229,8 +230,8 @@ func TestLocalDUTIsClassifiedAsASharedHostEstimate(t *testing.T) {
 	idleAfter := measureIdleFor(t, f, r, 10)
 
 	rr, _, _ := buildRound(roundInput{
-		res:  loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
-		t0:   t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
+		res: loadresult.Result{Requests: 5000, DurationUS: t1.Sub(t0).Microseconds(), RateRatio: 1, Corrected: true},
+		t0:  t0, t1: t1, smp: smp, rapl: true, info: info, isolated: false,
 		loadgenHost: "same-host", maxErrorRate: 0.01,
 		// See TestLocalDUTIsClassifiedAsASharedHostEstimate: the gate under test is the topology.
 		baseline: energy.EstimateBaseline(idleBefore, idleAfter, energy.BaselinePolicy{MinWindowsPerSide: 2, MaxSpreadRatio: 1, MaxDriftRatio: 1, MaxHostBusyCores: 1e9})})

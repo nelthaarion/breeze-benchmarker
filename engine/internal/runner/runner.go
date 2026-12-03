@@ -889,6 +889,18 @@ func references(irs []*model.IntegrationResult) map[string]float64 {
 func (r *Runner) phaseB(ctx context.Context, s *session, refs map[string]float64) {
 	cfg := s.run.Config
 	cooldown := time.Duration(*cfg.CooldownSec) * time.Second
+	// Drop endpoints that are not in the current contract before measuring. They can only come
+	// from an old stored result; a removed route has no generator, no audit and no comparable
+	// meaning, so carrying it into a new run would produce a bogus measurement.
+	kept := s.ir.Endpoints[:0]
+	for _, er := range s.ir.Endpoints {
+		if _, ok := epByID(er.Endpoint); ok {
+			kept = append(kept, er)
+		} else {
+			r.Log.Warn("dropping endpoint that is no longer in the contract", "impl", s.impl.ID, "endpoint", er.Endpoint)
+		}
+	}
+	s.ir.Endpoints = kept
 	for _, er := range s.ir.Endpoints {
 		if !er.Valid {
 			continue

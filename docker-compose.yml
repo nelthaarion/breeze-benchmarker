@@ -20,6 +20,11 @@ name: framework-bench
 x-runner: &runner
   build:
     context: ./engine
+  # A stable container hostname matters: it is recorded as the DUT/loadgen identity in every result.
+  # Without this, Docker assigns a new hostname on every `compose run`, which would make every run look
+  # like a different machine. (Hostnames are no longer part of the comparability signature, but a stable
+  # identity still makes the stored provenance readable and keeps the energy fingerprint stable.)
+  hostname: bench-runner
   depends_on:
     postgres:
       condition: service_healthy
@@ -115,6 +120,7 @@ services:
   api:
     <<: *runner
     profiles: [api]
+    hostname: bench-api
     command: ["serve"]
     ports:
       - "127.0.0.1:8000:8000"

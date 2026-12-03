@@ -29,6 +29,10 @@ services:
     build:
       context: ./engine
     command: ["agent"]
+    # A stable identity: the agent hostname is recorded as the DUT host in every result. Docker would
+    # otherwise assign a new container ID on every recreate, which would change the stored provenance
+    # and the energy fingerprint even though the same physical machine is measured.
+    hostname: bench-dut
     # Root and the host PID namespace: the counters and /proc/stat describe the machine, not a container.
     user: "0:0"
     pid: host
@@ -54,7 +58,7 @@ services:
     ports:
       - "${AGENT_BIND:-0.0.0.0}:8100:8100"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8100/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8100/health || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 6

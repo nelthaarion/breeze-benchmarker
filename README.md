@@ -50,6 +50,53 @@ docker compose -f docker-compose.yml -f docker-compose.isolated.yml \
 
 Results are then marked `isolated_dut_hardware`. The full procedure, including what to verify, is in [Energy](#energy).
 
+### Two execution modes: local and network
+
+The benchmarker has two first-class modes, selected by the script you run. Neither changes the
+measurement logic; both use the same engine, the same two-phase run and the same results.json.
+
+| | local (`scripts/bench-local.sh`) | network (`scripts/bench-network.sh`) |
+|---|---|---|
+| Where Zrk runs | this machine | this machine (machine A) |
+| Where frameworks/ORMs + PostgreSQL run | this machine | the DUT (machine B) |
+| Energy quality | `shared_host_estimate` | `isolated_dut_hardware` |
+| Backend | none (one-shot `benchd run`) | Breeze coordinator (`benchd coordinate`) |
+
+```sh
+# LOCAL: everything on one machine, energy is an estimate
+scripts/bench-local.sh                       # partial
+scripts/bench-local.sh full                  # everything from scratch
+scripts/bench-local.sh single frameworks/go/breeze
+# Windows: scripts\bench-local.bat [partial|full|single] [target]
+
+# NETWORK: machine B runs the DUT agent + PostgreSQL and registers with machine A
+# machine B
+export BENCH_AGENT_TOKEN=$(openssl rand -hex 24)
+export BENCH_COORDINATOR_URL=http://10.0.0.7:8090 BENCH_API_TOKEN=<coordinator token>
+export BENCH_DUT_AGENT_URL=http://10.0.0.8:8100
+export BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1   # only after verifying separate hardware
+scripts/dut-up.sh                             # Windows: scripts\dut-up.bat
+
+# machine A
+export BENCH_API_TOKEN=<coordinator token>
+export DOCKER_HOST=ssh://bench@10.0.0.8        # SUT containers are built and run on B
+make network-up                               # docker-compose.coordinator.yml
+scripts/bench-network.sh partial              # Windows: scripts\bench-network.bat partial
+scripts/bench-network.sh single frameworks/go/breeze
+scripts/network-status.sh                     # active run, DUT, topology
+scripts/network-results.sh                    # fetch results.json
+```
+
+The network backend is `benchd coordinate`: a Breeze HTTP service on machine A. It exposes
+`POST /api/v1/dut/register`, `POST /api/v1/runs`, `GET /api/v1/runs/{id}/status`,
+`POST /api/v1/runs/{id}/cancel`, `GET /api/v1/results`, `GET /api/v1/coverage` and
+`GET /api/v1/status`, all bearer-token protected except `/health`. The DUT registration is persisted
+in `<data>/dut.json`, so the coordinator can be restarted without re-registering. A run builds a
+runner for the registered DUT and executes the same two-phase benchmark as the local command; the
+SUT address and the PostgreSQL address are derived from the agent URL when the operator did not set
+them explicitly. Keep the coordinator on a private network: it can start benchmarks and read
+results, and its token is a credential.
+
 ### On a native Linux host (single machine; energy becomes an estimate)
 
 Only Docker is installed on the host: Engine with Compose v2 and BuildKit, plus `make` and `git`. PostgreSQL (the

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"runtime"
 	"time"
 
@@ -613,37 +614,58 @@ type Environment struct {
 // leaves out the kernel and Docker versions so a routine system update does not discard results, and it
 // includes PostgreSQL only for ORMs: framework containers never see a database.
 //
+// Hostnames are deliberately NOT part of the signature. A Docker container gets a new hostname every
+// time it is recreated, so including it would make every run look like a different machine and wipe
+// the stored dataset on each single-implementation run. The hardware that can change a result (CPU
+// model, logical CPU count, memory, DUT CPU model and package count) is what comparability means.
+//
 // Energy topology is deliberately excluded; it has its own EnergySignature so changes in RAPL
 // availability cannot discard otherwise comparable performance results.
 func (e *Environment) Signature(withDB bool) string {
-	return e.signature(withDB, false)
+	return e.signature(withDB, false, false)
 }
 
 // LegacySignature reproduces the pre-split signature stored by older snapshots. It is used only
 // to recognize compatible historical performance data during migration.
 func (e *Environment) LegacySignature(withDB bool) string {
-	return e.signature(withDB, true)
+	if e == nil {
+		return ""
+	}
+	h := sha256.New()
+	e.writeSignatureBase(h, withDB)
+	// The pre-split signature mixed the energy topology into the performance signature. Reproduce
+	// it exactly (including the hostname fields) so an old snapshot can still be recognized.
+	fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
+		e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
+		e.LoadgenHost, e.ExternalMeter)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// LegacyPerformanceSignature reproduces the performance-only signature used before hostnames were
+// removed from comparability. It exists only so a snapshot written by that version can be merged
+// instead of being discarded on the first run after the upgrade.
+func (e *Environment) LegacyPerformanceSignature(withDB bool) string {
+	return e.signature(withDB, false, true)
 }
 
 // EnergySignature identifies the energy measurement topology independently from performance
 // comparability. A change in RAPL availability/quality must trigger a fresh measurement for the
 // selected implementation, but must not erase unrelated implementations' RPS/latency data.
+//
+// Like the performance signature it deliberately excludes hostnames: the agent and runner containers
+// are recreated between runs, and a changed container ID must not invalidate stored energy results.
 func (e *Environment) EnergySignature() string {
 	if e == nil {
 		return ""
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "energy=%s|quality=%s|scope=%s|source=%s|dut=%s|dutcpu=%s|dutn=%d|pkgs=%d|domains=%v|isolated=%t|loadgen=%s|meter=%s",
-		e.EnergyMethodology, e.EnergyQuality, e.EnergyScope, e.EnergySource, e.DUTHost, e.DUTCPUModel,
-		e.DUTLogicalCPUs, e.CPUPackages, e.RAPLDomains, e.LoadgenIsolated, e.LoadgenHost, e.ExternalMeter)
+	fmt.Fprintf(h, "energy=%s|quality=%s|scope=%s|source=%s|dutcpu=%s|dutn=%d|pkgs=%d|domains=%v|isolated=%t|meter=%s",
+		e.EnergyMethodology, e.EnergyQuality, e.EnergyScope, e.EnergySource, e.DUTCPUModel,
+		e.DUTLogicalCPUs, e.CPUPackages, e.RAPLDomains, e.LoadgenIsolated, e.ExternalMeter)
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func (e *Environment) signature(withDB, includeEnergy bool) string {
-	if e == nil {
-		return ""
-	}
-	h := sha256.New()
+func (e *Environment) writeSignatureBase(h hash.Hash, withDB bool) {
 	if !withDB {
 		fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s", e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
 	} else {
@@ -652,21 +674,32 @@ func (e *Environment) signature(withDB, includeEnergy bool) string {
 	if withDB {
 		fmt.Fprintf(h, "|pg=%s|pool=%d", e.PostgresVersion, e.DBPoolSize)
 	}
-	if !includeEnergy {
-		// In remote-DUT mode CPUModel describes the runner, not the measured machine.
-		// Include the DUT identity and hardware in performance comparability.
+}
+
+func (e *Environment) signature(withDB, includeEnergy, includeHost bool) string {
+	if e == nil {
+		return ""
+	}
+	h := sha256.New()
+	e.writeSignatureBase(h, withDB)
+	// In remote-DUT mode CPUModel describes the runner, not the measured machine. The DUT's
+	// hardware (not its container hostname) is what performance comparability depends on.
+	if includeHost {
 		fmt.Fprintf(h, "|dut=%s|dutcpu=%s|dutn=%d", e.DUTHost, e.DUTCPUModel, e.DUTLogicalCPUs)
+	} else {
+		fmt.Fprintf(h, "|dutcpu=%s|dutn=%d", e.DUTCPUModel, e.DUTLogicalCPUs)
 	}
 	if includeEnergy {
-		fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
-			e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
-			e.LoadgenHost, e.ExternalMeter)
+		fmt.Fprintf(h, "|energy=%s|quality=%s|dutcpu=%s|pkgs=%d|isolated=%t|meter=%s",
+			e.EnergyMethodology, e.EnergyQuality, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
+			e.ExternalMeter)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// PerformanceCompatible accepts both current performance-only signatures and historical
-// pre-split signatures, but only when the old and new performance environments are identical.
+// PerformanceCompatible accepts the current performance-only signature, the pre-hostname performance
+// signature and the older pre-split signature, but only when the old and new performance environments
+// are identical. Hostnames are not part of that comparison (see Signature).
 func PerformanceCompatible(storedSig string, previous, current *Environment, withDB bool) bool {
 	if previous == nil || current == nil || storedSig == "" {
 		return false
@@ -674,7 +707,9 @@ func PerformanceCompatible(storedSig string, previous, current *Environment, wit
 	if previous.Signature(withDB) != current.Signature(withDB) {
 		return false
 	}
-	return storedSig == previous.Signature(withDB) || storedSig == previous.LegacySignature(withDB)
+	return storedSig == previous.Signature(withDB) ||
+		storedSig == previous.LegacyPerformanceSignature(withDB) ||
+		storedSig == previous.LegacySignature(withDB)
 }
 
 // IntegrationResult is one framework (kind=framework) or ORM (kind=orm) implementation.

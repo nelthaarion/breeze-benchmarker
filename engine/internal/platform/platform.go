@@ -11,22 +11,22 @@ import (
 const RequiredZrkVersion = "3.0.5"
 
 type Config struct {
-	Listen         string
-	FrameworksDir  string
-	ORMsDir        string
-	QueriesPath    string
-	DataDir        string
-	DockerSock     string
-	Network        string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
-	DBURL          string // engine's own superuser connection (resets, audits)
-	AppDBURL       string // unprivileged role handed to ORM applications
-	AppRole        string
-	ResetSQL       string
-	DBPoolSize     int
-	SUTCPUs        string // "" = no CPU quota: every implementation may use the whole machine
-	SUTMemory      string
-	SUTCPUSet      string // "" = not pinned to particular cores
-	LoadgenCPUSet  string // "" = not pinned to particular cores
+	Listen        string
+	FrameworksDir string
+	ORMsDir       string
+	QueriesPath   string
+	DataDir       string
+	DockerSock    string
+	Network       string // internal (no internet) network shared by the SUTs, PostgreSQL and the engine
+	DBURL         string // engine's own superuser connection (resets, audits)
+	AppDBURL      string // unprivileged role handed to ORM applications
+	AppRole       string
+	ResetSQL      string
+	DBPoolSize    int
+	SUTCPUs       string // "" = no CPU quota: every implementation may use the whole machine
+	SUTMemory     string
+	SUTCPUSet     string // "" = not pinned to particular cores
+	LoadgenCPUSet string // "" = not pinned to particular cores
 
 	// Reaching the system under test.
 	//
@@ -50,22 +50,27 @@ type Config struct {
 	// PostgreSQL and `benchd agent` on machine B. The orchestrator then reads B's hardware counters
 	// through the agent and nothing of the harness runs on the packages being measured.
 	//
-	//	DUTAgentURL    ""  measure this machine (Zrk runs here too -> shared_host_estimate)
-	//	               url the agent on the device under test  -> isolated_dut_hardware
+	//      DUTAgentURL    ""  measure this machine (Zrk runs here too -> shared_host_estimate)
+	//                     url the agent on the device under test  -> isolated_dut_hardware
 	DUTAgentURL   string
 	DUTAgentToken string
-	LoadgenHost   string // identity recorded with the result; defaults to this machine's hostname
-	PowerMeterURL string // optional independent AC power meter, read separately from RAPL
-	PowerMeterToken string
-	PowerMeterName  string
+	// ConfirmPhysicalDUTIsolation is the operator's attestation that the DUT agent really runs on a
+	// separate physical machine. A remote URL alone is not proof; a shared kernel boot ID is always
+	// rejected automatically. It is a config field (not read from the environment inside dut) so
+	// the network coordinator can set it per registered DUT.
+	ConfirmPhysicalDUTIsolation bool
+	LoadgenHost                 string // identity recorded with the result; defaults to this machine's hostname
+	PowerMeterURL               string // optional independent AC power meter, read separately from RAPL
+	PowerMeterToken             string
+	PowerMeterName              string
 
 	// Agent mode (`benchd agent`), i.e. what runs on the device under test.
-	AgentListen string
-	AgentToken  string
-	SQLAudit       string // default mode: enforce | report | off
-	APIToken       string // bearer token; when set every API call except /health needs it
-	PublishDir     string // results.json is written here for the (standalone) dashboard; "" disables publishing
-	BuildParallel  int    // docker builds that may run at the same time (builds happen before any measurement)
+	AgentListen   string
+	AgentToken    string
+	SQLAudit      string // default mode: enforce | report | off
+	APIToken      string // bearer token; when set every API call except /health needs it
+	PublishDir    string // results.json is written here for the (standalone) dashboard; "" disables publishing
+	BuildParallel int    // docker builds that may run at the same time (builds happen before any measurement)
 }
 
 func env(k, def string) string {
@@ -108,17 +113,18 @@ func FromEnv() Config {
 		ZrkCommitFile:  env("BENCH_ZRK_COMMIT_FILE", "/usr/local/share/zrk.commit"),
 		ZrkVersionFile: env("BENCH_ZRK_VERSION_FILE", "/usr/local/share/zrk.version"),
 
-		DUTAgentURL:     env("BENCH_DUT_AGENT_URL", ""),
-		DUTAgentToken:   env("BENCH_DUT_AGENT_TOKEN", ""),
-		LoadgenHost:     env("BENCH_LOADGEN_HOST", ""),
-		PowerMeterURL:   env("BENCH_POWER_METER_URL", ""),
-		PowerMeterToken: env("BENCH_POWER_METER_TOKEN", ""),
-		PowerMeterName:  env("BENCH_POWER_METER_NAME", ""),
-		AgentListen:     env("BENCH_AGENT_LISTEN", ":8100"),
-		AgentToken:      env("BENCH_AGENT_TOKEN", ""),
-		SQLAudit:       env("BENCH_SQL_AUDIT", "enforce"),
-		APIToken:       env("BENCH_API_TOKEN", ""),
-		PublishDir:     env("BENCH_PUBLISH_DIR", "/results"),
-		BuildParallel:  envInt("BENCH_BUILD_PARALLEL", min(4, max(1, runtime.NumCPU()/2))),
+		DUTAgentURL:                 env("BENCH_DUT_AGENT_URL", ""),
+		DUTAgentToken:               env("BENCH_DUT_AGENT_TOKEN", ""),
+		ConfirmPhysicalDUTIsolation: env("BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION", "") == "1",
+		LoadgenHost:                 env("BENCH_LOADGEN_HOST", ""),
+		PowerMeterURL:               env("BENCH_POWER_METER_URL", ""),
+		PowerMeterToken:             env("BENCH_POWER_METER_TOKEN", ""),
+		PowerMeterName:              env("BENCH_POWER_METER_NAME", ""),
+		AgentListen:                 env("BENCH_AGENT_LISTEN", ":8100"),
+		AgentToken:                  env("BENCH_AGENT_TOKEN", ""),
+		SQLAudit:                    env("BENCH_SQL_AUDIT", "enforce"),
+		APIToken:                    env("BENCH_API_TOKEN", ""),
+		PublishDir:                  env("BENCH_PUBLISH_DIR", "/results"),
+		BuildParallel:               envInt("BENCH_BUILD_PARALLEL", min(4, max(1, runtime.NumCPU()/2))),
 	}
 }

@@ -1,6 +1,9 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"testing"
 
 	"benchplatform/internal/energy"
@@ -108,8 +111,8 @@ func TestEnergyTopologyHasSeparateSignature(t *testing.T) {
 	}
 	otherDUT := *isolated
 	otherDUT.DUTHost = "dut-02"
-	if isolated.Signature(false) == otherDUT.Signature(false) {
-		t.Fatal("a different DUT must invalidate performance comparability")
+	if isolated.Signature(false) != otherDUT.Signature(false) {
+		t.Fatal("a container hostname is not hardware: it must not invalidate performance comparability")
 	}
 	withDB := *isolated
 	withDB.PostgresVersion = "18.1"
@@ -130,6 +133,27 @@ func TestPerformanceCompatibleMigratesLegacySignatures(t *testing.T) {
 	}
 	current.CPUModel = "different cpu"
 	if PerformanceCompatible(old.LegacySignature(false), old, &current, false) {
+		t.Fatal("different performance hardware must not be merged")
+	}
+}
+
+// A snapshot written before hostnames were removed from the performance signature must remain
+// mergeable: its stored signature was computed with the old, hostname-inclusive algorithm. The
+// migration recomputes that old form from the stored environment, so a container rename (which is
+// what Docker does on every recreate) cannot wipe the dataset.
+func TestPerformanceCompatibleMigratesHostnameInclusiveSignatures(t *testing.T) {
+	old := &Environment{CPUModel: "cpu", LogicalCPUs: 8, DUTHost: "container-old"}
+	current := *old
+	current.DUTHost = "container-new"
+	stored := old.LegacyPerformanceSignature(false)
+	if stored == old.Signature(false) {
+		t.Fatal("the legacy performance signature must differ from the current one")
+	}
+	if !PerformanceCompatible(stored, old, &current, false) {
+		t.Fatal("a hostname-only change must not make the stored result incompatible")
+	}
+	current.CPUModel = "different cpu"
+	if PerformanceCompatible(stored, old, &current, false) {
 		t.Fatal("different performance hardware must not be merged")
 	}
 }
@@ -228,5 +252,39 @@ func TestConnectionCountsNeedNotDivideZrkThreads(t *testing.T) {
 	c := RunConfig{Threads: 6, Connections: []int{64, 100, 257}}
 	if err := c.Normalize(); err != nil {
 		t.Fatalf("Zrk -t and -c are independent: %v", err)
+	}
+}
+
+// LegacySignature must reproduce the pre-split algorithm byte for byte: an old snapshot stores that
+// digest, and PerformanceCompatible uses it to decide whether the stored result may be merged.
+func TestLegacySignatureMatchesThePreSplitAlgorithm(t *testing.T) {
+	e := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, Arch: "amd64",
+		ZrkCommit: "abc", ZrkVersion: "3.0.5", SUTCPUs: "", SUTMemory: "2g", SUTCPUSet: "", LoadgenCPUSet: "",
+		PostgresVersion: "18", DBPoolSize: 10,
+		EnergyMethodology: energy.Name, EnergyQuality: energy.QualitySharedHost, DUTHost: "dut-01",
+		DUTCPUModel: "cpu", CPUPackages: 2, LoadgenIsolated: false, LoadgenHost: "loadgen-01", ExternalMeter: ""}
+	h := sha256.New()
+	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
+		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+	fmt.Fprintf(h, "|energy=%s|quality=%s|dut=%s|dutcpu=%s|pkgs=%d|isolated=%t|loadgen=%s|meter=%s",
+		e.EnergyMethodology, e.EnergyQuality, e.DUTHost, e.DUTCPUModel, e.CPUPackages, e.LoadgenIsolated,
+		e.LoadgenHost, e.ExternalMeter)
+	want := hex.EncodeToString(h.Sum(nil))[:16]
+	if got := e.LegacySignature(false); got != want {
+		t.Fatalf("LegacySignature = %s, want the pre-split digest %s", got, want)
+	}
+}
+
+func TestLegacyPerformanceSignatureMatchesTheHostnameInclusiveAlgorithm(t *testing.T) {
+	e := &Environment{CPUModel: "cpu", LogicalCPUs: 8, MemTotalMB: 16000, Arch: "amd64",
+		ZrkCommit: "abc", ZrkVersion: "3.0.5", SUTCPUs: "", SUTMemory: "2g", SUTCPUSet: "", LoadgenCPUSet: "",
+		DUTHost: "container-old", DUTCPUModel: "cpu", DUTLogicalCPUs: 16}
+	h := sha256.New()
+	fmt.Fprintf(h, "cpu=%s|n=%d|mem=%d|arch=%s|zrk=%s|zrk_version=%s|sutcpus=%s|sutmem=%s|sutset=%s|loadset=%s",
+		e.CPUModel, e.LogicalCPUs, e.MemTotalMB, e.Arch, e.ZrkCommit, e.ZrkVersion, e.SUTCPUs, e.SUTMemory, e.SUTCPUSet, e.LoadgenCPUSet)
+	fmt.Fprintf(h, "|dut=%s|dutcpu=%s|dutn=%d", e.DUTHost, e.DUTCPUModel, e.DUTLogicalCPUs)
+	want := hex.EncodeToString(h.Sum(nil))[:16]
+	if got := e.LegacyPerformanceSignature(false); got != want {
+		t.Fatalf("LegacyPerformanceSignature = %s, want the old hostname-inclusive digest %s", got, want)
 	}
 }

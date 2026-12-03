@@ -94,9 +94,13 @@ type Inputs struct {
 	SampleSeconds   float64 // the span the energy samples actually cover
 	Successes       int64
 	Requests        int64
-	Errors          int64
-	Timeouts        int64
-	MaxErrorRate    float64
+	// SocketErrors are attempts that never produced a response. They are part of the denominator
+	// of the error rate (exactly like Zrk's error_rate): a socket error is a failed attempt, not a
+	// missing one. Without it a run with connection errors would be rejected too aggressively.
+	SocketErrors int64
+	Errors       int64
+	Timeouts     int64
+	MaxErrorRate float64
 
 	// behaviour during the window
 	Baseline        Baseline
@@ -162,8 +166,8 @@ func Validate(in Inputs) (Validity, Quality) {
 	v.add("successful_requests", in.Successes > 0, "%d successful request(s) in the window", in.Successes)
 
 	errRate := 0.0
-	if in.Requests > 0 {
-		errRate = float64(in.Errors) / float64(in.Requests)
+	if attempts := in.Requests + in.SocketErrors; attempts > 0 {
+		errRate = float64(in.Errors) / float64(attempts)
 	}
 	v.add("error_rate", errRate <= in.MaxErrorRate,
 		"error rate %.3f%% (limit %.3f%%), %d timeout(s)", 100*errRate, 100*in.MaxErrorRate, in.Timeouts)

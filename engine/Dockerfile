@@ -111,6 +111,8 @@ FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
+        curl \
+        openssh-client \
         postgresql-client \
         libssl3t64 \
         util-linux \

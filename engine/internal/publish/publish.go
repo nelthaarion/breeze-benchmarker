@@ -227,7 +227,7 @@ func endpointComplete(er *model.EndpointResult, rateStart, rateEnd, requiredRoun
 		if level == nil {
 			continue
 		}
-		if level.Kind == "capacity" {
+		if level.Kind == "capacity" && (len(level.Rounds) > 0 || level.Aggregate[model.MThroughput].Summary != nil) {
 			capacity = true
 		} else if level.Kind == "ramp" && level.RateRampStart == rateStart && level.RateRampEnd == rateEnd && len(level.Rounds) >= requiredRounds {
 			ramp = true

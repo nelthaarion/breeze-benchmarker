@@ -288,14 +288,17 @@ def summarize_zrk(doc):
         "successes": successes,
         "duration_s": duration,
         "achieved_rate": doc.get("achieved_rate", 0),
-        # average completed rate: zrk's achieved_rate is the instantaneous final rate of a ramp
-        "avg_rate": (requests / duration) if requests and duration else 0.0,
+        # average successful completed rate: zrk's achieved_rate is the instantaneous final rate of a
+        # ramp, and non-2xx responses must not count as capacity. The Go engine uses the same rule.
+        "avg_rate": (successes / duration) if successes and duration else 0.0,
         "rate_ratio": doc.get("rate_ratio", 0),
         "max_schedule_lag_us": doc.get("max_schedule_lag_us", 0),
         "non_ok": non_ok,
         "socket_errors": socket_errors,
         "errors_total": non_ok + socket_errors,
-        "error_rate": (non_ok + socket_errors) / requests if requests else 1.0,
+        # The denominator must include attempts that never produced a response, exactly like the Go
+        # engine and Zrk's own error_rate: a socket error is a failed attempt, not a missing one.
+        "error_rate": (non_ok + socket_errors) / (requests + socket_errors) if (requests + socket_errors) else 1.0,
         "lat_mean_us": lat.get("mean", 0),
         "lat_p50_us": lat.get("p50", 0),
         "lat_p90_us": lat.get("p90", 0),

@@ -154,7 +154,8 @@ func settled(er *model.EndpointResult, rateStart, rateEnd, requiredRounds int) b
 	}
 	capacity := false
 	for _, level := range er.Levels {
-		if level != nil && level.Kind == "capacity" {
+		// A capacity level with no rounds is a failed/empty measurement, not a reusable result.
+		if level != nil && level.Kind == "capacity" && (len(level.Rounds) > 0 || level.Aggregate[model.MThroughput].Summary != nil) {
 			capacity = true
 			break
 		}
@@ -234,6 +235,12 @@ func reuseOf(prev *model.IntegrationResult, cfg model.RunConfig, requiredRounds 
 	}
 	kept := []*model.EndpointResult{}
 	for _, er := range ru.Endpoints {
+		// A stored endpoint that the current contract no longer defines (for example a route that
+		// was removed) must never be carried over or measured again: it has no request generator
+		// and no audit, and keeping it would publish a result for a route that no longer exists.
+		if !spec.ValidID(er.Endpoint) {
+			continue
+		}
 		if len(cfg.Endpoints) > 0 && !contains(cfg.Endpoints, er.Endpoint) {
 			continue
 		}

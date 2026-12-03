@@ -18,7 +18,7 @@ func stored(fp string) *model.IntegrationResult {
 	ramp := &model.LevelResult{Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: []model.RoundResult{{Round: 1}, {Round: 2}}}
 	return &model.IntegrationResult{Kind: model.SuiteFramework, ID: "go-gin", Status: "ok", Fingerprint: fp,
 		Audit: &model.AuditResult{}, Endpoints: []*model.EndpointResult{{Endpoint: "json", Connections: 64, Valid: true,
-			Levels: []*model.LevelResult{{Kind: "capacity"}, ramp}}}}
+			Levels: []*model.LevelResult{{Kind: "capacity", Rounds: []model.RoundResult{{Round: 1}}}, ramp}}}}
 }
 
 func TestReusableOnlyWhenNothingChanged(t *testing.T) {
@@ -200,7 +200,7 @@ func endpointWithRamp(n int) *model.EndpointResult {
 	for i := range rounds {
 		rounds[i].Round = i + 1
 	}
-	return &model.EndpointResult{Valid: true, Levels: []*model.LevelResult{{Kind: "capacity"}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: rounds}}}
+	return &model.EndpointResult{Valid: true, Levels: []*model.LevelResult{{Kind: "capacity", Rounds: []model.RoundResult{{Round: 1}}}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: rounds}}}
 }
 
 func TestInheritSettingsCopiesTheMeasurementSettings(t *testing.T) {
@@ -265,5 +265,28 @@ func TestInheritSettingsIsANoOpWithoutASnapshot(t *testing.T) {
 	}
 	if got.Threads != 8 || got.DurationSec != 12 {
 		t.Fatalf("the first run of a dataset has nothing to inherit: %+v", got)
+	}
+}
+
+func TestReuseOfDropsEndpointsRemovedFromTheContract(t *testing.T) {
+	prev := &model.IntegrationResult{Kind: model.SuiteFramework, ID: "go-example", Status: "ok",
+		Endpoints: []*model.EndpointResult{{
+			Endpoint: "large-json", Connections: 128, Valid: true,
+			Levels: []*model.LevelResult{{Kind: "capacity", Rounds: []model.RoundResult{{Round: 1}}}, {Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000,
+				Rounds: []model.RoundResult{{Round: 1}, {Round: 2}}}},
+		}}}
+	cfg := model.RunConfig{Mode: model.ModePartial, Connections: []int{128}, RateRampStart: 100, RateRampEnd: 5000}
+	if ru := reuseOf(prev, cfg, 2); ru == nil || len(ru.Endpoints) != 0 {
+		t.Fatalf("a route that is no longer in the contract must not be carried over: %+v", ru)
+	}
+}
+
+func TestSettledRejectsAnEmptyCapacityLevel(t *testing.T) {
+	er := &model.EndpointResult{Valid: true, Levels: []*model.LevelResult{
+		{Kind: "capacity"}, // no rounds and no aggregate: a failed capacity run
+		{Kind: "ramp", RateRampStart: 100, RateRampEnd: 5000, Rounds: []model.RoundResult{{Round: 1}, {Round: 2}}},
+	}}
+	if settled(er, 100, 5000, 2) {
+		t.Fatal("an endpoint whose capacity level has no rounds and no aggregate must be measured again")
 	}
 }

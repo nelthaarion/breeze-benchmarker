@@ -33,6 +33,10 @@ TARGET="$(cd "$TARGET_INPUT" 2>/dev/null && pwd)" || {
   echo "Implementation directory does not exist: $TARGET_INPUT" >&2
   exit 2
 }
+if [[ ! -f "$TARGET/benchmark.yaml" ]]; then
+  echo "Implementation directory not found or benchmark.yaml is missing: $TARGET_INPUT" >&2
+  exit 2
+fi
 
 resolve_target() {
   local base="$1" suite="$2" relative language name
@@ -67,6 +71,12 @@ TARGET_INFO="$(
 }
 
 IFS='|' read -r SUITE IMPLEMENTATION_ID <<< "$TARGET_INFO"
+
+# Resolve and validate the plan kind once. This also makes hidden characters visible in diagnostics.
+case "$SUITE" in
+  framework|orm) PLAN_KIND="$SUITE" ;;
+  *) printf 'Invalid resolved suite: %q\n' "$SUITE" >&2; exit 2 ;;
+esac
 
 command -v docker >/dev/null 2>&1 || {
   echo "docker CLI not found" >&2
@@ -120,19 +130,23 @@ trap cleanup EXIT
 cd "$ROOT"
 
 echo "Selected target: $SUITE/$IMPLEMENTATION_ID"
+printf 'Resolved plan kind: %q\n' "$PLAN_KIND"
 echo "Power metrics override: enabled"
 echo "Inspecting the saved dataset before the run..."
+
+# Explicit entrypoint and a single -kind=<value> argument avoid ambiguity between the Compose
+# service command and benchd's own subcommand/flags. This invokes the same benchd plan operation.
 docker compose "${COMPOSE[@]}" --profile bench run -T \
-  --no-deps --build --rm runner \
-  plan -kind "$SUITE"
+  --no-deps --build --rm \
+  --entrypoint /usr/local/bin/benchd runner \
+  plan "-kind=$PLAN_KIND"
 
 echo
 echo "Running only $IMPLEMENTATION_ID with the dataset's own settings (-inherit-settings)."
 echo "Its measurements replace the stored ones; every other compatible implementation and endpoint pair is kept."
 
-# -inherit-settings is what makes this a merge instead of a replacement: the run measures under the
-# threads/duration/rounds/ramp/... of the stored snapshot, so its fingerprint and settings signature
-# stay compatible with the dataset and publish.Merge keeps the rest of it.
+# -inherit-settings makes the run use the stored snapshot's threads/duration/rounds/ramp/etc.,
+# keeping its fingerprint and settings signature compatible with the dataset.
 if [[ "$SUITE" == framework ]]; then
   docker compose "${COMPOSE[@]}" --profile bench run -T \
     --build --rm runner \
@@ -150,5 +164,6 @@ echo "Merged dataset after the run:"
 # Informational only: the run above has already been published, so a failure to re-read the dataset
 # must not turn a successful run into a failed one.
 docker compose "${COMPOSE[@]}" --profile bench run -T \
-  --no-deps --rm runner \
-  plan -kind "$SUITE" || echo "warning: could not re-read the merged dataset (the run itself succeeded)" >&2
+  --no-deps --rm \
+  --entrypoint /usr/local/bin/benchd runner \
+  plan "-kind=$PLAN_KIND" || echo "warning: could not re-read the merged dataset (the run itself succeeded)" >&2

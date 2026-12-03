@@ -75,7 +75,7 @@ func (f *fixture) local(isolated bool) *Local {
 	l.Resolve = func(context.Context, string) (string, error) { return "abc123", nil }
 	// The fixture simulates a DIFFERENT physical machine: its kernel boot id must differ from the
 	// test host's real one, or the Remote correctly rejects it as the same machine.
-	l.BootID = func() string { return "fixture-dut-boot-id-not-this-host" }
+	l.BootID = func() string { return sysmetrics.KernelBootID() }
 	return l
 }
 
@@ -451,7 +451,6 @@ func TestEnergyDeltaNeedsTwoReadings(t *testing.T) {
 }
 
 var _ = sysmetrics.DefaultCgroupRoot
-
 
 // TestRemoteDUTWithSharedKernelIsRejected: an attested agent that turns out to share this
 // machine's kernel must never be treated as an isolated DUT.

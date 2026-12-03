@@ -1,0 +1,80 @@
+# Machine A - the NETWORK COORDINATOR (Breeze) and the benchmark runner.
+#
+# This overlay starts the same engine image as the local runner, but as a long-lived Breeze HTTP
+# service. Machine B runs `docker-compose.dut.yml` (the measurement agent + PostgreSQL) and registers
+# its agent with this coordinator; runs are then started through the coordinator's API.
+#
+#   export BENCH_API_TOKEN=$(openssl rand -hex 24)          # coordinator token
+#   export BENCH_DUT_HOST=10.0.0.7                          # machine B
+#   export BENCH_DUT_AGENT_URL=http://10.0.0.7:8100
+#   export BENCH_DUT_AGENT_TOKEN=<the agent token machine B was started with>
+#   export DOCKER_HOST=ssh://bench@10.0.0.7                # SUT containers are built and run on B
+#   export BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION=1          # only after verifying separate hardware
+#   export COORDINATOR_BIND=0.0.0.0                        # machine B must reach the coordinator
+#   docker compose -f docker-compose.yml -f docker-compose.coordinator.yml --profile coordinator up -d --build
+#
+# Then, from any machine that can reach the coordinator:
+#   scripts/bench-network.sh partial
+#
+# `--no-deps` is used by the scripts: PostgreSQL lives on the DUT in this topology, so machine A must
+# not start one.
+name: framework-bench
+
+services:
+  coordinator:
+    build:
+      context: ./engine
+    command: ["coordinate"]
+    hostname: bench-coordinator
+    profiles: [coordinator]
+    # The runner reads the cgroup v2 counters of the systems under test, which are sibling containers
+    # on the DUT. That needs the host cgroup hierarchy and the host cgroup namespace.
+    cgroup: host
+    environment:
+      BENCH_COORDINATOR_LISTEN: ":8090"
+      BENCH_API_TOKEN: "${BENCH_API_TOKEN:?set BENCH_API_TOKEN to a random secret of at least 16 characters}"
+      BENCH_DB_URL: "${BENCH_DB_URL:-postgres://bench:bench@postgres:5432/bench?sslmode=disable}"
+      BENCH_APP_DB_URL: "${BENCH_APP_DB_URL:-postgres://bench_app:bench_app@postgres:5432/bench?sslmode=disable}"
+      BENCH_DOCKER_NETWORK: benchnet
+      BENCH_SUT_CPUS: "${BENCH_SUT_CPUS:-}"
+      BENCH_SUT_CPUSET: "${BENCH_SUT_CPUSET:-}"
+      BENCH_LOADGEN_CPUSET: "${BENCH_LOADGEN_CPUSET:-}"
+      BENCH_SUT_MEMORY: "${BENCH_SUT_MEMORY:-2g}"
+      BENCH_DB_POOL_SIZE: "${BENCH_DB_POOL_SIZE:-10}"
+      BENCH_SQL_AUDIT: "${BENCH_SQL_AUDIT:-enforce}"
+      BENCH_BUILD_PARALLEL: "${BENCH_BUILD_PARALLEL:-0}"
+      BENCH_PUBLISH_DIR: /results
+      # Optional: pin the DUT at startup. The coordinator can also learn it from a registration
+      # (POST /api/v1/dut/register), which is what scripts/dut-up.sh does.
+      BENCH_DUT_AGENT_URL: "${BENCH_DUT_AGENT_URL:-}"
+      BENCH_DUT_AGENT_TOKEN: "${BENCH_DUT_AGENT_TOKEN:-}"
+      BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION: "${BENCH_CONFIRM_PHYSICAL_DUT_ISOLATION:-0}"
+      BENCH_SUT_HOST: "${BENCH_SUT_HOST:-}"
+      BENCH_SUT_PUBLISH_BIND: "${BENCH_SUT_PUBLISH_BIND:-}"
+      # Reaching the DUT's Docker daemon over SSH (the SUT containers run on machine B).
+      DOCKER_HOST: "${DOCKER_HOST:-}"
+      SSH_AUTH_SOCK: "${SSH_AUTH_SOCK:+/ssh-agent}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - ./frameworks:/frameworks:ro
+      - ./orms:/orms:ro
+      - ./db:/db:ro
+      - bench-data:/data
+      - ${RESULTS_SOURCE:-bench-results}:/results
+      - ${SSH_AUTH_SOCK:-/dev/null}:/ssh-agent
+      - ${HOME}/.ssh:/root/.ssh:ro
+    ports:
+      - "${COORDINATOR_BIND:-127.0.0.1}:8090:8090"
+    restart: unless-stopped
+    networks: [benchnet, dutlink]
+
+networks:
+  benchnet:
+    name: benchnet
+    internal: true
+  dutlink: {}
+
+volumes:
+  bench-data:
+  bench-results:
