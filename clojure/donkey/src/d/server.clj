@@ -2,9 +2,9 @@
   (:require [com.appsflyer.donkey.core :as donkey-core]
             [com.appsflyer.donkey.server :as donkey-server]
             [clojure.string :as str])
-  (:import (java.net URLDecoder))
-  (:gen-class)
-  (:import (io.vertx.core.impl.cpu CpuCoreSensor)))
+  (:import (java.net URLDecoder)
+           (io.vertx.core.impl.cpu CpuCoreSensor))
+  (:gen-class))
 
 (defn bytes-of [value]
   (.getBytes (str (or value "")) "UTF-8"))
