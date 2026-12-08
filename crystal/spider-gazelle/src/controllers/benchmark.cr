@@ -13,8 +13,8 @@ class Benchmark < Application
   end
 
   @[AC::Route::POST("/json", body: :body, content_type: "application/json")]
-  def json_workload(body : String) : String
-    body
+  def json_workload(body : IO) : String
+    body.gets_to_end
   end
 
   @[AC::Route::GET("/query", content_type: "text/plain")]
