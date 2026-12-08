@@ -1,3 +1,4 @@
+using System.Text;
 using CallMeJerry;
 
 var app = new JerryServer();
