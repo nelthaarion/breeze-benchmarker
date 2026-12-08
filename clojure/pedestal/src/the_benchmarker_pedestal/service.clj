@@ -9,9 +9,15 @@
 (defn get-user [request] (success-response (-> request :path-params :id)))
 (def cached-queries {"abcdefgh" "abcdefgh" "ijklmnop" "ijklmnop" "qrstuvwx" "qrstuvwx"})
 (defn plaintext [_] (success-response "Hello, World!"))
+(defn request-body-string [body]
+  (cond
+    (nil? body) "{}"
+    (instance? java.io.InputStream body) (slurp body)
+    (string? body) body
+    :else (str body)))
 (defn json-workload [request]
   {:status 200 :headers {"content-type" "application/json"}
-   :body (slurp (:body request))})
+   :body (request-body-string (:body request))})
 (defn query-workload [request] (success-response (get-in request [:query-params :seed] "")))
 (defn path-workload [request] (success-response (get-in request [:path-params :id] "")))
 (defn cached-plaintext [_] (success-response "Hello, World!"))
