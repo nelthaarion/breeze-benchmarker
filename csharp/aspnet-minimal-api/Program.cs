@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.IO;
 
 var builder = WebApplication.CreateBuilder();
 builder.WebHost.ConfigureKestrel(o => o.AddServerHeader = false);
@@ -22,8 +22,9 @@ app.MapPost("/user", () => Results.Text("", "text/plain"));
 app.MapGet("/bench/plaintext", () => Results.Text(plain, "text/plain"));
 app.MapPost("/bench/json", async (HttpRequest request) =>
 {
-    using var document = await JsonDocument.ParseAsync(request.Body);
-    return Results.Json(document.RootElement);
+    using var reader = new StreamReader(request.Body);
+    var body = await reader.ReadToEndAsync();
+    return Results.Text(body, "application/json");
 });
 app.MapGet("/bench/query", (HttpRequest request) =>
     Results.Text(request.Query["seed"].ToString(), "text/plain"));
