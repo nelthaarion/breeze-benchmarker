@@ -4,6 +4,7 @@
 #include "oatpp/web/server/api/ApiController.hpp"
 #include "oatpp/core/macro/codegen.hpp"
 #include "oatpp/core/macro/component.hpp"
+#include <unordered_map>
 
 #include OATPP_CODEGEN_BEGIN(ApiController) //<-- Begin Codegen
 
@@ -28,6 +29,37 @@ public:
   ENDPOINT("GET", "/user/{userId}", getUser,
           PATH(String, userId)) {
     return createResponse(Status::CODE_200, userId);
+  }
+
+  ENDPOINT("GET", "/bench/plaintext", plaintext) {
+    return createResponse(Status::CODE_200, "Hello, World!");
+  }
+
+  ENDPOINT("POST", "/bench/json", jsonWorkload, BODY_STRING(String, body)) {
+    auto response = createResponse(Status::CODE_200, body);
+    response->putHeader("Content-Type", "application/json");
+    return response;
+  }
+
+  ENDPOINT("GET", "/bench/query", queryWorkload, QUERY(String, seed)) {
+    return createResponse(Status::CODE_200, seed);
+  }
+
+  ENDPOINT("GET", "/bench/path/{id}", pathWorkload, PATH(String, id)) {
+    return createResponse(Status::CODE_200, id);
+  }
+
+  ENDPOINT("GET", "/bench/cached/plaintext", cachedPlaintext) {
+    return createResponse(Status::CODE_200, "Hello, World!");
+  }
+
+  ENDPOINT("GET", "/bench/cached/query", cachedQuery, QUERY(String, key)) {
+    static const std::unordered_map<std::string, std::string> cache = {
+      {"abcdefgh", "abcdefgh"}, {"ijklmnop", "ijklmnop"}, {"qrstuvwx", "qrstuvwx"}
+    };
+    auto it = cache.find(key->c_str());
+    if (it == cache.end()) return createResponse(Status::CODE_404, "");
+    return createResponse(Status::CODE_200, it->second);
   }
   
 };
