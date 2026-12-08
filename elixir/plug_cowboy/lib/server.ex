@@ -30,14 +30,11 @@ defmodule Server do
   end
 
   post "/bench/json" do
-    case Plug.Conn.read_body(conn) do
+    case read_full_body(conn) do
       {:ok, body, conn} ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
         |> send_resp(200, body)
-
-      {:more, _body, conn} ->
-        send_resp(conn, 400, "")
     end
   end
 
@@ -68,6 +65,16 @@ defmodule Server do
 
       :error ->
         send_resp(conn, 404, "")
+    end
+  end
+
+  defp read_full_body(conn, acc \\ []) do
+    case Plug.Conn.read_body(conn) do
+      {:ok, body, conn} ->
+        {:ok, IO.iodata_to_binary([acc, body]), conn}
+
+      {:more, body, conn} ->
+        read_full_body(conn, [acc, body])
     end
   end
 
