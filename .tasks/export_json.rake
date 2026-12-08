@@ -62,7 +62,7 @@ module BenchmarkJSONExport
       item[:duration_s] = numeric(measurement['duration_s'])
       item[:rps] = {
         average: rate,
-        end: numeric(measurement['intervals']&.last&.fetch('achieved_rate', nil)) || rate
+        end: numeric(measurement['intervals']&.last&.fetch('achieved_rate', nil))
       }
       item[:latency_us] = %w[min mean stdev p50 p75 p90 p99 p99_9 p99_99].each_with_object({}) do |key, out|
         value = numeric(latency[key])
