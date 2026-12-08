@@ -4,16 +4,29 @@ framework:
   github: facil-io/cstl
   website: facil.io
   version: 0.8
-
   build_deps:
     - ca-certificates
-
   download:
     - wget -q https://codeload.github.com/facil-io/cstl/tar.gz/refs/tags/0.8.4 -O cstl.tar.gz
     - mkdir cstl && tar xzf cstl.tar.gz -C cstl --strip-components=1
-
   build:
     - make
-
   binaries:
     - simple
+
+benchmark:
+  compatibility_workloads:
+    v1:
+      plaintext: "GET:/bench/plaintext"
+      json: "POST:/bench/json"
+      query: "GET:/bench/query?seed=abcdefgh"
+      path-param: "GET:/bench/path/00000042"
+      cached-plaintext: "GET:/bench/cached/plaintext"
+      cached-query: "GET:/bench/cached/query?key=abcdefgh"
+    v2:
+      plaintext: "GET:/bench/plaintext"
+      json: "POST:/bench/json"
+      query: "GET:/bench/query?seed=abcdefgh"
+      path-param: "GET:/bench/path/00000042"
+      cached-plaintext: "GET:/bench/cached/plaintext"
+      cached-query: "GET:/bench/cached/query?key=abcdefgh"
