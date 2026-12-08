@@ -17,19 +17,19 @@ final class Router
 
     @Get("")
     get(ServerResponse response) {
-        response.headers["Content-Type"] = "text/plain";
+        response.contentType = "text/plain";
         response.body = "";
     }
 
     @Get("user", "([0-9]+)")
     getUser(ServerResponse response, string userId) {
-        response.headers["Content-Type"] = "text/plain";
+        response.contentType = "text/plain";
         response.body = userId;
     }
 
     @Post("user")
     post(ServerResponse response) {
-        response.headers["Content-Type"] = "text/plain";
+        response.contentType = "text/plain";
         response.body = "";
     }
 
@@ -48,7 +48,8 @@ final class Router
     @Get("bench/query")
     query(ServerRequest request, ServerResponse response) {
         response.contentType = "text/plain";
-        response.body = request.url.queryParams.get("seed", "");
+        auto seed = "seed" in request.url.queryParams;
+        response.body = seed is null ? "" : *seed;
     }
 
     @Get("bench/path", "([^/]+)")
@@ -65,8 +66,8 @@ final class Router
 
     @Get("bench/cached/query")
     cachedQuery(ServerRequest request, ServerResponse response) {
-        auto key = request.url.queryParams.get("key", "");
-        auto value = key in cachedQueries;
+        auto key = "key" in request.url.queryParams;
+        auto value = key is null ? null : *key in cachedQueries;
         if (value is null) {
             response.status = StatusCodes.notFound;
             response.contentType = "text/plain";
