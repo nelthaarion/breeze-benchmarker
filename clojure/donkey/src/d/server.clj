@@ -4,54 +4,55 @@
   (:gen-class)
   (:import (io.vertx.core.impl.cpu CpuCoreSensor)))
 
-(def empty-body
-  (bytes (byte-array (map (comp byte int) ""))))
+(defn bytes-of [value]
+  (.getBytes (str (or value "")) "UTF-8"))
 
-(def empty-response
-  {:status  200
-   :headers {"content-type" "text/plain"}
-   :body    empty-body})
+(defn response [body & [content-type]]
+  {:status 200
+   :headers {"content-type" (or content-type "text/plain")}
+   :body (bytes-of body)})
 
-(defn just-id [req]
-  (bytes (byte-array (map (comp byte int) (-> :path-params req (get "id"))))))
+(def empty-response (response ""))
+(def cached-queries {"abcdefgh" "abcdefgh" "ijklmnop" "ijklmnop" "qrstuvwx" "qrstuvwx"})
 
-(defn get-user-id-response [req]
-  {:status  200
-   :headers {"content-type" "text/plain"}
-   :body    (just-id req)})
+(defn- handler [f]
+  (fn [req res _] (res (f req))))
 
-(defn- get-root-handler [_ res _]
-  (res empty-response))
+(defn get-root [_] empty-response)
+(defn get-user [req] (response (get-in req [:path-params "id"] "")))
+(defn post-user [_] empty-response)
+(defn plaintext [_] (response "Hello, World!"))
+(defn json-workload [req]
+  (let [body (:body req)]
+    (response (if (instance? java.io.InputStream body) (slurp body) body) "application/json")))
+(defn query-workload [req] (response (get-in req [:query-params "seed"] "")))
+(defn path-workload [req] (response (get-in req [:path-params "id"] "")))
+(defn cached-plaintext [_] (response "Hello, World!"))
+(defn cached-query [req]
+  (if-let [value (get cached-queries (get-in req [:query-params "key"]))]
+    (response value)
+    {:status 404 :headers {"content-type" "text/plain"} :body (bytes-of "")}))
 
-(defn- get-user-id-handler [req res _]
-  (res (get-user-id-response req)))
-
-(defn- post-user-handler [_ res _]
-  (res empty-response))
-
-(def get-root-route {:methods [:get]
-                               :path    "/"
-                               :handler get-root-handler})
-
-(def get-user-id-route {:methods [:get]
-                                  :path    "/user/:id"
-                                  :handler get-user-id-handler})
-
-(def post-user-route {:methods [:post]
-                                :path    "/user"
-                                :handler post-user-handler})
+(def routes
+  [{:methods [:get] :path "/" :handler (handler get-root)}
+   {:methods [:get] :path "/user/:id" :handler (handler get-user)}
+   {:methods [:post] :path "/user" :handler (handler post-user)}
+   {:methods [:get] :path "/bench/plaintext" :handler (handler plaintext)}
+   {:methods [:post] :path "/bench/json" :handler (handler json-workload)}
+   {:methods [:get] :path "/bench/query" :handler (handler query-workload)}
+   {:methods [:get] :path "/bench/path/:id" :handler (handler path-workload)}
+   {:methods [:get] :path "/bench/cached/plaintext" :handler (handler cached-plaintext)}
+   {:methods [:get] :path "/bench/cached/query" :handler (handler cached-query)}])
 
 (defn -main [& _]
   (let [concurrency (max 1 (- (CpuCoreSensor/availableProcessors) 1))]
-    (->
-     (donkey-core/create-donkey
-      {:event-loops concurrency})
-     (donkey-core/create-server {:port          3000
-                                 :routes        [get-root-route get-user-id-route post-user-route]
-                                 :instances     concurrency
-                                 :compression   false
-                                 :decompression false
-                                 :date-header   true
-                                 :server-header true
-                                 :keep-alive    true})
-     (donkey-server/start-sync))))
+    (-> (donkey-core/create-donkey {:event-loops concurrency})
+        (donkey-core/create-server {:port 3000
+                                    :routes routes
+                                    :instances concurrency
+                                    :compression false
+                                    :decompression false
+                                    :date-header true
+                                    :server-header true
+                                    :keep-alive true})
+        (donkey-server/start-sync))))
