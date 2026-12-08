@@ -1,38 +1,37 @@
 (ns the-benchmarker-pedestal.service
   (:require [io.pedestal.http :as http]
-            [io.pedestal.http.body-params :as body-params]))
+            [io.pedestal.http.body-params :as body-params]
+            [cheshire.core :as json]))
 
-(def empty-response
-  {:status  200
-   :headers {"content-type" "text/plain"}
-   :body    ""})
-
-(defn success-response
-  [body]
-  {:status  200
-   :headers {"content-type" "text/plain"}
-   :body    body})
-
-(defn user
-  [_]
-  empty-response)
-
-(defn home-page
-  [_]
-  empty-response)
-
-(defn get-user
-  [request]
-  (let [body (-> request
-                 :path-params
-                 :id)]
-    (success-response body)))
+(def empty-response {:status 200 :headers {"content-type" "text/plain"} :body ""})
+(defn success-response [body] {:status 200 :headers {"content-type" "text/plain"} :body body})
+(defn user [_] empty-response)
+(defn home-page [_] empty-response)
+(defn get-user [request] (success-response (-> request :path-params :id)))
+(def cached-queries {"abcdefgh" "abcdefgh" "ijklmnop" "ijklmnop" "qrstuvwx" "qrstuvwx"})
+(defn plaintext [_] (success-response "Hello, World!"))
+(defn json-workload [request]
+  {:status 200 :headers {"content-type" "application/json"}
+   :body (json/generate-string (:json-params request))})
+(defn query-workload [request] (success-response (get-in request [:query-params :seed] "")))
+(defn path-workload [request] (success-response (get-in request [:path-params :id] "")))
+(defn cached-plaintext [_] (success-response "Hello, World!"))
+(defn cached-query [request]
+  (if-let [value (get cached-queries (get-in request [:query-params :key]))]
+    (success-response value)
+    {:status 404 :headers {"content-type" "text/plain"} :body ""}))
 
 (def common-interceptors [(body-params/body-params) http/html-body])
-
-(def routes #{["/" :get (conj common-interceptors `home-page)]
-              ["/user" :post (conj common-interceptors `user)]
-              ["/user/:id" :get (conj common-interceptors `get-user)]})
+(def routes
+  #{["/" :get (conj common-interceptors `home-page)]
+    ["/user" :post (conj common-interceptors `user)]
+    ["/user/:id" :get (conj common-interceptors `get-user)]
+    ["/bench/plaintext" :get (conj common-interceptors `plaintext)]
+    ["/bench/json" :post (conj [(body-params/body-params {:json-options {:key-fn keyword}})] `json-workload)]
+    ["/bench/query" :get (conj common-interceptors `query-workload)]
+    ["/bench/path/:id" :get (conj common-interceptors `path-workload)]
+    ["/bench/cached/plaintext" :get (conj common-interceptors `cached-plaintext)]
+    ["/bench/cached/query" :get (conj common-interceptors `cached-query)]})
 
 (def service {:env :prod
               ::http/routes routes
@@ -40,6 +39,4 @@
               ::http/type :jetty
               ::http/port 3000
               ::http/host "0.0.0.0"
-              ::http/container-options {:h2c? true
-                                        :h2? false
-                                        :ssl? false}})
+              ::http/container-options {:h2c? true :h2? false :ssl? false}})
