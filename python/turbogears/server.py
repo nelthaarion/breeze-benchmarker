@@ -1,4 +1,4 @@
-from tg import MinimalApplicationConfigurator, RestController, TGController, expose
+from tg import MinimalApplicationConfigurator, RestController, TGController, expose, request
 from webob import Request, Response
 CACHED_TEXT=b"Hello, World!"
 CACHED_QUERIES={"abcdefgh":b"abcdefgh","ijklmnop":b"ijklmnop","qrstuvwx":b"qrstuvwx"}
@@ -6,7 +6,7 @@ class BenchController(TGController):
  @expose()
  def plaintext(self): return Response(body=CACHED_TEXT,content_type="text/plain")
  @expose()
- def json(self): return Response(body=Request.blank("/").body,content_type="application/json")
+ def json(self): return Response(body=request.body,content_type="application/json")
  @expose()
  def query(self,seed=""): return seed
  @expose()
