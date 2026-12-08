@@ -5,14 +5,14 @@ CACHED_QUERIES = {"abcdefgh" => "abcdefgh", "ijklmnop" => "ijklmnop", "qrstuvwx"
 
 handler = ART::RoutingHandler.new
 
-handler.add "root", ART::Route.new("/", methods: "GET") do
+handler.add "root", ART::Route.new("/", methods: "GET") do |ctx, _|
 end
 
 handler.add "user", ART::Route.new("/user/{id<\\d+>}", methods: "GET") do |ctx, params|
   ctx.response << params["id"].not_nil!.to_i
 end
 
-handler.add "new_user", ART::Route.new("/user", methods: "POST") do
+handler.add "new_user", ART::Route.new("/user", methods: "POST") do |ctx, _|
 end
 
 handler.add "bench_plaintext", ART::Route.new("/bench/plaintext", methods: "GET") do |ctx, _|
