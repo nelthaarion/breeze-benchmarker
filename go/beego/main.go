@@ -1,22 +1,4 @@
 package main
-
-import (
-	beego "github.com/beego/beego/v2/server/web"
-	"github.com/beego/beego/v2/server/web/context"
-)
-
-func main() {
-	beego.Get("/", func(ctx *context.Context) {
-		ctx.WriteString("")
-	})
-
-	beego.Get("/user/:id", func(ctx *context.Context) {
-		ctx.WriteString(ctx.Input.Param(":id"))
-	})
-
-	beego.Post("/user", func(ctx *context.Context) {
-		ctx.WriteString("")
-	})
-
-	beego.Run(":3000")
-}
+import("io";beego "github.com/beego/beego/v2/server/web";"github.com/beego/beego/v2/server/web/context")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){beego.Get("/",func(c *context.Context){c.WriteString("")});beego.Get("/user/:id",func(c *context.Context){c.WriteString(c.Input.Param(":id"))});beego.Post("/user",func(c *context.Context){c.WriteString("")});beego.Get("/bench/plaintext",func(c *context.Context){c.WriteString("Hello, World!")});beego.Post("/bench/json",func(c *context.Context){c.Output.Header("Content-Type","application/json");io.Copy(c.ResponseWriter,c.Request.Body)});beego.Get("/bench/query",func(c *context.Context){c.WriteString(c.Input.Query("seed"))});beego.Get("/bench/path/:id",func(c *context.Context){c.WriteString(c.Input.Param(":id"))});beego.Get("/bench/cached/plaintext",func(c *context.Context){c.ResponseWriter.Write(cp)});beego.Get("/bench/cached/query",func(c *context.Context){v,ok:=cq[c.Input.Query("key")];if !ok{c.Output.SetStatus(404);return};c.ResponseWriter.Write(v)});beego.Run(":3000")}

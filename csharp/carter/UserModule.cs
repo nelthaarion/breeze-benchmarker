@@ -10,11 +10,7 @@
     {
         public override void AddRoutes(IEndpointRouteBuilder app)
         {
-            app.MapGet("/user/{id}", async ([FromRoute] string id) =>
-            {
-                return id;
-            });
-
+            app.MapGet("/user/{id}", async ([FromRoute] string id) => id);
             app.MapPost("/user", () => Task.CompletedTask);
         }
     }

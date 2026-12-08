@@ -1,30 +1,4 @@
 package main
-
-import (
-	"context"
-	"fmt"
-	"net/http"
-
-	"github.com/guregu/kami"
-)
-
-func Index(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "")
-}
-
-func GetUser(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	id := kami.Param(ctx, "id")
-	fmt.Fprintf(w, id)
-
-}
-
-func CreateUser(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "")
-}
-
-func main() {
-	kami.Get("/", Index)
-	kami.Get("/user/:id", GetUser)
-	kami.Post("/user", CreateUser)
-	kami.Serve()
-}
+import("context";"fmt";"io";"net/http";"github.com/guregu/kami")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){kami.Get("/",func(c context.Context,w http.ResponseWriter,r *http.Request){fmt.Fprint(w,"")});kami.Get("/user/:id",func(c context.Context,w http.ResponseWriter,r *http.Request){fmt.Fprint(w,kami.Param(c,"id"))});kami.Post("/user",func(c context.Context,w http.ResponseWriter,r *http.Request){fmt.Fprint(w,"")});kami.Get("/bench/plaintext",func(c context.Context,w http.ResponseWriter,r *http.Request){w.Write([]byte("Hello, World!"))});kami.Post("/bench/json",func(c context.Context,w http.ResponseWriter,r *http.Request){w.Header().Set("Content-Type","application/json");io.Copy(w,r.Body)});kami.Get("/bench/query",func(c context.Context,w http.ResponseWriter,r *http.Request){fmt.Fprint(w,r.URL.Query().Get("seed"))});kami.Get("/bench/path/:id",func(c context.Context,w http.ResponseWriter,r *http.Request){fmt.Fprint(w,kami.Param(c,"id"))});kami.Get("/bench/cached/plaintext",func(c context.Context,w http.ResponseWriter,r *http.Request){w.Write(cp)});kami.Get("/bench/cached/query",func(c context.Context,w http.ResponseWriter,r *http.Request){v,ok:=cq[r.URL.Query().Get("key")];if !ok{http.NotFound(w,r);return};w.Write(v)});kami.Serve()}

@@ -1,31 +1,4 @@
 package main
-
-import (
-	"github.com/poteto0/poteto"
-)
-
-func main() {
-	option := poteto.PotetoOption{
-		WithRequestId:   false,
-		ListenerNetwork: "tcp",
-	}
-	p := poteto.NewWithOption(option)
-
-	p.GET("/", func(ctx poteto.Context) error {
-		_, err := ctx.GetResponse().Write([]byte(""))
-		return err
-	})
-
-	p.GET("/user/:id", func(ctx poteto.Context) error {
-		id, _ := ctx.PathParam("id")
-		_, err := ctx.GetResponse().Write([]byte(id))
-		return err
-	})
-
-	p.POST("/user", func(ctx poteto.Context) error {
-		_, err := ctx.GetResponse().Write([]byte(""))
-		return err
-	})
-
-	p.Run(":3000")
-}
+import("io";"net/http";"github.com/poteto0/poteto")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){p:=poteto.NewWithOption(poteto.PotetoOption{WithRequestId:false,ListenerNetwork:"tcp"});p.GET("/",func(c poteto.Context)error{return nil});p.GET("/user/:id",func(c poteto.Context)error{id,_:=c.PathParam("id");_,e:=c.GetResponse().Write([]byte(id));return e});p.POST("/user",func(c poteto.Context)error{return nil});p.GET("/bench/plaintext",func(c poteto.Context)error{_,e:=c.GetResponse().Write([]byte("Hello, World!"));return e});p.POST("/bench/json",func(c poteto.Context)error{req:=c.GetRequest();body,_:=io.ReadAll(req.Body);c.GetResponse().Header().Set("Content-Type","application/json");_,e:=c.GetResponse().Write(body);return e});p.GET("/bench/query",func(c poteto.Context)error{req:=c.GetRequest();_,e:=io.WriteString(c.GetResponse(),req.URL.Query().Get("seed"));return e});p.GET("/bench/path/:id",func(c poteto.Context)error{id,_:=c.PathParam("id");_,e:=io.WriteString(c.GetResponse(),id);return e});p.GET("/bench/cached/plaintext",func(c poteto.Context)error{_,e:=c.GetResponse().Write(cp);return e});p.GET("/bench/cached/query",func(c poteto.Context)error{req:=c.GetRequest();v,ok:=cq[req.URL.Query().Get("key")];if !ok{return c.GetResponse().WriteHeader(404)};_,e:=c.GetResponse().Write(v);return e});p.Run(":3000")}

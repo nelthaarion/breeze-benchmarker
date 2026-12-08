@@ -1,33 +1,4 @@
 package main
-
-import (
-	"context"
-	"net"
-	"net/http"
-
-	"github.com/aofei/r2"
-)
-
-func main() {
-	r := &r2.Router{}
-
-	r.Handle(http.MethodGet, "/", http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		rw.Write([]byte(""))
-	}))
-
-	r.Handle(http.MethodPost, "/user", http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		rw.Write([]byte(""))
-	}))
-
-	r.Handle(http.MethodGet, "/user/:id", http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		rw.Write([]byte(r2.PathParam(req, "id")))
-	}))
-
-	(&http.Server{
-		Addr:    ":3000",
-		Handler: r,
-		BaseContext: func(_ net.Listener) context.Context {
-			return r2.Context()
-		},
-	}).ListenAndServe()
-}
+import("context";"io";"net";"net/http";"github.com/aofei/r2")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){r:=&r2.Router{};add:=func(m,p string,h http.HandlerFunc){r.Handle(m,p,h)};add("GET","/",func(w http.ResponseWriter,q *http.Request){w.Write([]byte(""))});add("POST","/user",func(w http.ResponseWriter,q *http.Request){w.Write([]byte(""))});add("GET","/user/:id",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,r2.PathParam(q,"id"))});add("GET","/bench/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write([]byte("Hello, World!"))});add("POST","/bench/json",func(w http.ResponseWriter,q *http.Request){w.Header().Set("Content-Type","application/json");io.Copy(w,q.Body)});add("GET","/bench/query",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,q.URL.Query().Get("seed"))});add("GET","/bench/path/:id",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,r2.PathParam(q,"id"))});add("GET","/bench/cached/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write(cp)});add("GET","/bench/cached/query",func(w http.ResponseWriter,q *http.Request){v,ok:=cq[q.URL.Query().Get("key")];if !ok{http.NotFound(w,q);return};w.Write(v)});(&http.Server{Addr:":3000",Handler:r,BaseContext:func(net.Listener)context.Context{return r2.Context()}}).ListenAndServe()}

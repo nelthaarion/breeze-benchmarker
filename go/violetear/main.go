@@ -1,37 +1,4 @@
 package main
-
-import (
-	"fmt"
-	"log"
-	"net/http"
-	"time"
-
-	"github.com/nbari/violetear"
-)
-
-func showId(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, violetear.GetParam("id", r))
-}
-
-func showEmpty(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "")
-}
-
-func main() {
-	router := violetear.New()
-
-	router.AddRegex(":id", `\d+`)
-
-	router.HandleFunc("/", showEmpty, "GET")
-	router.HandleFunc("/user/:id", showId, "GET")
-	router.HandleFunc("/user", showEmpty, "POST")
-
-	srv := &http.Server{
-		Addr:           ":3000",
-		Handler:        router,
-		ReadTimeout:    5 * time.Second,
-		WriteTimeout:   7 * time.Second,
-		MaxHeaderBytes: 1 << 20,
-	}
-	log.Fatal(srv.ListenAndServe())
-}
+import("io";"log";"net/http";"time";"github.com/nbari/violetear")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){r:=violetear.New();r.AddRegex(":id",`\d+`);add:=func(p string,h http.HandlerFunc,m string){r.HandleFunc(p,h,m)};add("/",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,"")},"GET");add("/user/:id",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,violetear.GetParam("id",q))},"GET");add("/user",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,"")},"POST");add("/bench/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write([]byte("Hello, World!"))},"GET");add("/bench/json",func(w http.ResponseWriter,q *http.Request){w.Header().Set("Content-Type","application/json");io.Copy(w,q.Body)},"POST");add("/bench/query",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,q.URL.Query().Get("seed"))},"GET");add("/bench/path/:id",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,violetear.GetParam("id",q))},"GET");add("/bench/cached/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write(cp)},"GET");add("/bench/cached/query",func(w http.ResponseWriter,q *http.Request){v,ok:=cq[q.URL.Query().Get("key")];if !ok{http.NotFound(w,q);return};w.Write(v)},"GET");log.Fatal((&http.Server{Addr:":3000",Handler:r,ReadTimeout:5*time.Second,WriteTimeout:7*time.Second}).ListenAndServe())}

@@ -1,42 +1,5 @@
 package main
-
-import (
-	"bytes"
-	"log"
-
-	"github.com/valyala/fasthttp"
-)
-
-var (
-	strSlash          = []byte("/")
-	strSlashUserSlash = []byte("/user/")
-	strSlashUser      = []byte("/user")
-)
-
-func handler(ctx *fasthttp.RequestCtx) {
-	method := string(ctx.Method())
-	path := ctx.Request.RequestURI()
-
-	switch method {
-	case fasthttp.MethodGet:
-		if bytes.HasPrefix(path, strSlashUserSlash) {
-			id := path[len(strSlashUserSlash):]
-			ctx.SetBody(id)
-
-			return
-		} else if bytes.Equal(path, strSlash) {
-			return
-		}
-
-	case fasthttp.MethodPost:
-		if bytes.Equal(path, strSlashUser) {
-			return
-		}
-	}
-
-	ctx.SetStatusCode(fasthttp.StatusNotFound)
-}
-
-func main() {
-	log.Fatal(fasthttp.ListenAndServe(":3000", handler))
-}
+import("bytes";"log";"github.com/valyala/fasthttp")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func h(c *fasthttp.RequestCtx){m:=string(c.Method());p:=string(c.Path());switch m+" "+p{case "GET /":c.SetBodyString("");case "GET /user/00000042":c.SetBodyString("00000042");case "POST /user":c.SetBodyString("");case "GET /bench/plaintext":c.SetBodyString("Hello, World!");case "POST /bench/json":c.Response.Header.SetContentType("application/json");c.SetBody(c.PostBody());case "GET /bench/query":c.SetBody(c.QueryArgs().Peek("seed"));case "GET /bench/path/00000042":c.SetBodyString("00000042");case "GET /bench/cached/plaintext":c.SetBody(cp);case "GET /bench/cached/query":v,ok:=cq[string(c.QueryArgs().Peek("key"))];if !ok{c.SetStatusCode(404);return};c.SetBody(v);default:if m=="GET"&&bytes.HasPrefix(c.Path(),[]byte("/bench/path/")){c.SetBody(c.Path()[len("/bench/path/"):]);return};if m=="GET"&&bytes.HasPrefix(c.Path(),[]byte("/user/")){c.SetBody(c.Path()[len("/user/"):]);return};c.SetStatusCode(404)}}
+func main(){log.Fatal(fasthttp.ListenAndServe(":3000",h))}

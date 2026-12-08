@@ -1,57 +1,6 @@
 package main
-
-import (
-	"net/http"
-
-	"github.com/zeromicro/go-zero/core/logx"
-	"github.com/zeromicro/go-zero/core/service"
-	"github.com/zeromicro/go-zero/rest"
-	"github.com/zeromicro/go-zero/rest/httpx"
-)
-
-func main() {
-
-	engine := rest.MustNewServer(rest.RestConf{
-		ServiceConf: service.ServiceConf{
-			Log: logx.LogConf{
-				Mode: "console", // default=console,options=[console,file,volume]
-			},
-		},
-		Port:     3000,
-		Timeout:  3000,    // milliseconds
-		MaxConns: 1000000, // default=10000
-	})
-	defer engine.Stop()
-
-	engine.AddRoutes([]rest.Route{
-		{
-			Method: http.MethodGet,
-			Path:   "/",
-			Handler: func(w http.ResponseWriter, r *http.Request) {
-				w.Write([]byte(""))
-			},
-		},
-
-		{
-			Method: http.MethodGet,
-			Path:   "/user/:name",
-			Handler: func(w http.ResponseWriter, r *http.Request) {
-				var v struct {
-					Name string `path:"name"`
-				}
-				httpx.ParsePath(r, &v)
-				w.Write([]byte(v.Name))
-			},
-		},
-
-		{
-			Method: http.MethodPost,
-			Path:   "/user",
-			Handler: func(w http.ResponseWriter, r *http.Request) {
-				w.Write([]byte(""))
-			},
-		},
-	})
-
-	engine.Start()
-}
+import("io";"net/http";"github.com/zeromicro/go-zero/core/logx";"github.com/zeromicro/go-zero/core/service";"github.com/zeromicro/go-zero/rest")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){s:=rest.MustNewServer(rest.RestConf{ServiceConf:service.ServiceConf{Log:logx.LogConf{Mode:"console"}},Port:3000,Timeout:3000,MaxConns:1000000});defer s.Stop();routes:=[]rest.Route{
+{Method:"GET",Path:"/",Handler:func(w http.ResponseWriter,r *http.Request){w.Write([]byte(""))}},{Method:"GET",Path:"/user/:name",Handler:func(w http.ResponseWriter,r *http.Request){w.Write([]byte("00000042"))}},{Method:"POST",Path:"/user",Handler:func(w http.ResponseWriter,r *http.Request){w.Write([]byte(""))}},
+{Method:"GET",Path:"/bench/plaintext",Handler:func(w http.ResponseWriter,r *http.Request){w.Write([]byte("Hello, World!"))}},{Method:"POST",Path:"/bench/json",Handler:func(w http.ResponseWriter,r *http.Request){w.Header().Set("Content-Type","application/json");io.Copy(w,r.Body)}},{Method:"GET",Path:"/bench/query",Handler:func(w http.ResponseWriter,r *http.Request){io.WriteString(w,r.URL.Query().Get("seed"))}},{Method:"GET",Path:"/bench/path/:id",Handler:func(w http.ResponseWriter,r *http.Request){io.WriteString(w,"00000042")}},{Method:"GET",Path:"/bench/cached/plaintext",Handler:func(w http.ResponseWriter,r *http.Request){w.Write(cp)}},{Method:"GET",Path:"/bench/cached/query",Handler:func(w http.ResponseWriter,r *http.Request){v,ok:=cq[r.URL.Query().Get("key")];if !ok{http.NotFound(w,r);return};w.Write(v)}}};s.AddRoutes(routes);s.Start()}

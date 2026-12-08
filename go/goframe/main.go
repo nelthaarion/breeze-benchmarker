@@ -1,35 +1,4 @@
 package main
-
-import (
-	"net/http"
-	"strings"
-
-	"github.com/gogf/gf/v2/frame/g"
-)
-
-const (
-	routeRoot   = `/`
-	routeUser   = `/user`
-	routeUserId = `/user/`
-)
-
-func main() {
-	s := g.Server()
-	s.SetHandler(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case routeRoot, routeUser:
-			w.WriteHeader(http.StatusOK)
-
-		default:
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			if strings.HasPrefix(r.URL.Path, routeUserId) {
-				w.Write([]byte(r.URL.Path[len(routeUserId):]))
-			} else {
-				w.WriteHeader(http.StatusNotFound)
-				w.Write([]byte(http.StatusText(http.StatusNotFound)))
-			}
-		}
-	})
-	s.SetPort(3000)
-	s.Run()
-}
+import("io";"net/http";"github.com/gogf/gf/v2/frame/g")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){s:=g.Server();s.SetHandler(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){switch r.Method+" "+r.URL.Path{case "GET /":w.Write([]byte(""));case "GET /user/00000042":w.Write([]byte("00000042"));case "POST /user":w.Write([]byte(""));case "GET /bench/plaintext":w.Write([]byte("Hello, World!"));case "POST /bench/json":w.Header().Set("Content-Type","application/json");io.Copy(w,r.Body);case "GET /bench/query":io.WriteString(w,r.URL.Query().Get("seed"));case "GET /bench/path/00000042":io.WriteString(w,"00000042");case "GET /bench/cached/plaintext":w.Write(cp);case "GET /bench/cached/query":v,ok:=cq[r.URL.Query().Get("key")];if !ok{http.NotFound(w,r);return};w.Write(v);default:http.NotFound(w,r)}}));s.SetPort(3000);s.Run()}

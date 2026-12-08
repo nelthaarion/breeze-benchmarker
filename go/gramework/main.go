@@ -1,19 +1,4 @@
 package main
-
-import (
-	"github.com/gramework/gramework"
-)
-
-func main() {
-	app := gramework.New()
-
-	app.GET("/", "")
-
-	app.GET("/user/:id", func(ctx *gramework.Context) {
-		ctx.SetBodyString(ctx.RouteArg("id"))
-	})
-
-	app.POST("/user", "")
-
-	app.ListenAndServe()
-}
+import("github.com/gramework/gramework")
+var cp="Hello, World!";var cq=map[string]string{"abcdefgh":"abcdefgh","ijklmnop":"ijklmnop","qrstuvwx":"qrstuvwx"}
+func main(){a:=gramework.New();a.GET("/","");a.GET("/user/:id",func(c *gramework.Context){c.SetBodyString(c.RouteArg("id"))});a.POST("/user","");a.GET("/bench/plaintext",func(c *gramework.Context){c.SetBodyString("Hello, World!")});a.POST("/bench/json",func(c *gramework.Context){c.SetBody(c.Request().Body)});a.GET("/bench/query",func(c *gramework.Context){c.SetBodyString(c.Request().URL.Query().Get("seed"))});a.GET("/bench/path/:id",func(c *gramework.Context){c.SetBodyString(c.RouteArg("id"))});a.GET("/bench/cached/plaintext",func(c *gramework.Context){c.SetBodyString(cp)});a.GET("/bench/cached/query",func(c *gramework.Context){v,ok:=cq[c.Request().URL.Query().Get("key")];if !ok{c.SetStatusCode(404);return};c.SetBodyString(v)});a.ListenAndServe()}

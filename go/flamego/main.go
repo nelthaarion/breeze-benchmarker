@@ -1,13 +1,4 @@
 package main
-
-import (
-	"github.com/flamego/flamego"
-)
-
-func main() {
-	f := flamego.New()
-	f.Get("/", func() string { return "" })
-	f.Get("/user/{id}", func(c flamego.Context) string { return c.Param("id") })
-	f.Post("/user", func() string { return "" })
-	f.Run(3000)
-}
+import("io";"github.com/flamego/flamego")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){f:=flamego.New();f.Get("/",func()string{return ""});f.Get("/user/{id}",func(c flamego.Context)string{return c.Param("id")});f.Post("/user",func()string{return ""});f.Get("/bench/plaintext",func()string{return "Hello, World!"});f.Post("/bench/json",func(c flamego.Context)string{b,_:=io.ReadAll(c.Request().Body);return string(b)});f.Get("/bench/query",func(c flamego.Context)string{return c.Request().URL.Query().Get("seed")});f.Get("/bench/path/{id}",func(c flamego.Context)string{return c.Param("id")});f.Get("/bench/cached/plaintext",func()[]byte{return cp});f.Get("/bench/cached/query",func(c flamego.Context)string{v,ok:=cq[c.Request().URL.Query().Get("key")];if !ok{return ""};return string(v)});f.Run(3000)}
