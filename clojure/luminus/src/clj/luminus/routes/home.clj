@@ -11,8 +11,8 @@
 (defn user-page [{:keys [path-params]}] {:body (:id path-params)})
 (defn user-post [_] {:body ""})
 (defn plaintext [_] {:status 200 :headers {"Content-Type" "text/plain"} :body "Hello, World!"})
-(defn json-workload [{:keys [json-params]}]
-  {:status 200 :headers {"Content-Type" "application/json"} :body (json/generate-string json-params)})
+(defn json-workload [{:keys [body-params]}]
+  {:status 200 :headers {"Content-Type" "application/json"} :body (json/generate-string body-params)})
 (defn query-workload [{:keys [query-params]}] {:body (get query-params "seed" "")})
 (defn path-workload [{:keys [path-params]}] {:body (:id path-params)})
 (defn cached-plaintext [_] {:headers {"Content-Type" "text/plain"} :body "Hello, World!"})
