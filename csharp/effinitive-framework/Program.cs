@@ -17,7 +17,7 @@ public class GetUserEndpoint : NoRequestEndpointBase<string>
     protected override string Method => "GET";
     protected override string Route => "/user/{id}";
     protected override string ContentType => "text/plain";
-    public override ValueTask<string> HandleAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(HttpContext?.RouteValues?["id"] ?? string.Empty);
+    public override ValueTask<string> HandleAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(HttpContext?.RouteValues?["id"]?.ToString() ?? string.Empty);
 }
 
 public class CreateUserEndpoint : NoRequestEndpointBase<string>
