@@ -15,10 +15,10 @@
 - Corrected confirmed framework-specific API/contract defects during the audit:
   - Coast app initialization and middleware usage, plus all six endpoints.
   - HyperExpress v7 asynchronous server startup.
-  - Deno server adapters: Express-Deno now runs its Node-compatible listener with `deno run`; Oak-Deno exposes the Oak handler through the `deno serve` fetch contract and disables request error logging.
+  - Deno/Bun server adapters: Express-Deno now runs its Node-compatible listener with `deno run`; Oak-Deno exposes the Oak handler through the `deno serve` fetch contract; Oak-Bun awaits server startup. Both Oak variants disable framework error logging.
   - tinyhttp's cached-query miss status (a prior `res.send(404)` sent a normal response body instead of HTTP 404); Express-family misses now use an empty 404 response.
   - Missing six-workload route implementations in Athena, Grip, Marten, Lucky, router.cr, Spectre, and Spider-Gazelle.
-  - Coast route-parameter string-key handling, Pedestal query/path key variants, and explicit Luminus text response types.
+  - Coast route-parameter string-key handling and matching its displayed framework version to the pinned `0.1.0-SNAPSHOT` dependency; Pedestal query/path key variants; and explicit Luminus text response types.
   - Spider-Gazelle JSON now consumes the raw request body as IO instead of trying to parse an object into a String.
   - Drogon cache misses now return an empty 404; Oatpp response content types are explicit.
   - Empty-body 404 behavior for cached-query misses in the affected Crystal implementations.
