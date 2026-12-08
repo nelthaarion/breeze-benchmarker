@@ -10,7 +10,7 @@ end
 
 handler.add "user", ART::Route.new("/user/{id<\\d+>}", methods: "GET") do |ctx, params|
   ctx.response << params["id"].not_nil!
-  nil.to_i
+  nil
 end
 
 handler.add "new_user", ART::Route.new("/user", methods: "POST") do |ctx, _|
@@ -37,11 +37,13 @@ end
 handler.add "bench_path", ART::Route.new("/bench/path/{id}", methods: "GET") do |ctx, params|
   ctx.response.content_type = "text/plain"
   ctx.response << params["id"].not_nil!
+  nil
 end
 
 handler.add "bench_cached_plaintext", ART::Route.new("/bench/cached/plaintext", methods: "GET") do |ctx, _|
   ctx.response.content_type = "text/plain"
   ctx.response << "Hello, World!"
+  nil
 end
 
 handler.add "bench_cached_query", ART::Route.new("/bench/cached/query", methods: "GET") do |ctx, _|
