@@ -1,29 +1,4 @@
 package main
-
-import (
-	"log"
-
-	"github.com/savsgio/atreugo/v11"
-)
-
-func showEmpty(ctx *atreugo.RequestCtx) error {
-	return nil
-}
-
-func showID(ctx *atreugo.RequestCtx) error {
-	id := ctx.UserValue("id").(string)
-
-	return ctx.TextResponse(id)
-}
-
-func main() {
-	server := atreugo.New(atreugo.Config{
-		Addr: ":3000",
-	})
-
-	server.GET("/", showEmpty)
-	server.GET("/user/{id}", showID)
-	server.POST("/user", showEmpty)
-
-	log.Fatal(server.ListenAndServe())
-}
+import("log";"github.com/savsgio/atreugo/v11")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){s:=atreugo.New(atreugo.Config{Addr:":3000"});s.GET("/",func(c *atreugo.RequestCtx)error{return nil});s.GET("/user/{id}",func(c *atreugo.RequestCtx)error{return c.TextResponse(c.UserValue("id").(string))});s.POST("/user",func(c *atreugo.RequestCtx)error{return nil});s.GET("/bench/plaintext",func(c *atreugo.RequestCtx)error{return c.TextResponse("Hello, World!")});s.POST("/bench/json",func(c *atreugo.RequestCtx)error{c.SetContentType("application/json");return c.SendBytes(c.PostBody())});s.GET("/bench/query",func(c *atreugo.RequestCtx)error{return c.TextResponse(string(c.QueryArgs().Peek("seed")))});s.GET("/bench/path/{id}",func(c *atreugo.RequestCtx)error{return c.TextResponse(c.UserValue("id").(string))});s.GET("/bench/cached/plaintext",func(c *atreugo.RequestCtx)error{return c.SendBytes(cp)});s.GET("/bench/cached/query",func(c *atreugo.RequestCtx)error{v,ok:=cq[string(c.QueryArgs().Peek("key"))];if !ok{return c.NotFound()};return c.SendBytes(v)});log.Fatal(s.ListenAndServe())}
