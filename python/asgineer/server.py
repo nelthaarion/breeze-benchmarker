@@ -1,19 +1,26 @@
 import asgineer
 
+CACHED_TEXT = "Hello, World!"
+CACHED_QUERIES = {"abcdefgh": "abcdefgh", "ijklmnop": "ijklmnop", "qrstuvwx": "qrstuvwx"}
 
 @asgineer.to_asgi
 async def app(request):
-    if request.method == "GET":
-        if request.path == "/":
-            return ""
-        if request.path.startswith("/user/"):
-            return await output_second_param(request.path)
-    elif request.method == "POST":
+    path = request.path
+    method = request.method
+    if method == "GET" and path in ("/", "/bench/plaintext", "/bench/cached/plaintext"):
+        return CACHED_TEXT if path != "/" else ""
+    if method == "GET" and path == "/bench/query":
+        return request.query.get("seed", "")
+    if method == "GET" and path.startswith("/bench/path/"):
+        return path.rsplit("/", 1)[-1]
+    if method == "GET" and path == "/bench/cached/query":
+        value = CACHED_QUERIES.get(request.query.get("key", ""))
+        return (200, {}, value) if value is not None else (404, {}, "")
+    if method == "POST" and path == "/bench/json":
+        body = await request.get_body()
+        return 200, {"content-type": "application/json"}, body
+    if method == "GET" and path.startswith("/user/"):
+        return path.rsplit("/", 1)[-1]
+    if method == "POST" and path == "/user":
         return ""
-    else:
-        return 404, {}, f"404 not found {request.path}"
-
-
-async def output_second_param(path):
-    params = path.split("/")
-    return params[2]
+    return 404, {}, ""
