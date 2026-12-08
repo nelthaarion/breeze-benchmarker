@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.IO;
 using Simplify.Web;
 
 var builder = WebApplication.CreateBuilder();
@@ -29,9 +29,10 @@ app.Use(async (context, next) =>
 
     if (request.Method == "POST" && path == "/bench/json")
     {
-        using var document = await JsonDocument.ParseAsync(request.Body, cancellationToken: context.RequestAborted);
+        using var reader = new StreamReader(request.Body);
+        var body = await reader.ReadToEndAsync(context.RequestAborted);
         response.ContentType = "application/json";
-        await response.WriteAsync(document.RootElement.GetRawText(), context.RequestAborted);
+        await response.WriteAsync(body, context.RequestAborted);
         return;
     }
 
