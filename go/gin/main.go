@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -14,7 +16,7 @@ func main() {
 	r.GET("/user/:name", func(c *gin.Context) { c.Writer.Write([]byte(c.Param("name"))) })
 	r.POST("/user", func(c *gin.Context) { c.Writer.Write([]byte("")) })
 	r.GET("/bench/plaintext", func(c *gin.Context) { c.Writer.Write([]byte("Hello, World!")) })
-	r.POST("/bench/json", func(c *gin.Context) { c.Header("Content-Type", "application/json"); c.Data(200, "application/json", c.Request.BodyBytes()) })
+	r.POST("/bench/json", func(c *gin.Context) { c.Header("Content-Type", "application/json"); _, err := io.Copy(c.Writer, c.Request.Body); if err != nil { c.Status(400) } })
 	r.GET("/bench/query", func(c *gin.Context) { c.Writer.Write([]byte(c.Query("seed"))) })
 	r.GET("/bench/path/:id", func(c *gin.Context) { c.Writer.Write([]byte(c.Param("id"))) })
 	r.GET("/bench/cached/plaintext", func(c *gin.Context) { c.Writer.Write(cachedPlaintext) })
