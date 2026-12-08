@@ -17,11 +17,11 @@ async def userinfo(request):
 
 @request_response
 async def plaintext(request):
-    return Response(CACHED_TEXT)
+    return PlainTextResponse(CACHED_TEXT)
 
 @request_response
 async def json_echo(request):
-    return Response(await request.body(), media_type="application/json")
+    return PlainTextResponse(await request.body, media_type="application/json")
 
 @request_response
 async def query(request):
@@ -33,19 +33,19 @@ async def path_param(request):
 
 @request_response
 async def cached_plaintext(request):
-    return Response(CACHED_TEXT)
+    return PlainTextResponse(CACHED_TEXT)
 
 @request_response
 async def cached_query(request):
     value = CACHED_QUERIES.get(request.query_params.get("key", ""))
-    return Response(value) if value is not None else Response(b"", status_code=404)
+    return PlainTextResponse(value) if value is not None else Response(status_code=404)
 
 app = Router(
     ("/", homepage),
     ("/user/{user_id}", user),
     ("/user", userinfo),
     ("/bench/plaintext", plaintext),
-    ("/bench/json", json_echo, ["POST"]),
+    ("/bench/json", json_echo),
     ("/bench/query", query),
     ("/bench/path/{id}", path_param),
     ("/bench/cached/plaintext", cached_plaintext),
