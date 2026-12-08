@@ -1,5 +1,5 @@
 import { Application, Router } from '@oak/oak';
-const app = new Application();
+const app = new Application({ logErrors: false });
 const route = new Router();
 const cached = new Map([['abcdefgh','abcdefgh'],['ijklmnop','ijklmnop'],['qrstuvwx','qrstuvwx']]);
 route.get('/', (ctx) => { ctx.response.body = ''; });
@@ -12,4 +12,7 @@ route.get('/bench/path/:id', (ctx) => { ctx.response.body=ctx.params.id; });
 route.get('/bench/cached/plaintext', (ctx) => { ctx.response.body='Hello, World!'; });
 route.get('/bench/cached/query', (ctx) => { const v=cached.get(ctx.request.url.searchParams.get('key') ?? ''); if(v===undefined){ctx.response.status=404;ctx.response.body='';}else ctx.response.body=v; });
 app.use(route.routes());
-export default app;
+export default {
+  fetch: async (request: Request): Promise<Response> =>
+    (await app.handle(request, undefined)) ?? new Response('', { status: 404 }),
+};
