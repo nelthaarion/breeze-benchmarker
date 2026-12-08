@@ -39,7 +39,7 @@ void handleJson(scope HTTPServerRequest req, scope HTTPServerResponse res)
 
 void handleQuery(scope HTTPServerRequest req, scope HTTPServerResponse res)
 {
-    res.writeBody(req.query["seed"], "text/plain");
+    res.writeBody(req.query.get("seed", ""), "text/plain");
 }
 
 void handlePath(scope HTTPServerRequest req, scope HTTPServerResponse res)
@@ -54,7 +54,7 @@ void handleCachedPlaintext(scope HTTPServerRequest req, scope HTTPServerResponse
 
 void handleCachedQuery(scope HTTPServerRequest req, scope HTTPServerResponse res)
 {
-    auto key = req.query["key"];
+    auto key = req.query.get("key", "");
     auto value = key in cachedQueries;
     if (value is null) {
         res.writeBody("", 404, "text/plain");
