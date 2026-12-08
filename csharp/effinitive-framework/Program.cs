@@ -56,7 +56,12 @@ public class BenchCachedQueryEndpoint : NoRequestEndpointBase<string>
     public override ValueTask<string> HandleAsync(CancellationToken cancellationToken = default)
     {
         var key = HttpContext?.Request.Query["key"].ToString() ?? "";
-        return ValueTask.FromResult(Cache.TryGetValue(key, out var value) ? value : "");
+        if (!Cache.TryGetValue(key, out var value))
+        {
+            HttpContext!.Response.StatusCode = StatusCodes.Status404NotFound;
+            return ValueTask.FromResult(string.Empty);
+        }
+        return ValueTask.FromResult(value);
     }
 }
 public class BenchJsonEndpoint : NoRequestEndpointBase<string>
