@@ -1,24 +1,4 @@
 package main
-
-import (
-	"io"
-
-	"clevergo.tech/clevergo"
-)
-
-func dummy(*clevergo.Context) error {
-	return nil
-}
-
-func user(c *clevergo.Context) error {
-	io.WriteString(c.Response, c.Params.String("name"))
-	return nil
-}
-
-func main() {
-	app := clevergo.Pure()
-	app.Get("/", dummy)
-	app.Get("/user/:name", user)
-	app.Post("/user", dummy)
-	app.Run(":3000")
-}
+import("io";"net/http";"clevergo.tech/clevergo")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){a:=clevergo.Pure();a.Get("/",func(*clevergo.Context)error{return nil});a.Get("/user/:name",func(c *clevergo.Context)error{io.WriteString(c.Response,c.Params.String("name"));return nil});a.Post("/user",func(*clevergo.Context)error{return nil});a.Get("/bench/plaintext",func(c *clevergo.Context)error{io.WriteString(c.Response,"Hello, World!");return nil});a.Post("/bench/json",func(c *clevergo.Context)error{c.Response.Header().Set("Content-Type","application/json");io.Copy(c.Response,c.Request.Body);return nil});a.Get("/bench/query",func(c *clevergo.Context)error{io.WriteString(c.Response,c.Request.URL.Query().Get("seed"));return nil});a.Get("/bench/path/:id",func(c *clevergo.Context)error{io.WriteString(c.Response,c.Params.String("id"));return nil});a.Get("/bench/cached/plaintext",func(c *clevergo.Context)error{c.Response.Write(cp);return nil});a.Get("/bench/cached/query",func(c *clevergo.Context)error{v,ok:=cq[c.Request.URL.Query().Get("key")];if !ok{http.NotFound(c.Response,c.Request);return nil};c.Response.Write(v);return nil});a.Run(":3000")}
