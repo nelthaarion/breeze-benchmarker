@@ -93,8 +93,9 @@ public class BenchJson : EndpointWithoutRequest
     public override void Configure() { Post("/bench/json"); AllowAnonymous(); }
     public override async Task HandleAsync(CancellationToken ct)
     {
-        using var document = await System.Text.Json.JsonDocument.ParseAsync(HttpContext.Request.Body, cancellationToken: ct);
+        using var reader = new StreamReader(HttpContext.Request.Body);
+        var body = await reader.ReadToEndAsync(ct);
         HttpContext.Response.ContentType = "application/json";
-        await HttpContext.Response.WriteAsync(document.RootElement.GetRawText(), ct);
+        await HttpContext.Response.WriteAsync(body, ct);
     }
 }
