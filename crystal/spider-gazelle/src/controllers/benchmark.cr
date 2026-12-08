@@ -12,9 +12,9 @@ class Benchmark < Application
     "Hello, World!"
   end
 
-  @[AC::Route::POST("/json", content_type: "application/json")]
-  def json_workload(request : HTTP::Request) : String
-    request.body.try(&.gets_to_end) || "{}"
+  @[AC::Route::POST("/json", body: :body, content_type: "application/json")]
+  def json_workload(body : String) : String
+    body
   end
 
   @[AC::Route::GET("/query", content_type: "text/plain")]
@@ -33,7 +33,11 @@ class Benchmark < Application
   end
 
   @[AC::Route::GET("/cached/query", content_type: "text/plain")]
-  def cached_query(key : String) : String
-    CACHED_QUERIES[key]? || ""
+  def cached_query(key : String)
+    if value = CACHED_QUERIES[key]?
+      value
+    else
+      head :not_found
+    end
   end
 end
