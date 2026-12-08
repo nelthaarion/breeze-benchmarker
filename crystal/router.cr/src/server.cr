@@ -4,9 +4,15 @@ Log.setup(:none)
 
 require "router"
 
+CACHED_QUERIES = {
+  "abcdefgh" => "abcdefgh",
+  "ijklmnop" => "ijklmnop",
+  "qrstuvwx" => "qrstuvwx",
+}
+
 struct Server
   def draw_routes
-    get "/" do |context, params|
+    get "/" do |context, _|
       context.response.status_code = 200
       context
     end
@@ -17,8 +23,50 @@ struct Server
       context
     end
 
-    post "/user" do |context, params|
+    post "/user" do |context, _|
       context.response.status_code = 200
+      context
+    end
+
+    get "/bench/plaintext" do |context, _|
+      context.response.content_type = "text/plain"
+      context.response.print "Hello, World!"
+      context
+    end
+
+    post "/bench/json" do |context, _|
+      context.response.content_type = "application/json"
+      context.response.print context.request.body.try(&.gets_to_end) || "{}"
+      context
+    end
+
+    get "/bench/query" do |context, _|
+      context.response.content_type = "text/plain"
+      context.response.print context.request.query_params["seed"]? || ""
+      context
+    end
+
+    get "/bench/path/:id" do |context, params|
+      context.response.content_type = "text/plain"
+      context.response.print params["id"]
+      context
+    end
+
+    get "/bench/cached/plaintext" do |context, _|
+      context.response.content_type = "text/plain"
+      context.response.print "Hello, World!"
+      context
+    end
+
+    get "/bench/cached/query" do |context, _|
+      context.response.content_type = "text/plain"
+      key = context.request.query_params["key"]? || ""
+      value = CACHED_QUERIES[key]?
+      if value
+        context.response.print value
+      else
+        context.response.status_code = 404
+      end
       context
     end
   end
