@@ -1,5 +1,6 @@
 #pragma once
 #include <drogon/HttpController.h>
+#include <unordered_map>
 using namespace drogon;
 class UserCtrl : public drogon::HttpController<UserCtrl>
 {
@@ -20,4 +21,10 @@ class UserCtrl : public drogon::HttpController<UserCtrl>
                  std::string &&id);
     void addUser(const HttpRequestPtr &req,
                  std::function<void(const HttpResponsePtr &)> &&callback);
+    void plaintext(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback);
+    void jsonWorkload(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback);
+    void queryWorkload(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback);
+    void pathWorkload(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback, std::string &&id);
+    void cachedPlaintext(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback);
+    void cachedQuery(const HttpRequestPtr &req, std::function<void(const HttpResponsePtr &)> &&callback);
 };
