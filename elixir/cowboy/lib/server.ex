@@ -22,12 +22,8 @@ defmodule Server do
   end
 
   def init(%{method: "POST", path: "/bench/json"} = request, state) do
-    case :cowboy_req.read_body(request) do
-      {:ok, body, request} ->
-        reply(request, 200, body, "application/json", state)
-
-      {:more, _body, request} ->
-        reply(request, 400, "", "application/json", state)
+    case read_full_body(request) do
+      {:ok, body, request} -> reply(request, 200, body, "application/json", state)
     end
   end
 
@@ -55,6 +51,16 @@ defmodule Server do
 
   def init(request, state) do
     {:ok, :cowboy_req.reply(404, %{}, "", request), state}
+  end
+
+  defp read_full_body(request, acc \\ []) do
+    case :cowboy_req.read_body(request) do
+      {:ok, body, request} ->
+        {:ok, IO.iodata_to_binary([acc, body]), request}
+
+      {:more, body, request} ->
+        read_full_body(request, [acc, body])
+    end
   end
 
   defp reply(request, status, body, content_type, state) do
