@@ -1,4 +1,4 @@
-require "kemal"
+require "kemal"\nrequire "json"
 
 Kemal.config do |cfg|
   cfg.env = "production"
