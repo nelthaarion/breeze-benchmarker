@@ -18,5 +18,5 @@ app
   .get('/bench/query', (req, res) => res.setHeader('content-type','text/plain').send(query(req,'seed')))
   .get('/bench/path/:id', (req, res) => res.setHeader('content-type','text/plain').send(String(req.params.id)))
   .get('/bench/cached/plaintext', (_req, res) => res.setHeader('content-type','text/plain').send('Hello, World!'))
-  .get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(query(req,'key')); if (value === undefined) return res.send(404); res.setHeader('content-type','text/plain').send(value); })
+  .get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(query(req,'key')); if (value === undefined) return res.status(404).send(''); res.setHeader('content-type','text/plain').send(value); })
   .listen(3000, '0.0.0.0');
