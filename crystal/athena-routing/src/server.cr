@@ -1,6 +1,8 @@
 require "http/server"
 require "athena-routing"
 
+CACHED_QUERIES = {"abcdefgh" => "abcdefgh", "ijklmnop" => "ijklmnop", "qrstuvwx" => "qrstuvwx"}
+
 handler = ART::RoutingHandler.new
 
 handler.add "root", ART::Route.new("/", methods: "GET") do
@@ -11,6 +13,36 @@ handler.add "user", ART::Route.new("/user/{id<\\d+>}", methods: "GET") do |ctx, 
 end
 
 handler.add "new_user", ART::Route.new("/user", methods: "POST") do
+end
+
+handler.add "bench_plaintext", ART::Route.new("/bench/plaintext", methods: "GET") do |ctx, _|
+  ctx.response.content_type = "text/plain"
+  ctx.response << "Hello, World!"
+end
+
+handler.add "bench_json", ART::Route.new("/bench/json", methods: "POST") do |ctx, _|
+  ctx.response.content_type = "application/json"
+  ctx.response << (ctx.request.body.try(&.gets_to_end) || "{}")
+end
+
+handler.add "bench_query", ART::Route.new("/bench/query", methods: "GET") do |ctx, _|
+  ctx.response.content_type = "text/plain"
+  ctx.response << (ctx.request.query_params["seed"]? || "")
+end
+
+handler.add "bench_path", ART::Route.new("/bench/path/{id}", methods: "GET") do |ctx, params|
+  ctx.response.content_type = "text/plain"
+  ctx.response << params["id"].not_nil!
+end
+
+handler.add "bench_cached_plaintext", ART::Route.new("/bench/cached/plaintext", methods: "GET") do |ctx, _|
+  ctx.response.content_type = "text/plain"
+  ctx.response << "Hello, World!"
+end
+
+handler.add "bench_cached_query", ART::Route.new("/bench/cached/query", methods: "GET") do |ctx, _|
+  ctx.response.content_type = "text/plain"
+  ctx.response << (CACHED_QUERIES[ctx.request.query_params["key"]? || ""]? || "")
 end
 
 Fiber::ExecutionContext.default.resize(maximum: System.cpu_count)
