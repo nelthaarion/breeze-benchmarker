@@ -6,7 +6,7 @@ language:
       command: node app.cjs
 framework:
   website: totaljs.com
-  version: 0.0
+  version: 0.0.6
   environment:
     NODE_APP: app.cjs
 
