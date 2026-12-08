@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.IO;
 using Microsoft.AspNetCore.Mvc;
 
 namespace web;
@@ -26,8 +26,9 @@ public class Controller : ControllerBase
     [HttpPost("/bench/json")]
     public async Task<IActionResult> JsonWorkload()
     {
-        using var document = await JsonDocument.ParseAsync(Request.Body);
-        return new JsonResult(document.RootElement);
+        using var reader = new StreamReader(Request.Body);
+        var body = await reader.ReadToEndAsync();
+        return Content(body, "application/json");
     }
 
     [HttpGet("/bench/query")]
