@@ -35,6 +35,43 @@ RSpec.describe BenchmarkWorkloads do
   end
 
 
+  it 'maps all six dedicated /bench endpoints for each migrated framework in both specs modes' do
+    expected = {
+      'plaintext' => 'GET:/bench/plaintext',
+      'json' => 'POST:/bench/json',
+      'query' => 'GET:/bench/query?seed=abcdefgh',
+      'path-param' => 'GET:/bench/path/00000042',
+      'cached-plaintext' => 'GET:/bench/cached/plaintext',
+      'cached-query' => 'GET:/bench/cached/query?key=abcdefgh'
+    }
+
+    configs = Dir.glob('{javascript,clojure,cpp,crystal}/*/config.yaml')
+    migrated = configs.filter do |path|
+      config = YAML.safe_load_file(path)
+      config.dig('benchmark', 'compatibility_workloads', 'v1', 'plaintext') == expected['plaintext']
+    end
+
+    expect(migrated).not_to be_empty
+    migrated.each do |path|
+      config = YAML.safe_load_file(path)
+      expect(config.dig('benchmark', 'compatibility_workloads', 'v1')).to include(expected), path
+      expect(config.dig('benchmark', 'compatibility_workloads', 'v2')).to include(expected), path
+    end
+  end
+
+  it 'uses the JSON body script for the dedicated JSON endpoint' do
+    request = described_class.request('POST', '/bench/json', root: '.')
+    script = request[:options][request[:options].index('--script') + 1]
+    expect(script).to eq('./.load_scripts/json.lua')
+  end
+
+  it 'uses a changing eight-digit path parameter for the dedicated path workload' do
+    request = described_class.request('GET', '/bench/path/00000042', root: '.')
+    script = request[:options][request[:options].index('--script') + 1]
+    expect(script).to eq('./.load_scripts/path_param.lua')
+    expect(File.file?(script)).to be(true)
+  end
+
   it 'provides the load script for the v1 POST /user workload' do
     request = described_class.request('POST', '/user', root: '.')
     script = request[:options][request[:options].index('--script') + 1]
