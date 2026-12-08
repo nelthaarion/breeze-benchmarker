@@ -3,7 +3,7 @@ package controllers
 import (
  "io"
  "net/http"
- "github.com/goravel/framework/contracts/http"
+ httpcontract "github.com/goravel/framework/contracts/http"
 )
 
 type ApiController struct{}
@@ -11,7 +11,7 @@ func NewApiController()*ApiController{return &ApiController{}}
 var cachedPlaintext=[]byte("Hello, World!")
 var cachedQueries=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
 
-func (r *ApiController) Index(ctx http.Context) http.Response{return ctx.Response().Success().String("")}
+func (r *ApiController) Index(ctx httpcontract.Context) httpcontract.Response{return ctx.Response().Success().String("")}
 func (r *ApiController) ShowUser(ctx http.Context) http.Response{return ctx.Response().Success().String(ctx.Request().Route("id"))}
 func (r *ApiController) CreateUser(ctx http.Context) http.Response{return ctx.Response().Success().String("")}
 func (r *ApiController) Plaintext(ctx http.Context) http.Response{return ctx.Response().Success().Data(http.StatusOK,"text/plain; charset=utf-8",cachedPlaintext)}
