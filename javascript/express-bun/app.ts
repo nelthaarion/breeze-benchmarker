@@ -1,19 +1,14 @@
 import express from 'express';
-
 const app = express();
-app.set('etag', false);
-app.set('x-powered-by', false);
-
-app.get('/', (req, res) => {
-  res.send('');
-});
-
-app.get('/user/:id', (req, res) => {
-  res.send(req.params.id);
-});
-
-app.post('/user', (req, res) => {
-  res.send('');
-});
-
-app.listen(3000);
+const cached = new Map([['abcdefgh','abcdefgh'],['ijklmnop','ijklmnop'],['qrstuvwx','qrstuvwx']]);
+app.disable('etag'); app.disable('x-powered-by'); app.use(express.json());
+app.get('/',(_req,res)=>res.send(''));
+app.get('/user/:id',(req,res)=>res.send(req.params.id));
+app.post('/user',(_req,res)=>res.send(''));
+app.get('/bench/plaintext',(_req,res)=>res.type('text/plain').send('Hello, World!'));
+app.post('/bench/json',(req,res)=>res.type('application/json').send(JSON.stringify(req.body ?? {})));
+app.get('/bench/query',(req,res)=>res.type('text/plain').send(String(req.query.seed ?? '')));
+app.get('/bench/path/:id',(req,res)=>res.type('text/plain').send(req.params.id));
+app.get('/bench/cached/plaintext',(_req,res)=>res.type('text/plain').send('Hello, World!'));
+app.get('/bench/cached/query',(req,res)=>{const v=cached.get(String(req.query.key ?? ''));if(v===undefined)return res.sendStatus(404);res.type('text/plain').send(v);});
+app.listen(3000,'0.0.0.0');
