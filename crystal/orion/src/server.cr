@@ -43,7 +43,11 @@ router MyApplication do
   get "/bench/cached/query", ->(context : Context) do
     context.response.content_type = "text/plain"
     key = context.request.query_params["key"]? || ""
-    context.response.print CACHED_QUERIES[key]? || ""
+    if value = CACHED_QUERIES[key]?
+      context.response.print value
+    else
+      context.response.status_code = 404
+    end
   end
 end
 
