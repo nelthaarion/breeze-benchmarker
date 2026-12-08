@@ -2,7 +2,7 @@ module app;
 
 import serverino;
 import std.datetime: seconds;
-import std.algorithm: startsWith, max;
+import std.algorithm: startsWith, max, canFind;
 import std.parallelism: totalCPUs;
 
 mixin ServerinoMain;
