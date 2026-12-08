@@ -16,9 +16,33 @@ module Bench
     end
   end
 
+  class WorkloadAPI < Grape::API
+    get "/bench/plaintext" do
+      header "Content-Type", "text/plain"
+      "Hello, World!"
+    end
+    post "/bench/json" do
+      header "Content-Type", "application/json"
+      env["rack.input"].read
+    end
+    get "/bench/query" do
+      params[:seed].to_s
+    end
+    get "/bench/path/:id" do
+      params[:id]
+    end
+    get "/bench/cached/plaintext" do
+      "Hello, World!"
+    end
+    get "/bench/cached/query" do
+      params[:key] == "abcdefgh" ? "abcdefgh" : ""
+    end
+  end
+
   class API < Grape::API
     mount ::Bench::BaseAPI
     mount ::Bench::UserAPI
+    mount ::Bench::WorkloadAPI
   end
 end
 
