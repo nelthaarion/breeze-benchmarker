@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.IO;
 using EffinitiveFramework.Core;
 
 var app = EffinitiveApp.Create().UsePort(3000).MapEndpoints().Build();
@@ -69,7 +69,7 @@ public class BenchJsonEndpoint : NoRequestEndpointBase<string>
     protected override string Method => "POST"; protected override string Route => "/bench/json"; protected override string ContentType => "application/json";
     public override async ValueTask<string> HandleAsync(CancellationToken cancellationToken = default)
     {
-        using var document = await JsonDocument.ParseAsync(HttpContext!.Request.Body, cancellationToken: cancellationToken);
-        return document.RootElement.GetRawText();
+        using var reader = new StreamReader(HttpContext!.Request.Body);
+        return await reader.ReadToEndAsync(cancellationToken);
     }
 }
