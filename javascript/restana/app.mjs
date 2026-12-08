@@ -9,7 +9,7 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 function query(req, key) { return new URL(req.url, 'http://localhost').searchParams.get(key) ?? ''; }
-service.get('/', (_req, res) => res.send(200, ''));
+service.get('/', (_req, res) => res.send('', 200));
 service.get('/user/:id', (req, res) => res.send(req.params.id));
 service.post('/user', (_req, res) => res.send(200, ''));
 service.get('/bench/plaintext', (_req, res) => res.send('Hello, World!', 200, {'content-type':'text/plain'}));
