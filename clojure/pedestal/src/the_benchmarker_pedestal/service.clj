@@ -6,7 +6,10 @@
 (defn success-response [body] {:status 200 :headers {"content-type" "text/plain"} :body body})
 (defn user [_] empty-response)
 (defn home-page [_] empty-response)
-(defn get-user [request] (success-response (-> request :path-params :id)))
+(defn get-user [request]
+  (success-response (or (get-in request [:path-params :id])
+                        (get-in request [:path-params "id"])
+                        "")))
 (def cached-queries {"abcdefgh" "abcdefgh" "ijklmnop" "ijklmnop" "qrstuvwx" "qrstuvwx"})
 (defn plaintext [_] (success-response "Hello, World!"))
 (defn request-body-string [body]
@@ -18,13 +21,21 @@
 (defn json-workload [request]
   {:status 200 :headers {"content-type" "application/json"}
    :body (request-body-string (:body request))})
-(defn query-workload [request] (success-response (get-in request [:query-params :seed] "")))
-(defn path-workload [request] (success-response (get-in request [:path-params :id] "")))
+(defn query-workload [request]
+  (success-response (or (get-in request [:query-params "seed"])
+                        (get-in request [:query-params :seed])
+                        "")))
+(defn path-workload [request]
+  (success-response (or (get-in request [:path-params :id])
+                        (get-in request [:path-params "id"])
+                        "")))
 (defn cached-plaintext [_] (success-response "Hello, World!"))
 (defn cached-query [request]
-  (if-let [value (get cached-queries (get-in request [:query-params :key]))]
-    (success-response value)
-    {:status 404 :headers {"content-type" "text/plain"} :body ""}))
+  (let [key (or (get-in request [:query-params "key"])
+                (get-in request [:query-params :key]))]
+    (if-let [value (get cached-queries key)]
+      (success-response value)
+      {:status 404 :headers {"content-type" "text/plain"} :body ""})))
 
 (def common-interceptors [(body-params/body-params) http/html-body])
 (def routes
