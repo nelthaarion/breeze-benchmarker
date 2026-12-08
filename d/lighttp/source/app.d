@@ -9,21 +9,72 @@ void main(string[] args) {
 
 final class Router
 {
-    // GET /
-    @Get("") get(ServerResponse response) {
+    private immutable string[string] cachedQueries = [
+        "abcdefgh": "abcdefgh",
+        "ijklmnop": "ijklmnop",
+        "qrstuvwx": "qrstuvwx"
+    ];
+
+    @Get("")
+    get(ServerResponse response) {
         response.headers["Content-Type"] = "text/plain";
         response.body = "";
     }
 
-    // GET /user/100 => id = "100"
-    @Get("user", "([0-9]+)") getUser(ServerResponse response, string userId) {
+    @Get("user", "([0-9]+)")
+    getUser(ServerResponse response, string userId) {
         response.headers["Content-Type"] = "text/plain";
         response.body = userId;
     }
 
-    // POST /user
-    @Post("user") post(ServerResponse response) {
+    @Post("user")
+    post(ServerResponse response) {
         response.headers["Content-Type"] = "text/plain";
         response.body = "";
+    }
+
+    @Get("bench/plaintext")
+    plaintext(ServerResponse response) {
+        response.contentType = "text/plain";
+        response.body = "Hello, World!";
+    }
+
+    @Post("bench/json")
+    json(ServerRequest request, ServerResponse response) {
+        response.contentType = "application/json";
+        response.body = request.body_;
+    }
+
+    @Get("bench/query")
+    query(ServerRequest request, ServerResponse response) {
+        response.contentType = "text/plain";
+        response.body = request.url.queryParams.get("seed", "");
+    }
+
+    @Get("bench/path", "([^/]+)")
+    path(ServerResponse response, string id) {
+        response.contentType = "text/plain";
+        response.body = id;
+    }
+
+    @Get("bench/cached/plaintext")
+    cachedPlaintext(ServerResponse response) {
+        response.contentType = "text/plain";
+        response.body = "Hello, World!";
+    }
+
+    @Get("bench/cached/query")
+    cachedQuery(ServerRequest request, ServerResponse response) {
+        auto key = request.url.queryParams.get("key", "");
+        auto value = key in cachedQueries;
+        if (value is null) {
+            response.status = StatusCodes.notFound;
+            response.contentType = "text/plain";
+            response.body = "";
+            return;
+        }
+
+        response.contentType = "text/plain";
+        response.body = *value;
     }
 }
