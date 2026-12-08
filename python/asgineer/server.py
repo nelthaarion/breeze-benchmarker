@@ -10,11 +10,11 @@ async def app(request):
     if method == "GET" and path in ("/", "/bench/plaintext", "/bench/cached/plaintext"):
         return CACHED_TEXT if path != "/" else ""
     if method == "GET" and path == "/bench/query":
-        return request.query.get("seed", "")
+        return request.querydict.get("seed", "")
     if method == "GET" and path.startswith("/bench/path/"):
         return path.rsplit("/", 1)[-1]
     if method == "GET" and path == "/bench/cached/query":
-        value = CACHED_QUERIES.get(request.query.get("key", ""))
+        value = CACHED_QUERIES.get(request.querydict.get("key", ""))
         return (200, {}, value) if value is not None else (404, {}, "")
     if method == "POST" and path == "/bench/json":
         body = await request.get_body()
