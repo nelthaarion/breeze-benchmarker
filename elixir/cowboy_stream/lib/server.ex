@@ -34,7 +34,11 @@ defmodule Server do
   end
 
   def init(_stream_id, %{method: "GET", path: "/bench/path/" <> id}, _opts) do
-    {response(id, "text/plain"), %{}}
+    if id != "" and not String.contains?(id, "/") do
+      {response(id, "text/plain"), %{}}
+    else
+      {response("", "text/plain", 404), %{}}
+    end
   end
 
   def init(_stream_id, %{method: "GET", path: "/bench/cached/plaintext"}, _opts) do
