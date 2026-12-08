@@ -23,7 +23,7 @@ let cachedQuery : HttpHandler = fun ctx ->
     let key = ctx.Request.Query["key"].ToString()
     match cachedQueries.TryGetValue key with
     | true, value -> text value ctx
-    | _ -> Response.withStatusCode 404 (text "") ctx
+    | _ -> (Response.withStatusCode 404 >> text "") ctx
 
 [<EntryPoint>]
 let main args =
