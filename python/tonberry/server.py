@@ -36,11 +36,11 @@ class Root:
     async def index(self) -> TextPlain:
         return ""
 
-    @expose.post
+    @expose.post("user")
     async def user(self) -> TextPlain:
         return ""
 
-    @expose.get
+    @expose.get("user/{user_id}")
     async def user_by_id(self, user_id: int) -> TextPlain:
         return str(user_id)
 
