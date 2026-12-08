@@ -1,4 +1,5 @@
 #include <cwist/app.h>
+#include <cwist/core/mem/gc.h>
 #include <cwist/net/http/query.h>
 #include <string.h>
 static const char *cached_queries[] = {"abcdefgh", "ijklmnop", "qrstuvwx"};
