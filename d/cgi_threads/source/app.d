@@ -46,7 +46,12 @@ void handler(Cgi cgi) {
             return;
         case "/bench/cached/query":
             auto key = "key" in cgi.get;
-            auto value = key is null ? null : *key in cachedQueries;
+            if (key is null) {
+                cgi.setResponseStatus("404 Not Found");
+                cgi.write("", true);
+                return;
+            }
+            auto value = *key in cachedQueries;
             if (value is null) {
                 cgi.setResponseStatus("404 Not Found");
                 cgi.write("", true);
