@@ -24,7 +24,7 @@ app.Post("/bench/json", static ctx =>
 {
     using var document = JsonDocument.Parse(ctx.Body.ToArray());
     ctx.SetContentType("application/json"u8);
-    ctx.Write(Encoding.UTF8.GetBytes(document.RootElement.GetRawText()));
+    ctx.Write(document.RootElement.GetRawText());
 });
 
 app.Get("/bench/query", static ctx =>
