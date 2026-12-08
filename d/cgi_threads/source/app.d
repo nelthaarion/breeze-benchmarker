@@ -79,5 +79,5 @@ void handler(Cgi cgi) {
 
 void main() {
     auto server = RequestServer(3000);
-    server.serve!handler;
+    server.serve!handler();
 }
