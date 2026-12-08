@@ -18,9 +18,6 @@ class AppRouter extends Router {
     Route.get('/bench/plaintext', (DoxRequest req) =>
         response('Hello, World!').contentType(ContentType.text));
 
-    Route.post('/bench/json', (DoxRequest req) =>
-        response(req.body).contentType(ContentType.json));
-
     Route.get('/bench/query', (DoxRequest req) =>
         response(req.query['seed']?.toString() ?? '')
             .contentType(ContentType.text));
@@ -40,6 +37,19 @@ class AppRouter extends Router {
 }
 
 Future<void> main() async {
+  Route.mount('/bench/json', (HttpRequest request) async {
+    final response = request.response;
+    if (request.method != 'POST' || request.uri.path != '/bench/json') {
+      response.statusCode = HttpStatus.notFound;
+    } else {
+      response.headers.contentType = ContentType.json;
+      await for (final chunk in request) {
+        response.add(chunk);
+      }
+    }
+    await response.close();
+  });
+
   Dox().initialize(AppConfig(
     appKey: 'benchmarkbenchmarkbenchmark12345',
     serverPort: 3000,
