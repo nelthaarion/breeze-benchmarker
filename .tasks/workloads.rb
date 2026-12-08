@@ -12,7 +12,7 @@ module BenchmarkWorkloads
   ROUTES_BY_SCRIPT = {
     'default.lua' => [['GET', '/'], ['GET', '/user/00000042']],
     'json.lua' => [['POST', '/bench/json']],
-    'path_param.lua' => [['GET', %r{\\A/bench/path/\\d{8}\\z}]],
+    'path_param.lua' => [['GET', %r{\A/bench/path/\d{8}\z}]],
     'user_post.lua' => [['POST', '/user']],
     'user_id.lua' => [['GET', %r{\A/user/[^/]+\z}]],
     'serialization.lua' => [['GET', '/serialization']],
