@@ -1,15 +1,13 @@
 import fast from 'https://deno.land/x/fast@6.0.0-alpha.1/mod.ts';
-
-// Create the Fast app
+const cached = new Map([['abcdefgh','abcdefgh'],['ijklmnop','ijklmnop'],['qrstuvwx','qrstuvwx']]);
 const app = fast();
-
-// Define routes
 app.get('/', () => new Response(''));
-
 app.post('/user', () => new Response(''));
-
-app.get('/user/:id', (req) => {
-  return new Response(req.params.id);
-});
-
+app.get('/user/:id', (req) => new Response(req.params.id));
+app.get('/bench/plaintext', () => new Response('Hello, World!', {headers:{'content-type':'text/plain'}}));
+app.post('/bench/json', async (req) => new Response(JSON.stringify(await req.json().catch(()=>({}))), {headers:{'content-type':'application/json'}}));
+app.get('/bench/query', (req) => new Response(new URL(req.url).searchParams.get('seed') ?? ''));
+app.get('/bench/path/:id', (req) => new Response(req.params.id));
+app.get('/bench/cached/plaintext', () => new Response('Hello, World!'));
+app.get('/bench/cached/query', (req) => {const v=cached.get(new URL(req.url).searchParams.get('key') ?? '');return v===undefined?new Response('',{status:404}):new Response(v);});
 export default { fetch: app.handle };
