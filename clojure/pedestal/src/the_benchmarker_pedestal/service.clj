@@ -1,7 +1,6 @@
 (ns the-benchmarker-pedestal.service
   (:require [io.pedestal.http :as http]
-            [io.pedestal.http.body-params :as body-params]
-            [cheshire.core :as json]))
+            [io.pedestal.http.body-params :as body-params]))
 
 (def empty-response {:status 200 :headers {"content-type" "text/plain"} :body ""})
 (defn success-response [body] {:status 200 :headers {"content-type" "text/plain"} :body body})
@@ -12,7 +11,7 @@
 (defn plaintext [_] (success-response "Hello, World!"))
 (defn json-workload [request]
   {:status 200 :headers {"content-type" "application/json"}
-   :body (json/generate-string (:json-params request))})
+   :body (slurp (:body request))})
 (defn query-workload [request] (success-response (get-in request [:query-params :seed] "")))
 (defn path-workload [request] (success-response (get-in request [:path-params :id] "")))
 (defn cached-plaintext [_] (success-response "Hello, World!"))
@@ -27,7 +26,7 @@
     ["/user" :post (conj common-interceptors `user)]
     ["/user/:id" :get (conj common-interceptors `get-user)]
     ["/bench/plaintext" :get (conj common-interceptors `plaintext)]
-    ["/bench/json" :post (conj [(body-params/body-params {:json-options {:key-fn keyword}})] `json-workload)]
+    ["/bench/json" :post [`json-workload]]
     ["/bench/query" :get (conj common-interceptors `query-workload)]
     ["/bench/path/:id" :get (conj common-interceptors `path-workload)]
     ["/bench/cached/plaintext" :get (conj common-interceptors `cached-plaintext)]
