@@ -15,8 +15,12 @@
 - Corrected confirmed framework-specific API/contract defects during the audit:
   - Coast app initialization and middleware usage, plus all six endpoints.
   - HyperExpress v7 asynchronous server startup.
-  - tinyhttp's cached-query miss status (a prior `res.send(404)` sent a normal response body instead of HTTP 404).
+  - Deno server adapters: Express-Deno now runs its Node-compatible listener with `deno run`; Oak-Deno exposes the Oak handler through the `deno serve` fetch contract and disables request error logging.
+  - tinyhttp's cached-query miss status (a prior `res.send(404)` sent a normal response body instead of HTTP 404); Express-family misses now use an empty 404 response.
   - Missing six-workload route implementations in Athena, Grip, Marten, Lucky, router.cr, Spectre, and Spider-Gazelle.
+  - Coast route-parameter string-key handling, Pedestal query/path key variants, and explicit Luminus text response types.
+  - Spider-Gazelle JSON now consumes the raw request body as IO instead of trying to parse an object into a String.
+  - Drogon cache misses now return an empty 404; Oatpp response content types are explicit.
   - Empty-body 404 behavior for cached-query misses in the affected Crystal implementations.
   - Athena's configured version to match its pinned shard version.
 - README documentation now distinguishes the 49 migrated configs from the remaining repository archive; the six custom routes are not described as aliases of the old root/serialization endpoints.
@@ -24,7 +28,7 @@
 ## Validation status
 
 - Static source and upstream API review was performed for the changed framework adapters and the benchmark workload/configuration path.
-- RSpec coverage was added for all six compatibility mappings and for the JSON/path-parameter load scripts. These newly added tests have **not yet been executed**.
+- RSpec coverage was added for all six compatibility mappings and for the JSON/path-parameter load scripts. The Ruby syntax of the new runner, workload helper, and load-script selection logic was checked; the full RSpec suite and runtime workload checks have **not yet been executed**.
 - The framework applications changed in this audit have **not yet been compiled or run** in their respective runtimes. Treat the changes as code-reviewed, not runtime-verified.
 - Full Docker + Zrk + PowerJoular integration has not been executed in this environment because it does not have the user's Docker daemon, installed Zrk binary, or host PowerJoular sensors.
 
