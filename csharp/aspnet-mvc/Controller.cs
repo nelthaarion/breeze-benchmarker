@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
 namespace web;
@@ -5,21 +6,40 @@ namespace web;
 [ApiController]
 public class Controller : ControllerBase
 {
-    [HttpGet("/")]
-    public IActionResult GetHome()
+    private static readonly IReadOnlyDictionary<string, string> CachedQueries = new Dictionary<string, string>
     {
-        return Ok("");
-    }
+        ["abcdefgh"] = "abcdefgh", ["ijklmnop"] = "ijklmnop", ["qrstuvwx"] = "qrstuvwx"
+    };
+
+    [HttpGet("/")]
+    public IActionResult GetHome() => Ok("");
 
     [HttpGet("/user/{id}")]
-    public IActionResult GetUserById(string id)
-    {
-        return Ok(id);
-    }
+    public IActionResult GetUserById(string id) => Content(id, "text/plain");
 
     [HttpPost("/user")]
-    public IActionResult GetUser()
+    public IActionResult GetUser() => Ok("");
+
+    [HttpGet("/bench/plaintext")]
+    public IActionResult Plaintext() => Content("Hello, World!", "text/plain");
+
+    [HttpPost("/bench/json")]
+    public async Task<IActionResult> JsonWorkload()
     {
-        return Ok("");
+        using var document = await JsonDocument.ParseAsync(Request.Body);
+        return new JsonResult(document.RootElement);
     }
+
+    [HttpGet("/bench/query")]
+    public IActionResult QueryWorkload([FromQuery] string seed) => Content(seed ?? "", "text/plain");
+
+    [HttpGet("/bench/path/{id}")]
+    public IActionResult PathWorkload(string id) => Content(id, "text/plain");
+
+    [HttpGet("/bench/cached/plaintext")]
+    public IActionResult CachedPlaintext() => Content("Hello, World!", "text/plain");
+
+    [HttpGet("/bench/cached/query")]
+    public IActionResult CachedQuery([FromQuery] string key) =>
+        CachedQueries.TryGetValue(key ?? "", out var value) ? Content(value, "text/plain") : NotFound();
 }
