@@ -4,7 +4,7 @@ async function readJson(req) { const chunks=[]; for await(const chunk of req) ch
 polkadot(async (req,res) => {
   const url = new URL(req.url, 'http://localhost');
   if (req.method==='GET' && url.pathname==='/') return res.end('');
-  if (req.method==='GET' && /^\/user\/[0-9]+$/i.test(url.pathname)) return res.end(url.pathname.slice(6));
+  if (req.method==='GET' && /^\/user\/[^/]+$/i.test(url.pathname)) return res.end(decodeURIComponent(url.pathname.slice(6)));
   if (req.method==='POST' && url.pathname==='/user') return res.end('');
   if (req.method==='GET' && url.pathname==='/bench/plaintext') {res.setHeader('content-type','text/plain');return res.end('Hello, World!');}
   if (req.method==='POST' && url.pathname==='/bench/json') {res.setHeader('content-type','application/json');return res.end(await readJson(req));}
