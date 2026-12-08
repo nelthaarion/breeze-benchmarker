@@ -21,7 +21,7 @@
   (text-response ""))
 
 (defn user [request]
-  (text-response (get-in request [:params :id] "")))
+  (text-response (get-in request [:params "id"] "")))
 
 (defn post-user [_]
   (text-response ""))
