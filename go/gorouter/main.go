@@ -1,32 +1,5 @@
 package main
-
-import (
-	"net/http"
-
-	"github.com/vardius/gorouter/v4"
-	"github.com/vardius/gorouter/v4/context"
-)
-
-func index(w http.ResponseWriter, r *http.Request) {
-	w.Write([]byte(""))
-}
-
-func user(w http.ResponseWriter, r *http.Request) {
-	w.Write([]byte(""))
-}
-
-func userID(w http.ResponseWriter, r *http.Request) {
-	params, _ := context.Parameters(r.Context())
-	id := params.Value("id")
-	w.Write([]byte(id))
-}
-
-func main() {
-	router := gorouter.New()
-
-	router.GET("/", http.HandlerFunc(index))
-	router.GET("/user/{id:[0-9]+}", http.HandlerFunc(userID))
-	router.POST("/user", http.HandlerFunc(user))
-
-	http.ListenAndServe(":3000", router)
-}
+import("io";"net/http";"github.com/vardius/gorouter/v4";"github.com/vardius/gorouter/v4/context")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){r:=gorouter.New();add:=func(m,p string,h http.HandlerFunc){r.Handle(m,p,h)}
+add("GET","/",func(w http.ResponseWriter,q *http.Request){w.Write([]byte(""))});add("GET","/user/{id:[0-9]+}",func(w http.ResponseWriter,q *http.Request){p,_:=context.Parameters(q.Context());io.WriteString(w,p.Value("id"))});add("POST","/user",func(w http.ResponseWriter,q *http.Request){w.Write([]byte(""))});add("GET","/bench/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write([]byte("Hello, World!"))});add("POST","/bench/json",func(w http.ResponseWriter,q *http.Request){w.Header().Set("Content-Type","application/json");io.Copy(w,q.Body)});add("GET","/bench/query",func(w http.ResponseWriter,q *http.Request){io.WriteString(w,q.URL.Query().Get("seed"))});add("GET","/bench/path/{id:[0-9]+}",func(w http.ResponseWriter,q *http.Request){p,_:=context.Parameters(q.Context());io.WriteString(w,p.Value("id"))});add("GET","/bench/cached/plaintext",func(w http.ResponseWriter,q *http.Request){w.Write(cp)});add("GET","/bench/cached/query",func(w http.ResponseWriter,q *http.Request){v,ok:=cq[q.URL.Query().Get("key")];if !ok{http.NotFound(w,q);return};w.Write(v)});http.ListenAndServe(":3000",r)}
