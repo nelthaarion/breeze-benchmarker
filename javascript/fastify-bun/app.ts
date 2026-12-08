@@ -1,16 +1,13 @@
 import fastify from 'fastify';
-const app = fastify();
-
-app.get('/', function (request, reply) {
-  reply.send();
-});
-
-app.get('/user/:id', function (request, reply) {
-  reply.send(request.params.id);
-});
-
-app.post('/user', function (request, reply) {
-  reply.send();
-});
-
-app.listen({ port: 3000, host: '0.0.0.0' }, function () {});
+const app=fastify();
+const cached=new Map([['abcdefgh','abcdefgh'],['ijklmnop','ijklmnop'],['qrstuvwx','qrstuvwx']]);
+app.get('/',async()=> '');
+app.get('/user/:id',async(req)=>req.params.id);
+app.post('/user',async()=> '');
+app.get('/bench/plaintext',async(_req,reply)=>reply.type('text/plain').send('Hello, World!'));
+app.post('/bench/json',async(req,reply)=>reply.type('application/json').send(req.body ?? {}));
+app.get('/bench/query',async(req,reply)=>reply.type('text/plain').send(String(req.query.seed ?? '')));
+app.get('/bench/path/:id',async(req,reply)=>reply.type('text/plain').send(req.params.id));
+app.get('/bench/cached/plaintext',async(_req,reply)=>reply.type('text/plain').send('Hello, World!'));
+app.get('/bench/cached/query',async(req,reply)=>{const v=cached.get(String(req.query.key ?? ''));if(v===undefined)return reply.code(404).send('');return reply.type('text/plain').send(v);});
+app.listen({port:3000,host:'0.0.0.0'}).catch((e)=>{app.log.error(e);process.exit(1);});
