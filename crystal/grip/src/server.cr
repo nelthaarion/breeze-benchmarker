@@ -1,5 +1,11 @@
 require "grip"
 
+CACHED_QUERIES = {
+  "abcdefgh" => "abcdefgh",
+  "ijklmnop" => "ijklmnop",
+  "qrstuvwx" => "qrstuvwx",
+}
+
 class IndexController
   include Grip::Controllers::HTTP
 
@@ -21,6 +27,60 @@ class UserController
   end
 end
 
+class BenchmarkPlaintextController
+  include Grip::Controllers::HTTP
+
+  def get(context : Context) : Context
+    context.text("Hello, World!").halt
+  end
+end
+
+class BenchmarkJSONController
+  include Grip::Controllers::HTTP
+
+  def post(context : Context) : Context
+    body = context.request.body.try(&.gets_to_end) || "{}"
+    context.put_resp_header("Content-Type", "application/json").send_resp(body).halt
+  end
+end
+
+class BenchmarkQueryController
+  include Grip::Controllers::HTTP
+
+  def get(context : Context) : Context
+    context.text(context.fetch_query_params["seed"]? || "").halt
+  end
+end
+
+class BenchmarkPathController
+  include Grip::Controllers::HTTP
+
+  def get(context : Context) : Context
+    context.text(context.fetch_path_params["id"]).halt
+  end
+end
+
+class BenchmarkCachedPlaintextController
+  include Grip::Controllers::HTTP
+
+  def get(context : Context) : Context
+    context.text("Hello, World!").halt
+  end
+end
+
+class BenchmarkCachedQueryController
+  include Grip::Controllers::HTTP
+
+  def get(context : Context) : Context
+    key = context.fetch_query_params["key"]? || ""
+    if value = CACHED_QUERIES[key]?
+      context.text(value).halt
+    else
+      context.put_status(404).text("").halt
+    end
+  end
+end
+
 class Application
   include Grip::Application
 
@@ -33,6 +93,13 @@ class Application
 
     get "/user/:id", UserController
     post "/user", UserController
+
+    get "/bench/plaintext", BenchmarkPlaintextController
+    post "/bench/json", BenchmarkJSONController
+    get "/bench/query", BenchmarkQueryController
+    get "/bench/path/:id", BenchmarkPathController
+    get "/bench/cached/plaintext", BenchmarkCachedPlaintextController
+    get "/bench/cached/query", BenchmarkCachedQueryController
   end
 end
 
