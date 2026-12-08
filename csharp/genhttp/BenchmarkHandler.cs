@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 
 using GenHTTP.Api.Content;
 using GenHTTP.Api.Infrastructure;
@@ -43,8 +42,7 @@ internal sealed class BenchmarkHandler : IHandler
                 return Reply(request, EmptyContent, ContentType.ApplicationJson, ResponseStatus.BadRequest);
 
             var memory = await body.AsMemoryAsync();
-            using var document = JsonDocument.Parse(memory);
-            return Reply(request, Encoding.UTF8.GetBytes(document.RootElement.GetRawText()), ContentType.ApplicationJson);
+            return Reply(request, memory, ContentType.ApplicationJson);
         }
 
         if (method == RequestMethod.Get && path == "/bench/query")
