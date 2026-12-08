@@ -30,14 +30,11 @@ defmodule Server do
   end
 
   post "/bench/json" do
-    case Plug.Conn.read_body(conn) do
+    case read_full_body(conn) do
       {:ok, body, conn} ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
         |> send_resp(200, body)
-
-      {:more, _body, conn} ->
-        send_resp(conn, 400, "")
     end
   end
 
