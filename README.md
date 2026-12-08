@@ -110,28 +110,26 @@ config.yaml                  # provider and global settings
                              # framework version, files, command, and overrides
 ```
 
-### Additional named workloads and PowerJoular energy
+### Six dedicated workloads and PowerJoular energy
 
-The runner preserves the selected upstream v1/v2 workloads and adds six named
-compatibility measurements by reusing existing application routes. For v2 the
-mapping is:
+The runner keeps the official v1/v2 correctness-contract workloads and adds six
+separate measurements through dedicated `/bench` routes. In this branch, all
+49 modified framework configs across JavaScript, Clojure, C++, and Crystal
+override both compatibility maps (`v1` and `v2`) to these endpoints:
 
-| Workload name | Existing route used | Notes |
+| Workload | Request | Expected behavior |
 |:--|:--|:--|
-| `plaintext` | `GET /` | Existing root route returns an empty body. |
-| `json` | `POST /deserialization` | Existing JSON body parsing and JSON response. |
-| `query` | `GET /serialization?seed=...` | Existing seed query and JSON serialization. |
-| `path-param` | `GET /user/:id` | Existing dynamic route and parameter extraction. |
-| `cached-plaintext` | `GET /` | Route-only counterpart; no cache is added. |
-| `cached-query` | `GET /serialization?seed=...` | Route-only counterpart; no cache is added. |
+| `plaintext` | `GET /bench/plaintext` | Return `Hello, World!` as plain text. |
+| `json` | `POST /bench/json` | Parse and echo the JSON request body as JSON. |
+| `query` | `GET /bench/query?seed=abcdefgh` | Extract and return the `seed` query value as plain text. |
+| `path-param` | `GET /bench/path/00000042` | Extract and return the path parameter as plain text. The load script varies the eight-digit ID. |
+| `cached-plaintext` | `GET /bench/cached/plaintext` | Return a process-resident constant string; no database or external cache. |
+| `cached-query` | `GET /bench/cached/query?key=abcdefgh` | Look up the key in an in-memory map; no database or external cache. |
 
-No framework application route is renamed or replaced. These are additional
-benchmark labels, not new handlers. The `cached-*` labels do not measure a real
-in-memory cache, and `plaintext` reuses the upstream empty-body root route; the
-mapping is deliberately explicit so those results are not mistaken for a
-separate cache or non-empty plaintext implementation. V1 configs list all six
-names, but JSON/query aliases are `null` because the v1 contract has no matching
-JSON or query route; only supported v1 counterparts are executed.
+These routes are additional to the official contract routes; they do not replace
+or rename them. The runner collects the contract workloads and the six named
+workloads separately. Each named workload has its own result file and energy
+measurement at every configured concurrency level.
 
 The default concurrency matrix is `128,256,512`. Override it with
 `CONCURRENCIES=...` when generating Makefiles.
@@ -349,17 +347,17 @@ The default concurrency matrix is `128,256,512`. Existing `.results` directories
 are preserved by `run.sh`; a repeated workload's previous PowerJoular directory
 is moved into `powerjoular/archive/` before the new result is written.
 
-### Workload coverage caveat
+### Workload coverage outside the migrated set
 
-The six named workload classes (`plaintext`, `json`, `query`, `path-param`,
-`cached-plaintext`, `cached-query`) are only mapped to concrete routes for the
-v2 compatibility contract. Most framework configs in this archive select
-`specs: v1`; their v1 compatibility map intentionally has `json`, `query`, and
-`cached-query` unset. Those workloads cannot be honestly benchmarked as JSON,
-query, or cached-query without adding the corresponding handlers to those
-framework applications. The harness must not silently relabel unrelated v1
-routes as those workload classes. In particular, `go/breeze/config.yaml` selects
-v1 and its current `main.go` does not implement the v2 serialization /
-deserialization handlers. This patch does not change framework application
-routes; complete six-class coverage across v1 frameworks requires a separate
-route-implementation change.
+The six dedicated `/bench` endpoints are implemented and mapped for the 49
+framework configs changed in this branch. Those configs keep their selected
+`specs: v1` correctness contract while overriding both compatibility maps to
+run the six new measurements independently.
+
+This does not imply that every framework in the full repository archive has
+six-class coverage. Frameworks without the dedicated `/bench` handlers retain
+the global compatibility defaults; for v1, `json`, `query`, and
+`cached-query` remain unavailable rather than being mislabeled as unrelated
+routes. For example, `go/breeze/config.yaml` still selects v1 and its current
+`main.go` does not implement these six dedicated endpoints. Do not compare
+those missing workload results as if they were measured.
