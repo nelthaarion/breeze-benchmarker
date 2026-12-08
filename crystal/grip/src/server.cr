@@ -1,5 +1,7 @@
 require "grip"
 
+Log.setup :none
+
 CACHED_QUERIES = {
   "abcdefgh" => "abcdefgh",
   "ijklmnop" => "ijklmnop",
