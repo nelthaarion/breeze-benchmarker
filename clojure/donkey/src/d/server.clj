@@ -1,6 +1,8 @@
 (ns d.server
   (:require [com.appsflyer.donkey.core :as donkey-core]
-            [com.appsflyer.donkey.server :as donkey-server])
+            [com.appsflyer.donkey.server :as donkey-server]
+            [clojure.string :as str])
+  (:import (java.net URLDecoder))
   (:gen-class)
   (:import (io.vertx.core.impl.cpu CpuCoreSensor)))
 
@@ -22,14 +24,30 @@
 (defn get-user [req] (response (get-in req [:path-params "id"] "")))
 (defn post-user [_] empty-response)
 (defn plaintext [_] (response "Hello, World!"))
+(defn request-body-string [body]
+  (cond
+    (nil? body) "{}"
+    (string? body) body
+    (instance? (Class/forName "[B") body) (String. ^bytes body "UTF-8")
+    (instance? java.io.InputStream body) (slurp body)
+    :else (str body)))
 (defn json-workload [req]
-  (let [body (:body req)]
-    (response (if (instance? java.io.InputStream body) (slurp body) body) "application/json")))
-(defn query-workload [req] (response (get-in req [:query-params "seed"] "")))
+  (response (request-body-string (:body req)) "application/json"))
+(defn query-params [query-string]
+  (if (seq query-string)
+    (into {}
+          (map (fn [part]
+                 (let [[key value] (str/split part #"=" 2)]
+                   [(URLDecoder/decode key "UTF-8")
+                    (URLDecoder/decode (or value "") "UTF-8")]))
+               (str/split query-string #"&")))
+    {}))
+(defn query-workload [req]
+  (response (get (query-params (:query-string req)) "seed" "")))
 (defn path-workload [req] (response (get-in req [:path-params "id"] "")))
 (defn cached-plaintext [_] (response "Hello, World!"))
 (defn cached-query [req]
-  (if-let [value (get cached-queries (get-in req [:query-params "key"]))]
+  (if-let [value (get cached-queries (get (query-params (:query-string req)) "key")])
     (response value)
     {:status 404 :headers {"content-type" "text/plain"} :body (bytes-of "")}))
 
