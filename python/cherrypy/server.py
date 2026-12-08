@@ -5,9 +5,20 @@ CACHED_TEXT = b"Hello, World!"
 CACHED_QUERIES = {"abcdefgh": b"abcdefgh", "ijklmnop": b"ijklmnop", "qrstuvwx": b"qrstuvwx"}
 
 @cherrypy.expose
+class CachedAPI:
+    def plaintext(self):
+        return CACHED_TEXT
+
+    def query(self, key=""):
+        value = CACHED_QUERIES.get(key)
+        if value is None:
+            raise cherrypy.HTTPError(404)
+        return value
+
+
+@cherrypy.expose
 class BenchAPI:
     cached = CachedAPI()
-
     def plaintext(self):
         return CACHED_TEXT
 
@@ -21,17 +32,6 @@ class BenchAPI:
     def path(self, id):
         return id
 
-
-@cherrypy.expose
-class CachedAPI:
-    def plaintext(self):
-        return CACHED_TEXT
-
-    def query(self, key=""):
-        value = CACHED_QUERIES.get(key)
-        if value is None:
-            raise cherrypy.HTTPError(404)
-        return value
 
 class WebRoot:
     @cherrypy.expose
