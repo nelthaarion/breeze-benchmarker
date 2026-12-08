@@ -10,7 +10,7 @@ type Server struct{*aurora.Engine}
 var cachedPlaintext=[]byte("Hello, World!")
 var cachedQueries=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
 
-func (server *Server) ServerInit(){}
+func (server *Server) Server(){}
 func (server *Server) Router(){
  server.Get("/",func()string{return ""})
  server.Get("/user/{id}",func(id string)string{return id})
