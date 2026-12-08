@@ -1,5 +1,5 @@
 from tg import MinimalApplicationConfigurator, RestController, TGController, expose, request
-from webob import Request, Response
+from webob import Response
 CACHED_TEXT=b"Hello, World!"
 CACHED_QUERIES={"abcdefgh":b"abcdefgh","ijklmnop":b"ijklmnop","qrstuvwx":b"qrstuvwx"}
 class BenchController(TGController):
