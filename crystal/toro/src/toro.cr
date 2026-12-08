@@ -37,6 +37,7 @@ class App < Toro::Router
 
       on "query" do
         get do
+          context.response.content_type = "text/plain"
           context.response.print context.request.query_params["seed"]? || ""
         end
       end
@@ -44,6 +45,7 @@ class App < Toro::Router
       on "path" do
         on :id do
           get do
+            context.response.content_type = "text/plain"
             context.response.print inbox[:id]
           end
         end
@@ -59,6 +61,7 @@ class App < Toro::Router
 
         on "query" do
           get do
+            context.response.content_type = "text/plain"
             key = context.request.query_params["key"]? || ""
             context.response.print CACHED_QUERIES[key]? || ""
           end
