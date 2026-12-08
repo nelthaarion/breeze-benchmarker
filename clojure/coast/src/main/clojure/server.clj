@@ -38,7 +38,7 @@
   (text-response (get-in request [:query-params :seed] "")))
 
 (defn path-workload [request]
-  (text-response (get-in request [:params :id] "")))
+  (text-response (get-in request [:params "id"] "")))
 
 (defn cached-plaintext [_]
   (text-response "Hello, World!"))
