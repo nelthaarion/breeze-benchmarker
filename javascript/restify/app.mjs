@@ -14,7 +14,7 @@ server.get('/bench/path/:id', (req, res, next) => { res.setHeader('content-type'
 server.get('/bench/cached/plaintext', (_req, res, next) => { res.setHeader('content-type','text/plain'); res.end('Hello, World!'); return next(); });
 server.get('/bench/cached/query', (req, res, next) => {
   const value = cachedQueries.get(String(req.query.key ?? ''));
-  if (value === undefined) { res.send(404); return next(); }
+  if (value === undefined) { res.send(404, ''); return next(); }
   res.setHeader('content-type','text/plain'); res.end(value); return next();
 });
 server.listen(3000, '0.0.0.0');
