@@ -5,7 +5,10 @@ framework:
   version: 5.3
 
   engines:
-    - deno
+    - deno:
+        # Express owns its Node-compatible HTTP listener; it is not a Deno
+        # fetch export, so run the module instead of using `deno serve`.
+        command: deno run --allow-net --allow-read --allow-env app.ts
 
 benchmark:
   compatibility_workloads:
