@@ -12,4 +12,4 @@ app.get('/bench/query', (req, res) => res.type('text/plain').send(query(req,'see
 app.get('/bench/path/:id', (req, res) => res.type('text/plain').send(req.path_parameters.id));
 app.get('/bench/cached/plaintext', (_req, res) => res.type('text/plain').send('Hello, World!'));
 app.get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(query(req,'key')); if (value === undefined) return res.status(404).send(''); res.type('text/plain').send(value); });
-app.listen(3000);
+await app.listen(3000, '0.0.0.0');
