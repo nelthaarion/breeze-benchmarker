@@ -1,4 +1,3 @@
-using System.Text.Json;
 using CallMeJerry;
 
 var app = new JerryServer();
@@ -22,9 +21,8 @@ app.Get("/bench/plaintext", static ctx =>
 
 app.Post("/bench/json", static ctx =>
 {
-    using var document = JsonDocument.Parse(ctx.Body.ToArray());
     ctx.SetContentType("application/json"u8);
-    ctx.Write(document.RootElement.GetRawText());
+    ctx.Write(ctx.Body.ToArray());
 });
 
 app.Get("/bench/query", static ctx =>
