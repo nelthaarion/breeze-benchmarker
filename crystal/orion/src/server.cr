@@ -1,5 +1,7 @@
 require "orion"
 
+CACHED_QUERIES = {"abcdefgh" => "abcdefgh", "ijklmnop" => "ijklmnop", "qrstuvwx" => "qrstuvwx"}
+
 router MyApplication do
   get "/", ->(context : Context) do
     context.response.print ""
@@ -11,6 +13,37 @@ router MyApplication do
 
   post "/user", ->(context : Context) do
     context.response.print ""
+  end
+
+  get "/bench/plaintext", ->(context : Context) do
+    context.response.content_type = "text/plain"
+    context.response.print "Hello, World!"
+  end
+
+  post "/bench/json", ->(context : Context) do
+    context.response.content_type = "application/json"
+    context.response.print context.request.body.try(&.gets_to_end) || "{}"
+  end
+
+  get "/bench/query", ->(context : Context) do
+    context.response.content_type = "text/plain"
+    context.response.print context.request.query_params["seed"]? || ""
+  end
+
+  get "/bench/path/:id", ->(context : Context) do
+    context.response.content_type = "text/plain"
+    context.response.print context.request.path_params["id"]
+  end
+
+  get "/bench/cached/plaintext", ->(context : Context) do
+    context.response.content_type = "text/plain"
+    context.response.print "Hello, World!"
+  end
+
+  get "/bench/cached/query", ->(context : Context) do
+    context.response.content_type = "text/plain"
+    key = context.request.query_params["key"]? || ""
+    context.response.print CACHED_QUERIES[key]? || ""
   end
 end
 
