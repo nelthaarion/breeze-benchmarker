@@ -17,8 +17,8 @@ func main(){
  a.POST("/user",func(req *air.Request,res *air.Response)error{return res.WriteString("")})
  a.GET("/bench/plaintext",func(req *air.Request,res *air.Response)error{return res.Write(bytes.NewReader(cachedPlaintext))})
  a.POST("/bench/json",func(req *air.Request,res *air.Response)error{
-  body,err:=io.ReadAll(req.Body);if err!=nil{return err}
-  res.Header.Set("Content-Type","application/json")
+  body,err:=io.ReadAll(req.Body());if err!=nil{return err}
+  res.SetHeader("Content-Type","application/json")
   return res.Write(bytes.NewReader(body))
  })
  a.GET("/bench/query",func(req *air.Request,res *air.Response)error{return res.WriteString(req.Param("seed").Value().String())})
