@@ -7,7 +7,7 @@ function init(args)
   local common = dofile(root .. "/.load_scripts/common.lua")
   common.configure()
   wrk.headers["Content-Type"] = "application/json"
-  body = common.fixture(root, ".spec/v2/deserialization.json")
+  body = common.fixture(root, "deserialization.json")
 end
 
 function request()
