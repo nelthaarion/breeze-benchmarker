@@ -19,15 +19,17 @@ class BenchAPI:
     def path(self, id):
         return id
 
-    def cached(self, endpoint=None, key=None):
-        if endpoint == "plaintext":
-            return CACHED_TEXT
-        if endpoint == "query":
-            value = CACHED_QUERIES.get(key)
-            if value is None:
-                raise cherrypy.HTTPError(404)
-            return value
-        raise cherrypy.HTTPError(404)
+
+@cherrypy.expose
+class CachedAPI:
+    def plaintext(self):
+        return CACHED_TEXT
+
+    def query(self, key=""):
+        value = CACHED_QUERIES.get(key)
+        if value is None:
+            raise cherrypy.HTTPError(404)
+        return value
 
 class WebRoot:
     @cherrypy.expose
@@ -39,6 +41,7 @@ class WebRoot:
         return user_id if user_id is not None else ""
 
     bench = BenchAPI()
+    cached = CachedAPI()
 
 global_config = {"environment": "production" if IS_STANDALONE else "embedded"}
 cherrypy.config.update(global_config)
