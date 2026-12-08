@@ -6,6 +6,8 @@ CACHED_QUERIES = {"abcdefgh": b"abcdefgh", "ijklmnop": b"ijklmnop", "qrstuvwx": 
 
 @cherrypy.expose
 class BenchAPI:
+    cached = CachedAPI()
+
     def plaintext(self):
         return CACHED_TEXT
 
@@ -41,7 +43,7 @@ class WebRoot:
         return user_id if user_id is not None else ""
 
     bench = BenchAPI()
-    cached = CachedAPI()
+
 
 global_config = {"environment": "production" if IS_STANDALONE else "embedded"}
 cherrypy.config.update(global_config)
