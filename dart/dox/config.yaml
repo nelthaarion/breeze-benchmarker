@@ -4,9 +4,27 @@ language:
   engines:
     dox:
       command: /app/bin/server
+
 framework:
   github: dartondox/dox
   website: dartondox.dev
   version: 3.2
   engines:
     - dox
+
+benchmark:
+  compatibility_workloads:
+    v1:
+      plaintext: "GET:/bench/plaintext"
+      json: "POST:/bench/json"
+      query: "GET:/bench/query?seed=abcdefgh"
+      path-param: "GET:/bench/path/00000042"
+      cached-plaintext: "GET:/bench/cached/plaintext"
+      cached-query: "GET:/bench/cached/query?key=abcdefgh"
+    v2:
+      plaintext: "GET:/bench/plaintext"
+      json: "POST:/bench/json"
+      query: "GET:/bench/query?seed=abcdefgh"
+      path-param: "GET:/bench/path/00000042"
+      cached-plaintext: "GET:/bench/cached/plaintext"
+      cached-query: "GET:/bench/cached/query?key=abcdefgh"
