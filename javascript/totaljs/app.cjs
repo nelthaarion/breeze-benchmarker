@@ -8,5 +8,5 @@ ROUTE('POST /bench/json', function($) { $.json($.body || {}); });
 ROUTE('GET /bench/query', function($) { $.plain($.query.seed || ''); });
 ROUTE('GET /bench/path/{id}', function($) { $.plain($.params.id); });
 ROUTE('GET /bench/cached/plaintext', function($) { $.plain('Hello, World!'); });
-ROUTE('GET /bench/cached/query', function($) { const value=CACHED[$.query.key]; if(value===undefined){$.status=404;return $.plain('');} $.plain(value); });
+ROUTE('GET /bench/cached/query', function($) { const value=CACHED[$.query.key]; if(value===undefined){$.res.send(404,'');return;} $.plain(value); });
 Total.run({ port: 3000, release: true, watcher: false });
