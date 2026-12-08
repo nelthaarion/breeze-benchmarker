@@ -1,4 +1,3 @@
-import 'dart:convert';
 
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -27,8 +26,8 @@ void startServer() async {
       Response.ok('Hello, World!', headers: {'content-type': 'text/plain'}));
 
   app.post('/bench/json', (Request request) async {
-    final decoded = jsonDecode(await request.readAsString());
-    return Response.ok(jsonEncode(decoded),
+    final body = await request.readAsString();
+    return Response.ok(body,
         headers: {'content-type': 'application/json'});
   });
 
