@@ -55,7 +55,13 @@ void UserCtrl::cachedQuery(const HttpRequestPtr &req, std::function<void(const H
         {"abcdefgh","abcdefgh"},{"ijklmnop","ijklmnop"},{"qrstuvwx","qrstuvwx"}
     };
     auto it = cache.find(req->getParameter("key"));
-    if (it == cache.end()) { callback(HttpResponse::newNotFoundResponse()); return; }
+    if (it == cache.end()) {
+        auto notFound = HttpResponse::newHttpResponse();
+        notFound->setStatusCode(k404NotFound);
+        notFound->setContentTypeCode(CT_TEXT_PLAIN);
+        callback(notFound);
+        return;
+    }
     auto resp = HttpResponse::newHttpResponse();
     resp->setBody(it->second);
     resp->setContentTypeCode(CT_TEXT_PLAIN);
