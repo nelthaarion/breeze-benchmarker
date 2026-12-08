@@ -13,8 +13,10 @@
 (defn plaintext [_] {:status 200 :headers {"Content-Type" "text/plain"} :body "Hello, World!"})
 (defn json-workload [{:keys [body-params]}]
   {:status 200 :headers {"Content-Type" "application/json"} :body (json/generate-string body-params)})
-(defn query-workload [{:keys [query-params]}] {:body (get query-params "seed" "")})
-(defn path-workload [{:keys [path-params]}] {:body (:id path-params)})
+(defn query-workload [{:keys [query-params]}]
+  {:headers {"Content-Type" "text/plain"} :body (get query-params "seed" "")})
+(defn path-workload [{:keys [path-params]}]
+  {:headers {"Content-Type" "text/plain"} :body (:id path-params)})
 (defn cached-plaintext [_] {:headers {"Content-Type" "text/plain"} :body "Hello, World!"})
 (defn cached-query [{:keys [query-params]}]
   (if-let [value (get cached-queries (get query-params "key"))]
