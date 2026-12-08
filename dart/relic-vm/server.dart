@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:relic/relic.dart';
@@ -23,9 +22,8 @@ Future<void> main() async {
         ))
     ..post('/bench/json', (Request request) async {
       final body = await request.readAsString();
-      final decoded = jsonDecode(body);
       return Response.ok(
-        body: Body.fromString(jsonEncode(decoded), mimeType: MimeType.json),
+        body: Body.fromString(body, mimeType: MimeType.json),
       );
     })
     ..get('/bench/query', (Request request) => Response.ok(
