@@ -59,7 +59,7 @@ internal sealed class BenchmarkHandler : IHandler
             var id = path["/bench/path/".Length..];
             return id.Length > 0 && !id.Contains('/')
                 ? Reply(request, Encoding.UTF8.GetBytes(id), ContentType.TextPlain)
-                : Reply(request, EmptyContent, ContentType.NotFound, ResponseStatus.NotFound);
+                : Reply(request, EmptyContent, ContentType.TextPlain, ResponseStatus.NotFound);
         }
 
         if (method == RequestMethod.Get && path == "/bench/cached/plaintext")
