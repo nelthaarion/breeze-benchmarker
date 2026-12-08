@@ -11,7 +11,7 @@ async function readBody(req) {
 function query(req, key) { return new URL(req.url, 'http://localhost').searchParams.get(key) ?? ''; }
 service.get('/', (_req, res) => res.send('', 200));
 service.get('/user/:id', (req, res) => res.send(req.params.id));
-service.post('/user', (_req, res) => res.send(200, ''));
+service.post('/user', (_req, res) => res.send('', 200));
 service.get('/bench/plaintext', (_req, res) => res.send('Hello, World!', 200, {'content-type':'text/plain'}));
 service.post('/bench/json', async (req, res) => res.send(JSON.stringify(await readBody(req)), 200, {'content-type':'application/json'}));
 service.get('/bench/query', (req, res) => res.send(query(req,'seed'), 200, {'content-type':'text/plain'}));
