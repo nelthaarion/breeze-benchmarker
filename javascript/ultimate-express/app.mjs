@@ -13,5 +13,5 @@ app.post('/bench/json', (req, res) => res.type('application/json').send(JSON.str
 app.get('/bench/query', (req, res) => res.type('text/plain').send(String(req.query.seed ?? '')));
 app.get('/bench/path/:id', (req, res) => res.type('text/plain').send(req.params.id));
 app.get('/bench/cached/plaintext', (_req, res) => res.type('text/plain').send('Hello, World!'));
-app.get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(String(req.query.key ?? '')); if (value === undefined) return res.sendStatus(404); res.type('text/plain').send(value); });
+app.get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(String(req.query.key ?? '')); if (value === undefined) return res.status(404).end(); res.type('text/plain').send(value); });
 app.listen(3000, '0.0.0.0');
