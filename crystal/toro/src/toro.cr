@@ -1,5 +1,7 @@
 require "toro"
 
+CACHED_QUERIES = {"abcdefgh" => "abcdefgh", "ijklmnop" => "ijklmnop", "qrstuvwx" => "qrstuvwx"}
+
 class App < Toro::Router
   def routes
     get do
@@ -14,6 +16,52 @@ class App < Toro::Router
       on :id do
         get do
           context.response.print inbox[:id]
+        end
+      end
+    end
+
+    on "bench" do
+      on "plaintext" do
+        get do
+          context.response.content_type = "text/plain"
+          context.response.print "Hello, World!"
+        end
+      end
+
+      on "json" do
+        post do
+          context.response.content_type = "application/json"
+          context.response.print context.request.body.try(&.gets_to_end) || "{}"
+        end
+      end
+
+      on "query" do
+        get do
+          context.response.print context.request.query_params["seed"]? || ""
+        end
+      end
+
+      on "path" do
+        on :id do
+          get do
+            context.response.print inbox[:id]
+          end
+        end
+      end
+
+      on "cached" do
+        on "plaintext" do
+          get do
+            context.response.content_type = "text/plain"
+            context.response.print "Hello, World!"
+          end
+        end
+
+        on "query" do
+          get do
+            key = context.request.query_params["key"]? || ""
+            context.response.print CACHED_QUERIES[key]? || ""
+          end
         end
       end
     end
