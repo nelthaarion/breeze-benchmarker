@@ -1,23 +1,15 @@
 import HyperExpress from 'hyper-express';
 
-// Create a new instance of HyperExpress HTTP
-const port = 3000;
 const app = new HyperExpress.Server();
-
-// GET "/" => 200 with empty body
-app.get('/', (request, response) => {
-  response.send('');
-});
-
-// GET "/user/:id" => 200 with "id" as body
-app.get('/user/:id', (request, response) => {
-  response.send(request.path_parameters.id);
-});
-
-// POST "/user" => 200 with empty body
-app.post('/user', (request, response) => {
-  response.send('');
-});
-
-// Start the server on port 3000
-app.listen(port);
+const cachedQueries = new Map([['abcdefgh','abcdefgh'],['ijklmnop','ijklmnop'],['qrstuvwx','qrstuvwx']]);
+function query(req, key) { return new URL(req.url, 'http://localhost').searchParams.get(key) ?? ''; }
+app.get('/', (_req, res) => res.send(''));
+app.get('/user/:id', (req, res) => res.send(req.path_parameters.id));
+app.post('/user', (_req, res) => res.send(''));
+app.get('/bench/plaintext', (_req, res) => res.type('text/plain').send('Hello, World!'));
+app.post('/bench/json', async (req, res) => { const body = await req.json(); res.type('application/json').send(JSON.stringify(body ?? {})); });
+app.get('/bench/query', (req, res) => res.type('text/plain').send(query(req,'seed')));
+app.get('/bench/path/:id', (req, res) => res.type('text/plain').send(req.path_parameters.id));
+app.get('/bench/cached/plaintext', (_req, res) => res.type('text/plain').send('Hello, World!'));
+app.get('/bench/cached/query', (req, res) => { const value = cachedQueries.get(query(req,'key')); if (value === undefined) return res.status(404).send(''); res.type('text/plain').send(value); });
+app.listen(3000);
