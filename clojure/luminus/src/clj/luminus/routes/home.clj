@@ -1,7 +1,6 @@
 (ns luminus.routes.home
   (:require
    [clojure.java.io :as io]
-   [luminus.middleware :as middleware]
    [ring.util.response]
    [ring.util.http-response :as response]
    [cheshire.core :as json]))
@@ -11,8 +10,10 @@
 (defn user-page [{:keys [path-params]}] {:body (:id path-params)})
 (defn user-post [_] {:body ""})
 (defn plaintext [_] {:status 200 :headers {"Content-Type" "text/plain"} :body "Hello, World!"})
-(defn json-workload [{:keys [body-params]}]
-  {:status 200 :headers {"Content-Type" "application/json"} :body (json/generate-string body-params)})
+(defn json-workload [{:keys [body]}]
+  {:status 200
+   :headers {"Content-Type" "application/json"}
+   :body (if body (slurp body) "{}")})
 (defn query-workload [{:keys [query-params]}]
   {:headers {"Content-Type" "text/plain"} :body (get query-params "seed" "")})
 (defn path-workload [{:keys [path-params]}]
@@ -24,7 +25,7 @@
     {:status 404 :body ""}))
 
 (defn home-routes []
-  ["" {:middleware [middleware/wrap-formats]}
+  ["" {}
    ["/" {:get index-page}]
    ["/user" {:post user-post}]
    ["/user/:id" {:get user-page}]
