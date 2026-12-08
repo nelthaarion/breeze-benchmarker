@@ -13,26 +13,33 @@
  */
 class MyController : public oatpp::web::server::api::ApiController {
 public:
-  
-   MyController(OATPP_COMPONENT(std::shared_ptr<ObjectMapper>, objectMapper) /* Inject object mapper */)
+
+  MyController(OATPP_COMPONENT(std::shared_ptr<ObjectMapper>, objectMapper))
     : oatpp::web::server::api::ApiController(objectMapper)
   {}
 
   ENDPOINT("GET", "/", root) {
-    return createResponse(Status::CODE_200, "");
-  }
-  
-  ENDPOINT("POST", "/user", postUser) {
-    return createResponse(Status::CODE_200, "");
+    auto response = createResponse(Status::CODE_200, "");
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
-  ENDPOINT("GET", "/user/{userId}", getUser,
-          PATH(String, userId)) {
-    return createResponse(Status::CODE_200, userId);
+  ENDPOINT("POST", "/user", postUser) {
+    auto response = createResponse(Status::CODE_200, "");
+    response->putHeader("Content-Type", "text/plain");
+    return response;
+  }
+
+  ENDPOINT("GET", "/user/{userId}", getUser, PATH(String, userId)) {
+    auto response = createResponse(Status::CODE_200, userId);
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
   ENDPOINT("GET", "/bench/plaintext", plaintext) {
-    return createResponse(Status::CODE_200, "Hello, World!");
+    auto response = createResponse(Status::CODE_200, "Hello, World!");
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
   ENDPOINT("POST", "/bench/json", jsonWorkload, BODY_STRING(String, body)) {
@@ -42,15 +49,21 @@ public:
   }
 
   ENDPOINT("GET", "/bench/query", queryWorkload, QUERY(String, seed)) {
-    return createResponse(Status::CODE_200, seed);
+    auto response = createResponse(Status::CODE_200, seed);
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
   ENDPOINT("GET", "/bench/path/{id}", pathWorkload, PATH(String, id)) {
-    return createResponse(Status::CODE_200, id);
+    auto response = createResponse(Status::CODE_200, id);
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
   ENDPOINT("GET", "/bench/cached/plaintext", cachedPlaintext) {
-    return createResponse(Status::CODE_200, "Hello, World!");
+    auto response = createResponse(Status::CODE_200, "Hello, World!");
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
 
   ENDPOINT("GET", "/bench/cached/query", cachedQuery, QUERY(String, key)) {
@@ -58,10 +71,16 @@ public:
       {"abcdefgh", "abcdefgh"}, {"ijklmnop", "ijklmnop"}, {"qrstuvwx", "qrstuvwx"}
     };
     auto it = cache.find(key->c_str());
-    if (it == cache.end()) return createResponse(Status::CODE_404, "");
-    return createResponse(Status::CODE_200, it->second);
+    if (it == cache.end()) {
+      auto response = createResponse(Status::CODE_404, "");
+      response->putHeader("Content-Type", "text/plain");
+      return response;
+    }
+    auto response = createResponse(Status::CODE_200, it->second);
+    response->putHeader("Content-Type", "text/plain");
+    return response;
   }
-  
+
 };
 
 #include OATPP_CODEGEN_END(ApiController) //<-- End Codegen
