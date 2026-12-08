@@ -71,6 +71,16 @@ defmodule Server do
     end
   end
 
+  defp read_full_body(conn, acc \\ []) do
+    case Plug.Conn.read_body(conn) do
+      {:ok, body, conn} ->
+        {:ok, IO.iodata_to_binary([acc, body]), conn}
+
+      {:more, body, conn} ->
+        read_full_body(conn, [acc, body])
+    end
+  end
+
   match _ do
     send_resp(conn, 404, "")
   end
