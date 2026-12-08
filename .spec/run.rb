@@ -8,7 +8,10 @@ args = ['bundle', 'exec', 'cucumber', '--publish-quiet',
         '--require', File.join(__dir__, 'support'),
         '--require', File.join(__dir__, 'step_definitions')]
 success = system(*args, File.join(__dir__, version), *ARGV)
-exit(exit($?.exitstatus || 1) unless success.exitstatus || 1) unless success
+unless success
+  status = $?
+  exit(status&.exitstatus || 1)
+end
 
 # The upstream v1/v2 feature suites validate the official contract. This
 # separate probe validates the optional six-route compatibility workload set.
