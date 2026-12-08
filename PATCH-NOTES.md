@@ -1,4 +1,4 @@
-# Benchmark energy / load-generator patch notes
+# Benchmark energy, workload coverage, and implementation audit notes
 
 ## Implemented
 
@@ -7,17 +7,29 @@
 - PowerJoular's system and process CSV files are integrated only over the Zrk run's wall-clock interval.
 - CPU package energy (RAPL), process-attributed CPU energy, and GPU energy are kept as separate metrics. Process-attributed energy is explicitly marked estimated.
 - Repeated energy runs archive the previous workload directory instead of deleting it.
-- `run.sh` no longer deletes the framework's entire `.results` directory.
-- Default concurrency levels are now `128,256,512`.
+- `run.sh` preserves existing result directories.
+- Default concurrency levels are `128,256,512`.
+- 49 framework configurations across JavaScript (32), Clojure (5), C++ (2), and Crystal (10) now define all six dedicated workload aliases in both their v1 and v2 compatibility maps.
+- Those 49 applications expose `/bench/plaintext`, `/bench/json`, `/bench/query`, `/bench/path/:id`, `/bench/cached/plaintext`, and `/bench/cached/query`. The cached-query values are held in process memory; no database or Redis is involved.
+- Added a changing eight-digit path-parameter load script so the path workload exercises parameter extraction with varying IDs.
+- Corrected confirmed framework-specific API/contract defects during the audit:
+  - Coast app initialization and middleware usage, plus all six endpoints.
+  - HyperExpress v7 asynchronous server startup.
+  - tinyhttp's cached-query miss status (a prior `res.send(404)` sent a normal response body instead of HTTP 404).
+  - Missing six-workload route implementations in Athena, Grip, Marten, Lucky, router.cr, Spectre, and Spider-Gazelle.
+  - Empty-body 404 behavior for cached-query misses in the affected Crystal implementations.
+  - Athena's configured version to match its pinned shard version.
+- README documentation now distinguishes the 49 migrated configs from the remaining repository archive; the six custom routes are not described as aliases of the old root/serialization endpoints.
 
-## Validation performed
+## Validation status
 
-- Ruby syntax checks passed for the changed Ruby scripts and Rake files.
-- CSV integration was tested with synthetic system/process samples; CPU, GPU and process energy integrations returned expected values.
-- Full Docker + Zrk + PowerJoular integration could not be executed in this build environment because it does not have the user's Docker daemon, installed Zrk binary, or host PowerJoular sensors.
+- Static source and upstream API review was performed for the changed framework adapters and the benchmark workload/configuration path.
+- RSpec coverage was added for all six compatibility mappings and for the JSON/path-parameter load scripts. These newly added tests have **not yet been executed**.
+- The framework applications changed in this audit have **not yet been compiled or run** in their respective runtimes. Treat the changes as code-reviewed, not runtime-verified.
+- Full Docker + Zrk + PowerJoular integration has not been executed in this environment because it does not have the user's Docker daemon, installed Zrk binary, or host PowerJoular sensors.
 
-## Six workload coverage: important source limitation
+## Coverage outside the migrated set
 
-The uploaded archive contains 450 framework configs: 430 select `specs: v1`, and only 20 select `specs: v2`. The six named compatibility classes are mapped for v2. In the v1 compatibility map, `json`, `query`, and `cached-query` are explicitly `null`; only `plaintext`, `path-param`, and `cached-plaintext` have mappings.
+The full repository archive contains hundreds of framework configurations, including many that still use the global compatibility defaults. For those configurations, the global v1 map intentionally leaves `json`, `query`, and `cached-query` unavailable rather than mapping them to unrelated routes.
 
-The Breeze config specifically selects v1, and its `main.go` currently exposes only the original root/user/path handlers. It does not implement the v2 serialization/deserialization routes. This patch deliberately does not fake six workload types by relabelling unrelated v1 routes, and does not rewrite framework application code. Therefore the energy pipeline and 128/256/512 matrix are prepared, but six semantically valid workload classes cannot be claimed for v1 frameworks from this archive. Full six-class coverage requires adding the missing handlers to those framework applications (or changing the benchmark contract with explicit approval).
+The 49 migrated configs keep their selected `specs: v1` correctness contract while overriding both compatibility maps to run the six new `/bench` measurements separately. This does not claim six-workload coverage for every framework in the archive. For example, `go/breeze/config.yaml` remains outside this migrated set and still does not expose the six dedicated `/bench` routes.
