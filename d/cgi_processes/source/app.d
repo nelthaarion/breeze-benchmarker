@@ -1,5 +1,6 @@
 import arsd.cgi;
 import std.algorithm: startsWith;
+import std.string: indexOf;
 
 private immutable string[string] cachedQueries = [
     "abcdefgh": "abcdefgh",
@@ -10,30 +11,29 @@ private immutable string[string] cachedQueries = [
 void handler(Cgi cgi) {
     cgi.setResponseContentType("text/plain");
 
-    final switch (cgi.requestMethod) {
-        case Cgi.RequestMethod.GET:
-            break;
-        default:
-            if (cgi.pathInfo == "/bench/json" && cgi.requestMethod == Cgi.RequestMethod.POST) {
-                cgi.setResponseContentType("application/json");
-                cgi.write(cgi.postBody, true);
-                return;
-            }
-            if (cgi.pathInfo == "/user" && cgi.requestMethod == Cgi.RequestMethod.POST) {
-                cgi.write("", true);
-                return;
-            }
-            cgi.setResponseStatus("404 Not Found");
+    if (cgi.requestMethod == Cgi.RequestMethod.POST) {
+        if (cgi.pathInfo == "/bench/json") {
+            cgi.setResponseContentType("application/json");
+            cgi.write(cgi.postBody, true);
+            return;
+        }
+        if (cgi.pathInfo == "/user") {
             cgi.write("", true);
             return;
+        }
+        cgi.setResponseStatus("404 Not Found");
+        cgi.write("", true);
+        return;
+    }
+
+    if (cgi.requestMethod != Cgi.RequestMethod.GET) {
+        cgi.setResponseStatus("404 Not Found");
+        cgi.write("", true);
+        return;
     }
 
     switch (cgi.pathInfo) {
         case "/":
-            cgi.write("", true);
-            return;
-        case "/user":
-            cgi.setResponseStatus("404 Not Found");
             cgi.write("", true);
             return;
         case "/bench/plaintext":
@@ -41,11 +41,12 @@ void handler(Cgi cgi) {
             cgi.write("Hello, World!", true);
             return;
         case "/bench/query":
-            cgi.write(cgi.get.get("seed", ""), true);
+            auto seed = "seed" in cgi.get;
+            cgi.write(seed is null ? "" : *seed, true);
             return;
         case "/bench/cached/query":
-            auto key = cgi.get.get("key", "");
-            auto value = key in cachedQueries;
+            auto key = "key" in cgi.get;
+            auto value = key is null ? null : *key in cachedQueries;
             if (value is null) {
                 cgi.setResponseStatus("404 Not Found");
                 cgi.write("", true);
@@ -60,7 +61,7 @@ void handler(Cgi cgi) {
             }
             if (cgi.pathInfo.startsWith("/bench/path/")) {
                 auto id = cgi.pathInfo["/bench/path/".length .. $];
-                if (id.length > 0 && id.indexOf('/') == -1) {
+                if (id.length > 0 && indexOf(id, '/') == -1) {
                     cgi.write(id, true);
                     return;
                 }
