@@ -1,23 +1,4 @@
 package main
-
-import (
-	"git.urbach.dev/go/web"
-)
-
-func main() {
-	server := web.NewServer()
-
-	server.Get("/", func(ctx web.Context) error {
-		return ctx.String("")
-	})
-
-	server.Get("/user/:id", func(ctx web.Context) error {
-		return ctx.String(ctx.Request().Param("id"))
-	})
-
-	server.Router().Add("POST", "/user", func(ctx web.Context) error {
-		return ctx.String("")
-	})
-
-	server.Run(":3000")
-}
+import("io";"git.urbach.dev/go/web")
+var cp=[]byte("Hello, World!");var cq=map[string][]byte{"abcdefgh":[]byte("abcdefgh"),"ijklmnop":[]byte("ijklmnop"),"qrstuvwx":[]byte("qrstuvwx")}
+func main(){s:=web.NewServer();s.Get("/",func(c web.Context)error{return c.String("")});s.Get("/user/:id",func(c web.Context)error{return c.String(c.Request().Param("id"))});s.Router().Add("POST","/user",func(c web.Context)error{return c.String("")});s.Get("/bench/plaintext",func(c web.Context)error{return c.String("Hello, World!")});s.Router().Add("POST","/bench/json",func(c web.Context)error{r:=c.Request().Raw();b,_:=io.ReadAll(r.Body);c.Response().Header().Set("Content-Type","application/json");return c.String(string(b))});s.Get("/bench/query",func(c web.Context)error{return c.String(c.Request().Raw().URL.Query().Get("seed"))});s.Get("/bench/path/:id",func(c web.Context)error{return c.String(c.Request().Param("id"))});s.Get("/bench/cached/plaintext",func(c web.Context)error{return c.String(string(cp))});s.Get("/bench/cached/query",func(c web.Context)error{v,ok:=cq[c.Request().Raw().URL.Query().Get("key")];if !ok{return c.String("")};return c.String(string(v))});s.Run(":3000")}
