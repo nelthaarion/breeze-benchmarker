@@ -48,7 +48,11 @@ end
 
 handler.add "bench_cached_query", ART::Route.new("/bench/cached/query", methods: "GET") do |ctx, _|
   ctx.response.content_type = "text/plain"
-  ctx.response << (CACHED_QUERIES[ctx.request.query_params["key"]? || ""]? || "")
+  if value = CACHED_QUERIES[ctx.request.query_params["key"]? || ""]?
+    ctx.response << value
+  else
+    ctx.response.status_code = 404
+  end
   nil
 end
 
