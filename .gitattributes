@@ -1,5 +1,0 @@
-# Scripts, the Makefile and Dockerfiles run on Linux (and inside Linux images): keep LF even in a Windows checkout,
-# where core.autocrlf would otherwise turn them into CRLF and break them when the folder is copied to a Linux host.
-*.sh text eol=lf
-Makefile text eol=lf
-Dockerfile text eol=lf

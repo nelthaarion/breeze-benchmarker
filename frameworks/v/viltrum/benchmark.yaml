@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Viltrum"
-version: "1.18"
-website: https://github.com/Tuntii/viltrum
-description: "Viltrum router with the Ctx helpers (text/json/param/query); V stdlib json for bodies."

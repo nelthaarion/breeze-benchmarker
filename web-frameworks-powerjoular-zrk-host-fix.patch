@@ -1,0 +1,524 @@
+--- a/.env
++++ b/.env
+@@ -1,6 +1,6 @@
+ DATABASE_URL=postgresql://postgres@localhost/benchmark
+ DURATION=15s
+-CONCURRENCIES=64,256,512
++CONCURRENCIES=128,256,512
+ 
+ SERVER_CPUS=0-3
+ LOAD_CPUS=4-15
+--- a/.tasks/collect.rake
++++ b/.tasks/collect.rake
+@@ -187,6 +187,10 @@
+       "#{workload}_system_cpu_average_watts".to_sym => data[:system_cpu_average_watts],
+       "#{workload}_system_cpu_energy_is_estimated".to_sym => (data[:system_energy_is_estimated] ? 1 : 0)
+     }
++    if data[:system_gpu_energy_joules]
++      results["#{workload}_system_gpu_energy_joules".to_sym] = data[:system_gpu_energy_joules]
++      results["#{workload}_system_gpu_average_watts".to_sym] = data[:system_gpu_average_watts]
++    end
+     collector.insert_metrics(framework_id, results, concurrency_level_id)
+   end
+ 
+--- a/.tasks/config.rake
++++ b/.tasks/config.rake
+@@ -113,14 +113,15 @@
+   powerjoular_config = app_config.dig('benchmark', 'powerjoular') || {}
+   powerjoular_default = powerjoular_config.fetch('enabled', true) ? 'required' : 'off'
+   powerjoular_enabled = ENV.fetch('POWERJOULAR', powerjoular_default) != 'off'
+-  powerjoular_image = ENV.fetch('POWERJOULAR_IMAGE', powerjoular_config.fetch('image', 'web-frameworks-powerjoular:2.0.0'))
+ 
+   # Pin the server and load generator independently when CPU sets are supplied.
+   server_cpus = ENV.fetch('SERVER_CPUS', nil)
+   load_cpus = ENV.fetch('LOAD_CPUS', nil)
+   cpuset = server_cpus ? "--cpuset-cpus=#{server_cpus} " : ''
+   docker_run_options = app_config.dig('language', 'docker_run_options').to_s
+-  taskset = load_generator_prefix(load_cpus)
++  zrk_container = ['ruby', '.tasks/zrk_container.rb']
++  zrk_container += ['--cpus', load_cpus] if load_cpus
++  zrk_prefix = zrk_container.shelljoin + ' -- '
+ 
+   options = { language: language, framework: framework, variant: variant, cpuset: cpuset,
+               docker_run_options: docker_run_options, v2: specs == 'v2', manifest: "#{MANIFESTS[:container]}.#{variant}" }
+@@ -187,7 +188,7 @@
+   saturation_probe_arg = Shellwords.escape(saturation_probe)
+   latency_probe_arg = Shellwords.escape(latency_probe)
+   cid_file_arg = Shellwords.escape(cid_file)
+-  zrk = "#{taskset}zrk --plain --closed -t #{threads}"
++  zrk = "#{zrk_prefix}zrk --plain --closed -t #{threads}"
+ 
+   # Warm up with the same request scripts and closed-loop load as collection.
+   named_workloads.each do |_name, method, uri|
+@@ -215,7 +216,7 @@
+       script_arguments = request[:arguments].shelljoin
+       measure = "#{zrk} #{args} --output #{Shellwords.escape(output)} #{url} #{script_arguments}".rstrip
+       if powerjoular_enabled
+-        measure = "POWERJOULAR_IMAGE=#{Shellwords.escape(powerjoular_image)} ruby .tasks/powerjoular_measure.rb --cid-file #{Shellwords.escape(cid_file)} --out #{Shellwords.escape(power_output)} -- #{measure}"
++        measure = "ruby .tasks/powerjoular_measure.rb --cid-file #{Shellwords.escape(cid_file)} --out #{Shellwords.escape(power_output)} -- #{measure}"
+       end
+       zrk_cmds << measure
+       next if latency_rate.empty?
+@@ -224,7 +225,7 @@
+       # energy measurement for the closed-loop throughput workload.
+       latency_output = File.join(results_dir, "#{workload_name}_latency.json")
+       rate = "`ruby #{latency_probe_arg} --closed #{Shellwords.escape(output)} --spec #{Shellwords.escape(latency_rate)}`"
+-      zrk_cmds << "#{taskset}zrk #{args} --plain -t #{threads} -R #{rate} --output #{Shellwords.escape(latency_output)} #{url} #{script_arguments}".rstrip
++      zrk_cmds << "#{zrk_prefix}zrk #{args} --plain -t #{threads} -R #{rate} --output #{Shellwords.escape(latency_output)} #{url} #{script_arguments}".rstrip
+     end
+ 
+     commands[target] << "ruby #{saturation_probe_arg} --cid #{cid_file_arg} --start --state #{Shellwords.escape(saturation_state)}"
+--- a/.tasks/powerjoular.Dockerfile
++++ /dev/null
+@@ -1,6 +0,0 @@
+-FROM debian:trixie-slim
+-COPY powerjoular-glibc-2.35_2.0.0_amd64.deb /tmp/powerjoular.deb
+-RUN dpkg-deb -x /tmp/powerjoular.deb /opt/powerjoular \
+-    && install -m 0755 /opt/powerjoular/usr/bin/powerjoular /usr/local/bin/powerjoular \
+-    && rm -rf /opt/powerjoular /tmp/powerjoular.deb
+-ENTRYPOINT ["/usr/local/bin/powerjoular"]
+--- a/.tasks/powerjoular_csv.rb
++++ b/.tasks/powerjoular_csv.rb
+@@ -3,34 +3,51 @@
+ require 'csv'
+ 
+ module PowerJoularCSV
+-  # Integrate PowerJoular's timestamped CPU-power samples with the trapezoidal
+-  # rule. The process CSV is CPU-share attribution; the system CSV is RAPL.
+-  def self.measurement(path, process:)
++  # Integrate timestamped watt samples over the benchmark's wall-clock window.
++  # Process watts are attributed from CPU share; system watts are direct RAPL.
++  def self.measurement(path, process:, from:, to:, column: 'CPU Power')
++    return nil unless File.file?(path)
++
+     rows = CSV.read(path, headers: true)
+     headers = rows.headers.compact
+-    return nil unless headers.include?('Timestamp') && headers.include?('CPU Power')
++    return nil unless headers.include?('Timestamp') && headers.include?(column)
+     return nil if process && (!headers.include?('CPU Usage') || headers.include?('Total Power'))
+     return nil if !process && !headers.include?('Total Power')
+ 
+     samples = rows.filter_map do |row|
+       timestamp = Float(row['Timestamp'], exception: false)
+-      watts = Float(row['CPU Power'], exception: false)
+-      next unless timestamp && watts && watts >= 0
++      watts = Float(row[column], exception: false)
++      usage = Float(row['CPU Usage'], exception: false)
++      next unless timestamp && watts && watts >= 0 && usage && usage >= 0
++      next unless timestamp >= from - 2 && timestamp <= to + 2
++
+       [timestamp, watts]
+-    end.sort_by(&:first)
+-    samples = samples.uniq { |sample| sample[0] }
++    end.sort_by(&:first).uniq { |sample| sample[0] }
+     return nil if samples.length < 2
+ 
+-    intervals = samples.each_cons(2).filter_map do |left, right|
+-      dt = right[0] - left[0]
+-      next unless dt.positive? && dt <= 30
+-      [dt, ((left[1] + right[1]) / 2.0) * dt]
++    energy = 0.0
++    duration = 0.0
++    samples.each_cons(2) do |left, right|
++      t0, w0 = left
++      t1, w1 = right
++      dt = t1 - t0
++      next unless dt.positive? && dt <= 5
++
++      a = [t0, from].max
++      b = [t1, to].min
++      next unless b > a
++
++      slope = (w1 - w0) / dt
++      wa = w0 + slope * (a - t0)
++      wb = w0 + slope * (b - t0)
++      energy += ((wa + wb) / 2.0) * (b - a)
++      duration += b - a
+     end
+-    return nil if intervals.empty?
++    return nil unless duration >= 1.0
+ 
+-    duration = intervals.sum(&:first)
+-    energy = intervals.sum(&:last)
+     { energy_joules: energy, duration_seconds: duration, average_watts: energy / duration,
+       samples: samples.length, first_timestamp: samples.first[0], last_timestamp: samples.last[0] }
++  rescue CSV::MalformedCSVError, Errno::ENOENT
++    nil
+   end
+ end
+--- a/.tasks/powerjoular_measure.rb
++++ b/.tasks/powerjoular_measure.rb
+@@ -1,9 +1,7 @@
+ # frozen_string_literal: true
+ 
+-# Run one zrk workload while PowerJoular monitors every server process name
+-# visible in the framework container's PID namespace. The monitor runs in a
+-# separate container, so it is not part of the server's measured cgroup.
+-
++# Measure a single workload with PowerJoular on the host. Docker's PID namespace
++# is deliberately not used for the monitor: PowerJoular needs host RAPL access.
+ require_relative 'powerjoular_csv'
+ require 'fileutils'
+ require 'json'
+@@ -15,13 +13,10 @@
+ options = {}
+ OptionParser.new do |opts|
+   opts.on('--cid-file PATH') { |value| options[:cid_file] = value }
+-  opts.on('--out PATH') { |value| options[:out] = value }
++  opts.on('--out DIR') { |value| options[:out] = value }
+ end.order!
+ command = ARGV
+ raise 'usage: powerjoular_measure.rb --cid-file CID --out DIR -- COMMAND...' unless options[:cid_file] && options[:out] && !command.empty?
+-
+-IMAGE = ENV.fetch('POWERJOULAR_IMAGE', 'web-frameworks-powerjoular:2.0.0')
+-SKIP_PROCESS_NAMES = %w[sh bash dash ash zsh tini docker-init init sleep pause s6-svscan s6-supervise].freeze
+ 
+ def capture!(*args)
+   stdout, stderr, status = Open3.capture3(*args)
+@@ -29,123 +24,122 @@
+   stdout
+ end
+ 
+-def ensure_image!
+-  return if system('docker', 'image', 'inspect', IMAGE, out: File::NULL, err: File::NULL)
++def host_processes(container_id)
++  output = capture!('docker', 'top', container_id, '-eo', 'pid,comm')
++  output.lines.filter_map do |line|
++    fields = line.strip.split(/\s+/, 2)
++    next unless fields.length == 2 && fields[0].match?(/\A\d+\z/)
+ 
+-  capture!('docker', 'build', '-f', '.tasks/powerjoular.Dockerfile', '-t', IMAGE, '.')
++    pid = fields[0].to_i
++    comm = File.basename(fields[1].strip)
++    next if %w[sh bash dash ash zsh tini docker-init init sleep pause s6-svscan s6-supervise].include?(comm.downcase)
++
++    { pid: pid, comm: comm }
++  end.uniq { |entry| entry[:pid] }
+ end
+ 
+-def process_names(container_id)
+-  # Docker's `top` implementation expects the ps output to include a PID
+-  # column. Asking for `comm` alone can fail with:
+-  # "Couldn't find PID field in ps output". Keep PID in the output, then
+-  # pass only the command name to PowerJoular's -a filter.
+-  output = capture!('docker', 'top', container_id, '-eo', 'pid,comm')
+-  names = output.lines.filter_map do |line|
+-    fields = line.strip.split(/\s+/, 2)
+-    next unless fields.length == 2
+-    next unless fields[0].match?(/\A\d+\z/)
+-
+-    fields[1].strip
+-  end.uniq
+-  application_names = names.reject { |name| SKIP_PROCESS_NAMES.include?(File.basename(name).downcase) }
+-  application_names.empty? ? names : application_names
++def sudo_prefix
++  Process.uid.zero? ? [] : ['sudo']
+ end
+-
+ 
+ cid = File.read(options[:cid_file]).strip
+ raise 'framework container ID is empty' if cid.empty?
+ raise 'framework container is not running' unless capture!('docker', 'inspect', '--format', '{{.State.Running}}', cid).strip == 'true'
+-raise 'the bundled PowerJoular package is amd64-only; run this benchmark on an x86_64 host' unless RUBY_PLATFORM.include?('x86_64')
++raise 'PowerJoular is not installed on the host (install PowerJoular 2.0.0)' unless system('sh', '-c', 'command -v powerjoular >/dev/null 2>&1')
++raise 'PowerJoular requires an x86_64 host for the configured RAPL setup' unless RUBY_PLATFORM.include?('x86_64')
+ 
+-ensure_image!
+-names = process_names(cid)
+-raise 'PowerJoular could not identify an application process in the framework container' if names.empty?
++processes = host_processes(cid)
++raise 'No application process found in the running framework container' if processes.empty?
+ 
+ out_dir = File.expand_path(options[:out])
+-FileUtils.rm_rf(out_dir)
++FileUtils.mkdir_p(File.dirname(out_dir))
++if File.exist?(out_dir)
++  archive = File.join(File.dirname(out_dir), 'archive', Time.now.utc.strftime('%Y%m%dT%H%M%S.%6NZ'), File.basename(out_dir))
++  FileUtils.mkdir_p(File.dirname(archive))
++  FileUtils.mv(out_dir, archive)
++end
+ FileUtils.mkdir_p(out_dir)
+-monitors = []
+-started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ 
++# The first non-wrapper process is the container's application entry process.
++# Monitoring one PID avoids double-counting worker processes; PowerJoular's
++# process value is an attribution of CPU package power, not a direct RAPL rail.
++target = processes.first
++system_csv = File.join(out_dir, 'system.csv')
++log_file = File.join(out_dir, 'powerjoular.log')
++argv = sudo_prefix + ['powerjoular', '-p', target[:pid].to_s, '-f', system_csv]
++
++monitor_pid = nil
++monitor_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ begin
+-  names.each_with_index do |app_name, index|
+-    slug = app_name.gsub(/[^a-zA-Z0-9_.-]/, '_')
+-    monitor_dir = File.join(out_dir, "process-#{index}-#{slug}")
+-    FileUtils.mkdir_p(monitor_dir)
+-    monitor_name = "wf-pj-#{Process.pid}-#{index}"
+-    args = [
+-      'docker', 'run', '--detach', '--name', monitor_name,
+-      "--pid=container:#{cid}",
+-      '--mount', 'type=bind,source=/sys,target=/sys,readonly',
+-      '--mount', "type=bind,source=#{monitor_dir},target=/out",
+-      IMAGE, '-a', app_name, '-f', '/out/system.csv'
+-    ]
+-    capture!(*args)
+-    monitors << monitor_name
++  File.open(log_file, 'w') do |log|
++    monitor_pid = Process.spawn(*argv, out: log, err: log, pgroup: true)
+   end
+ 
+-  sleep 0.25
+-  monitors.each do |name|
+-    stdout, stderr, status = Open3.capture3('docker', 'inspect', '--format', '{{.State.Running}}', name)
+-    unless status.success? && stdout.strip == 'true'
+-      logs, = Open3.capture3('docker', 'logs', name)
+-      raise "PowerJoular monitor #{name} did not initialize (#{stderr.strip}): #{logs.strip}"
+-    end
++  # Wait for the first sample and fail early if sudo/PowerJoular cannot start.
++  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 12
++  until File.file?(system_csv) && File.size?(system_csv).to_i.positive?
++    waited = Process.waitpid(monitor_pid, Process::WNOHANG)
++    raise "PowerJoular exited before producing data; see #{log_file}" if waited
++    raise "PowerJoular did not produce its first sample; see #{log_file}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
++    sleep 0.2
+   end
+ 
++  # Allow a full sampling boundary before the load starts.
++  sleep 1.1
++  benchmark_started_at = Time.now.to_f
+   unless system(*command)
+-    status = $?.exitstatus || 1
+-    raise "benchmark command failed with exit status #{status}"
++    raise "Benchmark command failed with exit status #{$?.exitstatus || 1}"
+   end
++  benchmark_finished_at = Time.now.to_f
+ ensure
+-  monitors.reverse_each do |name|
+-    system('docker', 'stop', '--time', '3', name, out: File::NULL, err: File::NULL)
+-    system('docker', 'rm', '-f', name, out: File::NULL, err: File::NULL)
++  if monitor_pid
++    begin
++      Process.kill('INT', -monitor_pid)
++    rescue Errno::ESRCH
++      nil
++    end
++    begin
++      Process.waitpid(monitor_pid)
++    rescue Errno::ECHILD
++      nil
++    end
+   end
+ end
+ 
+-finished_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+-process_dirs = Dir.glob(File.join(out_dir, 'process-*')).select { |path| File.directory?(path) }
+-raise 'PowerJoular monitor directories are missing' if process_dirs.empty?
++monitor_finished = Process.clock_gettime(Process::CLOCK_MONOTONIC)
++process_csv = "#{File.basename(system_csv, '.csv')}-#{target[:pid]}.csv"
++process_csv = File.join(out_dir, process_csv)
++system_measurement = PowerJoularCSV.measurement(system_csv, process: false, from: benchmark_started_at, to: benchmark_finished_at)
++gpu_measurement = PowerJoularCSV.measurement(system_csv, process: false, from: benchmark_started_at, to: benchmark_finished_at, column: 'GPU Power')
++process_measurement = PowerJoularCSV.measurement(process_csv, process: true, from: benchmark_started_at, to: benchmark_finished_at)
+ 
+-process_measurements = process_dirs.map do |directory|
+-  process_files = Dir.glob(File.join(directory, '*.csv')).select do |path|
+-    begin
+-      header = CSV.open(path, &:readline)
+-      header.include?('CPU Power') && header.include?('CPU Usage') && !header.include?('Total Power')
+-    rescue StandardError
+-      false
+-    end
+-  end
+-  raise "PowerJoular produced no process CSV for #{File.basename(directory)}" if process_files.empty?
++raise 'PowerJoular system CSV has fewer than two valid samples' unless system_measurement
++raise 'PowerJoular process CSV has fewer than two valid samples' unless process_measurement
++raise 'PowerJoular process CSV contains no attributable CPU energy' unless process_measurement[:energy_joules].positive?
+ 
+-  measurement = PowerJoularCSV.measurement(process_files.first, process: true)
+-  raise "PowerJoular produced insufficient valid samples for #{File.basename(directory)}" unless measurement
+-  measurement
+-end
+-
+-system_file = File.join(process_dirs.first, 'system.csv')
+-system_measurement = File.file?(system_file) && PowerJoularCSV.measurement(system_file, process: false)
+-raise 'PowerJoular produced no valid system RAPL CSV samples; refusing to publish this benchmark result' unless system_measurement
+-raise 'PowerJoular system RAPL energy was zero; no valid CPU energy source was measured' unless system_measurement[:energy_joules].positive?
+-
+-process_energy = process_measurements.sum { |measurement| measurement[:energy_joules] }
+ result = {
+-  source: 'powerjoular-2.0.0',
+-  hardware_source: 'RAPL_CPU_package',
+-  process_attribution: 'PowerJoular_CPU_usage_share',
++  source: 'powerjoular-2.0.0-host',
++  hardware_source: 'Intel_RAPL_CPU_package',
++  process_attribution: 'PowerJoular_process_CPU_usage_share',
+   process_attribution_is_estimated: true,
+-  estimated_from_tdp: false,
++  process_energy_is_estimated: true,
+   system_energy_is_estimated: false,
+-  process_names: names,
+-  process_energy_joules: process_energy.round(6),
+-  process_average_watts: process_measurements.sum { |measurement| measurement[:average_watts] }.round(6),
+-  process_samples: process_measurements.sum { |measurement| measurement[:samples] },
++  process: target,
++  process_pid: target[:pid],
++  process_energy_joules: process_measurement[:energy_joules].round(6),
++  process_average_watts: process_measurement[:average_watts].round(6),
++  process_samples: process_measurement[:samples],
++  process_measurement_seconds: process_measurement[:duration_seconds].round(3),
+   system_cpu_energy_joules: system_measurement[:energy_joules].round(6),
+   system_cpu_average_watts: system_measurement[:average_watts].round(6),
++  system_gpu_energy_joules: gpu_measurement && gpu_measurement[:energy_joules].round(6),
++  system_gpu_average_watts: gpu_measurement && gpu_measurement[:average_watts].round(6),
++  system_gpu_samples: gpu_measurement && gpu_measurement[:samples],
++  system_gpu_energy_is_estimated: false,
+   system_samples: system_measurement[:samples],
+-  monitor_wall_seconds: (finished_at - started_at).round(3),
+-  process_energy_is_estimated: true
++  system_measurement_seconds: system_measurement[:duration_seconds].round(3),
++  benchmark_wall_seconds: (benchmark_finished_at - benchmark_started_at).round(3),
++  monitor_wall_seconds: (monitor_finished - monitor_started).round(3),
++  valid: true
+ }
+ File.write(File.join(out_dir, 'powerjoular.json'), JSON.pretty_generate(result) + "\n")
+--- /dev/null
++++ b/.tasks/zrk_container.rb
+@@ -0,0 +1,46 @@
++# frozen_string_literal: true
++
++# Run the host-installed zrk binary in an isolated Docker container. The binary
++# is copied into a tiny local image; benchmark scripts/results are bind-mounted.
++require 'fileutils'
++require 'open3'
++require 'shellwords'
++require 'tmpdir'
++
++args = ARGV.dup
++cpus = nil
++if args[0] == '--cpus'
++  cpus = args[1]
++  args.shift(2)
++end
++raise 'usage: zrk_container.rb [--cpus LIST] -- zrk zrk-arguments...' unless args.shift == '--' && args.shift == 'zrk' && !args.empty?
++
++def capture!(*argv)
++  out, err, status = Open3.capture3(*argv)
++  raise "#{argv.shelljoin} failed: #{err.strip}" unless status.success?
++  out
++end
++
++binary = capture!('sh', '-c', 'command -v zrk').strip
++raise 'zrk binary was not found on the host PATH' if binary.empty?
++version = capture!(binary, '--version').strip
++tag = "web-frameworks-zrk:#{version.split.last.gsub(/[^a-zA-Z0-9_.-]/, '_')}"
++
++unless system('docker', 'image', 'inspect', tag, out: File::NULL, err: File::NULL)
++  Dir.mktmpdir('wf-zrk-image-') do |context|
++    FileUtils.cp(binary, File.join(context, 'zrk'))
++    File.write(File.join(context, 'Dockerfile'), <<~DOCKER)
++      FROM debian:trixie-slim
++      COPY zrk /usr/local/bin/zrk
++      RUN apt-get update && apt-get install -y --no-install-recommends libgcc-s1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/* && chmod 0755 /usr/local/bin/zrk
++      ENTRYPOINT ["/usr/local/bin/zrk"]
++    DOCKER
++    capture!('docker', 'build', '-t', tag, context)
++  end
++end
++
++repo = Dir.pwd
++docker = ['docker', 'run', '--rm', '--network', 'host']
++docker += ["--cpuset-cpus=#{cpus}"] if cpus && !cpus.empty?
++docker += ['--mount', "type=bind,source=#{repo},target=/workspace", '--workdir', '/workspace', tag]
++exec(*docker, *args)
+--- /dev/null
++++ b/PATCH-NOTES.md
+@@ -0,0 +1,23 @@
++# Benchmark energy / load-generator patch notes
++
++## Implemented
++
++- Zrk is launched in a dedicated Docker container with host networking, the checkout mounted at `/workspace`, and `LOAD_CPUS` applied as the container cpuset.
++- PowerJoular runs on the Debian host, not in Docker. It monitors the host PID reported by `docker top` using `sudo powerjoular -p PID -f system.csv`.
++- PowerJoular's system and process CSV files are integrated only over the Zrk run's wall-clock interval.
++- CPU package energy (RAPL), process-attributed CPU energy, and GPU energy are kept as separate metrics. Process-attributed energy is explicitly marked estimated.
++- Repeated energy runs archive the previous workload directory instead of deleting it.
++- `run.sh` no longer deletes the framework's entire `.results` directory.
++- Default concurrency levels are now `128,256,512`.
++
++## Validation performed
++
++- Ruby syntax checks passed for the changed Ruby scripts and Rake files.
++- CSV integration was tested with synthetic system/process samples; CPU, GPU and process energy integrations returned expected values.
++- Full Docker + Zrk + PowerJoular integration could not be executed in this build environment because it does not have the user's Docker daemon, installed Zrk binary, or host PowerJoular sensors.
++
++## Six workload coverage: important source limitation
++
++The uploaded archive contains 450 framework configs: 430 select `specs: v1`, and only 20 select `specs: v2`. The six named compatibility classes are mapped for v2. In the v1 compatibility map, `json`, `query`, and `cached-query` are explicitly `null`; only `plaintext`, `path-param`, and `cached-plaintext` have mappings.
++
++The Breeze config specifically selects v1, and its `main.go` currently exposes only the original root/user/path handlers. It does not implement the v2 serialization/deserialization routes. This patch deliberately does not fake six workload types by relabelling unrelated v1 routes, and does not rewrite framework application code. Therefore the energy pipeline and 128/256/512 matrix are prepared, but six semantically valid workload classes cannot be claimed for v1 frameworks from this archive. Full six-class coverage requires adding the missing handlers to those framework applications (or changing the benchmark contract with explicit approval).
+--- a/README.md
++++ b/README.md
+@@ -327,3 +327,39 @@
+ ## 📄 License
+ 
+ This project is available under the [MIT License](LICENSE).
++
++
++## Isolated load generation and host-side energy measurement
++
++The benchmark harness runs the host-installed `zrk` binary in a dedicated Docker
++container (`.tasks/zrk_container.rb`). The framework remains in its own container.
++The load-generator container uses host networking, mounts the checkout read/write
++for scripts and result JSON, and receives `LOAD_CPUS` as its Docker cpuset.
++
++PowerJoular runs on the Debian host, not in Docker, because it needs direct access
++to host RAPL/GPU sensors. For each workload the wrapper obtains the framework's
++host PID with `docker top`, starts `sudo powerjoular -p PID -f system.csv`, runs
++the load generator, then stops the monitor. PowerJoular writes a system CSV and
++a `system-PID.csv` process-attribution CSV. Energy is integrated only over the
++load-generator wall-clock window. Process energy is CPU-share attribution and
++therefore estimated; system CPU package energy is the direct RAPL reading.
++GPU energy is retained as a separate metric when the GPU sensor is available.
++
++The default concurrency matrix is `128,256,512`. Existing `.results` directories
++are preserved by `run.sh`; a repeated workload's previous PowerJoular directory
++is moved into `powerjoular/archive/` before the new result is written.
++
++### Workload coverage caveat
++
++The six named workload classes (`plaintext`, `json`, `query`, `path-param`,
++`cached-plaintext`, `cached-query`) are only mapped to concrete routes for the
++v2 compatibility contract. Most framework configs in this archive select
++`specs: v1`; their v1 compatibility map intentionally has `json`, `query`, and
++`cached-query` unset. Those workloads cannot be honestly benchmarked as JSON,
++query, or cached-query without adding the corresponding handlers to those
++framework applications. The harness must not silently relabel unrelated v1
++routes as those workload classes. In particular, `go/breeze/config.yaml` selects
++v1 and its current `main.go` does not implement the v2 serialization /
++deserialization handlers. This patch does not change framework application
++routes; complete six-class coverage across v1 frameworks requires a separate
++route-implementation change.
+--- a/config.yaml
++++ b/config.yaml
+@@ -35,7 +35,6 @@
+ benchmark:
+   powerjoular:
+     enabled: true
+-    image: web-frameworks-powerjoular:2.0.0
+   compatibility_workloads:
+     v2:
+       plaintext: "GET:/"
+--- a/run.sh
++++ b/run.sh
+@@ -112,7 +112,7 @@
+     echo "Cannot release TCP port 3000; check permissions to terminate its owner." >&2
+     exit 1
+   fi
+-  rm -rf "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results"
++  # Preserve existing measurements; create missing result directories only.
+   for level in $(printf '%s' "${CONCURRENCIES:-128,256,512}" | tr ',' ' '); do
+     mkdir -p "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results/$level"
+   done

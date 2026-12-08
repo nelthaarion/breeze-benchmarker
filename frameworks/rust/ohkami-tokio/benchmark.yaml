@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Ohkami (tokio)"
-version: "0.24"
-website: https://github.com/ohkami-rs/ohkami
-description: "Ohkami on the tokio runtime with its JSON / Query / Path extractors."

@@ -1,5 +1,0 @@
-schema_version: 1
-name: "goFiber"
-version: "3.7.0"
-website: https://gofiber.io/
-description: "goFiber \u2014\u2014\u2014 An Express-inspired web framework written in Go."

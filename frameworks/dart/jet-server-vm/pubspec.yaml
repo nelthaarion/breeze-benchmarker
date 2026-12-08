@@ -1,9 +1,0 @@
-name: bench
-publish_to: none
-
-environment:
-  sdk: "^3.14.0"
-
-dependencies:
-  jet_server:
-    path: /opt/bench-deps/jet_server

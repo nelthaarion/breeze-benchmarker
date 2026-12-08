@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Anole"
-version: "0.5"
-website: https://github.com/xuckless/anole
-description: "anole App (get/post routes; req.query/req.header/res.json)."

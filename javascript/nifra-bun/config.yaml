@@ -1,0 +1,5 @@
+framework:
+  website: nifra.dev
+  version: 5.17
+  engines:
+    - bun

@@ -1,5 +1,0 @@
-schema_version: 1
-name: "web"
-version: "0.0"
-website: https://git.urbach.dev/go/web
-description: "git.urbach.dev/go/web server with its router (Get / Router().Add); encoding/json for bodies."

@@ -1,8 +1,0 @@
-{
-  "name": "bench-app",
-  "version": "1.0.0",
-  "private": true,
-  "dependencies": {
-    "@morojs/moro": "1.9.1"
-  }
-}

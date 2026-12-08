@@ -1,5 +1,0 @@
-schema_version: 1
-name: "warp"
-version: "0.4"
-website: https://github.com/seanmonstar/warp
-description: "warp filters (path!, query, body::json, header::optional) with warp::reply::json."

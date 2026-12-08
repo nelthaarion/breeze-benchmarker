@@ -1,6 +1,0 @@
-{
-  "name": "bench-orm-sequelize",
-  "version": "1.0.0",
-  "private": true,
-  "dependencies": { "pg": "^8.11.0", "pg-hstore": "^2.3.4", "sequelize": "^6.37.0" }
-}

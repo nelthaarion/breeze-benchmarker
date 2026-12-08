@@ -1,9 +1,0 @@
-schema_version: 1
-name: GORM
-version: latest
-website: https://gorm.io
-description: >-
-  GORM's native API for single/multiple/insert/bulk/update/delete/relations (Select + Preload).
-  The correlated-subquery join is run through Raw() with the canonical SQL.
-notes: GORM defaults (default transactions around writes, no prepared-statement cache). Pool size comes from the platform.
-raw_sql: [orm_complex]

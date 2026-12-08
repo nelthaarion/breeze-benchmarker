@@ -1,5 +1,0 @@
-schema_version: 1
-name: "hashi"
-version: "0.1"
-website: https://github.com/nim-hashi/hashi
-description: "hashi router (get/post + path parameters); std/json for bodies."

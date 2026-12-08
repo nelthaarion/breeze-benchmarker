@@ -1,5 +1,0 @@
-schema_version: 1
-name: "khttp"
-version: "0.2"
-website: https://crates.io/crates/khttp
-description: "khttp epoll server with its own router; bodies built with serde_json."

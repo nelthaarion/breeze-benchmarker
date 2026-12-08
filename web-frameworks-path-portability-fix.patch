@@ -1,0 +1,214 @@
+--- a/.tasks/config.rake
++++ b/.tasks/config.rake
+@@ -78,7 +78,10 @@
+ 
+ def commands_for(language, framework, variant, provider = 'docker')
+   concurrencies = ENV.fetch('CONCURRENCIES', '128,256,512')
+-  directory = Dir.pwd
++  # Generated Makefiles are always executed from the repository root
++  # (run.sh and the documented manual commands both enforce this). Keep
++  # generated paths relative so moving the checkout never invalidates them.
++  directory = '.'
+ 
+   main_config = YAML.safe_load_file('config.yaml')
+   language_config = YAML.safe_load_file(File.join(directory, language, 'config.yaml'))
+@@ -176,8 +179,14 @@
+ 
+   hostname = File.join(directory, language, framework, "ip-#{variant}.txt")
+   cid_file = File.join(directory, language, framework, "cid-#{variant}.txt")
+-  saturation_probe = File.join(File.dirname(__FILE__), 'saturation.rb')
+-  latency_probe = File.join(File.dirname(__FILE__), 'latency_rate.rb')
++  saturation_probe = File.join('.tasks', 'saturation.rb')
++  latency_probe = File.join('.tasks', 'latency_rate.rb')
++  # These paths are embedded in generated Makefile shell recipes. Escape each
++  # complete argument so projects checked out under directories containing
++  # spaces remain runnable.
++  saturation_probe_arg = Shellwords.escape(saturation_probe)
++  latency_probe_arg = Shellwords.escape(latency_probe)
++  cid_file_arg = Shellwords.escape(cid_file)
+   zrk = "#{taskset}zrk --plain --closed -t #{threads}"
+ 
+   # Warm up with the same request scripts and closed-loop load as collection.
+@@ -214,13 +223,13 @@
+       # Fixed-rate latency remains a separate pass and is not mixed into the
+       # energy measurement for the closed-loop throughput workload.
+       latency_output = File.join(results_dir, "#{workload_name}_latency.json")
+-      rate = "`ruby #{latency_probe} --closed #{output} --spec #{latency_rate}`"
++      rate = "`ruby #{latency_probe_arg} --closed #{Shellwords.escape(output)} --spec #{Shellwords.escape(latency_rate)}`"
+       zrk_cmds << "#{taskset}zrk #{args} --plain -t #{threads} -R #{rate} --output #{Shellwords.escape(latency_output)} #{url} #{script_arguments}".rstrip
+     end
+ 
+-    commands[target] << "ruby #{saturation_probe} --cid #{cid_file} --start --state #{saturation_state}"
++    commands[target] << "ruby #{saturation_probe_arg} --cid #{cid_file_arg} --start --state #{Shellwords.escape(saturation_state)}"
+     commands[target] << zrk_cmds.join(' && ')
+-    commands[target] << "ruby #{saturation_probe} --cid #{cid_file} --stop --state #{saturation_state} --out #{saturation_out}"
++    commands[target] << "ruby #{saturation_probe_arg} --cid #{cid_file_arg} --stop --state #{Shellwords.escape(saturation_state)} --out #{Shellwords.escape(saturation_out)}"
+   end
+ 
+   concurrencies.split(',').each do |c|
+@@ -422,6 +431,17 @@
+   end
+ end
+ 
++desc 'Regenerate benchmark Makefiles without rebuilding Dockerfiles'
++task :makefiles do
++  Dir.glob('*/*/config.yaml').each do |path|
++    dir = File.dirname(path)
++    config = get_config_from(dir, engines_as_list: false)
++    engines = config.dig('framework', 'engines')
++    language, framework = dir.split(File::SEPARATOR)
++    create_makefile(language, framework, engines)
++  end
++end
++
+ desc 'Create Dockerfiles and Makefiles'
+ task :config do
+   Dir.glob('*/*/config.yaml').each do |path|
+--- a/run.sh
++++ b/run.sh
+@@ -1,4 +1,25 @@
+-BASEDIR=`pwd`
++#!/usr/bin/env bash
++# Resolve the repository root from this script, not from the caller's cwd.
++BASEDIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
++cd "$BASEDIR" || exit 1
++
++# Keep the result directories created here in sync with the concurrency levels
++# used by the Makefiles. Rake loads .env through Dotenv; the shell does not.
++if [ -z "${CONCURRENCIES:-}" ] && [ -f "$BASEDIR/.env" ]; then
++  CONCURRENCIES="$(sed -n 's/^CONCURRENCIES=//p' "$BASEDIR/.env" | tail -n 1)"
++fi
++export CONCURRENCIES
++
++# Generated .Makefiles contain paths derived from the checkout location.
++# Rebuild them on every run so moving/renaming the checkout cannot leave stale
++# absolute paths behind.
++if ! bundle exec rake makefiles; then
++  echo "Could not regenerate benchmark Makefiles. Run 'bundle install' first." >&2
++  exit 1
++fi
++
++LIST_FILE="$(mktemp)"
++trap 'rm -f "$LIST_FILE"' EXIT
+ 
+ # Host-networked benchmark servers share port 3000, including wildcard listeners
+ # that accept connections to 127.0.0.1. Clear it before starting each framework.
+@@ -70,46 +91,49 @@
+ done
+ 
+ if [ "$#" -eq 0 ]; then
+-	find . -mindepth 3 -type f -name config.yaml | grep -Ev 'imi-swoole' > ~/list.txt
++  find . -mindepth 3 -type f -name config.yaml ! -path '*imi-swoole*' > "$LIST_FILE"
+ else
+-	COUNT=`echo $1 | grep -c "/"`
+-	if [ "$COUNT" -eq 0 ]; then
+-		find $1 -mindepth 2 -type f -name config.yaml > ~/list.txt
+-	elif [ "$COUNT" -eq 1 ] ; then
+-		find $1 -mindepth 1 -type f -name config.yaml > ~/list.txt
+-	else
+-		echo "Illegal number of parameters" >&2
+-		exit 2
+-	fi
++  COUNT="$(awk -F '/' '{ print NF - 1 }' <<< "$1")"
++  if [ "$COUNT" -eq 0 ]; then
++    find "$1" -mindepth 2 -type f -name config.yaml > "$LIST_FILE"
++  elif [ "$COUNT" -eq 1 ]; then
++    find "$1" -mindepth 1 -type f -name config.yaml > "$LIST_FILE"
++  else
++    echo "Illegal number of parameters" >&2
++    exit 2
++  fi
+ fi
+ 
+-while read line ; do 
++while IFS= read -r line; do
+   echo "*********** ${line} *************"
+-  LANGUAGE=`echo $line | awk -F '/' '{print $(NF-2)}'`
+-  FRAMEWORK=`echo $line | awk -F '/' '{print $(NF-1)}'`
++  LANGUAGE="$(awk -F '/' '{print $(NF-2)}' <<< "$line")"
++  FRAMEWORK="$(awk -F '/' '{print $(NF-1)}' <<< "$line")"
+   if ! release_benchmark_port; then
+     echo "Cannot release TCP port 3000; check permissions to terminate its owner." >&2
+     exit 1
+   fi
+-  rm -fr  ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.results
++  rm -rf "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results"
+   for level in $(printf '%s' "${CONCURRENCIES:-128,256,512}" | tr ',' ' '); do
+-    mkdir -p ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.results/${level}
++    mkdir -p "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results/$level"
+   done
+-  make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile build
++  if ! make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" build; then
++    echo "Build failed for ${LANGUAGE}/${FRAMEWORK}" >&2
++    exit 1
++  fi
+   sleep 60
+-  make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile test
++  make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" test
+   ret=$?
+   if [ $ret -eq 0 ]; then
+-    make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile warmup
++    make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" warmup
+ #    make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile memory-idle
+-    if ! make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile collect; then
++    if ! make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" collect; then
+       echo "Collection failed for ${LANGUAGE}/${FRAMEWORK}; PowerJoular or benchmark validation failed." >&2
+-      make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile unbuild
++      make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" unbuild
+       exit 1
+     fi
+     sleep 5
+   else
+     echo "Failure in ${LANGUAGE}/${FRAMEWORK}"
+   fi
+-  make -f ${BASEDIR}/${LANGUAGE}/${FRAMEWORK}/.Makefile unbuild
+-done < ~/list.txt
++  make -f "$BASEDIR/$LANGUAGE/$FRAMEWORK/.Makefile" unbuild
++done < "$LIST_FILE"
+--- /dev/null
++++ b/PATH-PORTABILITY-FIX.md
+@@ -0,0 +1,44 @@
++# Path portability fix
++
++## Root cause
++
++The generated `.Makefile` files embedded the absolute checkout path captured when
++`rake config` was last run. After the checkout directory was renamed, `run.sh`
++continued using those stale commands. In addition, `saturation.rb` and
++`latency_rate.rb` paths were not consistently shell-escaped, and `run.sh` passed
++some Makefile paths without quoting.
++
++## Changes
++
++- Added `rake makefiles`, which regenerates all framework `.Makefile` files
++  without rebuilding Dockerfiles.
++- Changed generated Makefile paths to be repository-root-relative rather than
++  embedding the absolute checkout path.
++- Shell-escaped generated saturation/latency script arguments and related paths.
++- Updated `run.sh` to resolve the repository root from its own location, change
++  into that directory, regenerate Makefiles at startup, quote Makefile paths,
++  preserve paths containing spaces while reading framework lists, and use a
++  temporary list file instead of `~/list.txt`.
++- Made `run.sh` read `CONCURRENCIES` from `.env` when it is not already set in
++  the environment, keeping its pre-created result directories aligned with
++  the levels generated into the Makefiles.
++- Regenerated all 450 framework Makefiles in this archive so they contain no
++  stale checkout path.
++- Removed the transient `r.txt` run log from the project archive.
++
++## Validation
++
++- `rake makefiles` completed successfully for all framework configurations.
++- Regenerated Makefiles contain relative paths and no embedded old checkout
++  path.
++- `make -n -f go/breeze/.Makefile collect-64.gnet` completed successfully.
++- The same generation and dry-run checks passed with the checkout located in a
++  directory containing spaces.
++- `bash -n run.sh` and `ruby -c .tasks/config.rake` passed.
++- RSpec: 23 examples, 15 passed, 8 failed. All 8 failures are in the existing
++  `results_problems` tests and originate from `.tasks/helpers.rb:127`, where
++  `it` is used as an implicit block parameter in a way that resolves to the
++  RSpec `it` DSL method under the Ruby 3.3 runtime used for this check. This
++  code was not changed by the path fix.
++- Full Docker benchmark execution and real PowerJoular/RAPL measurements were
++  not run in this validation environment.

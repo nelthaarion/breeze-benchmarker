@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Gin"
-version: "1.x"
-website: https://gin-gonic.com
-description: "Gin in release mode with no logging middleware (framework defaults otherwise)."

@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Actix Web"
-version: "4.x"
-website: https://actix.rs
-description: "actix-web 4 with web::Json / web::Query extractors (framework defaults otherwise)."

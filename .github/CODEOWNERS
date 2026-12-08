@@ -1,10 +1,1 @@
-# Anything that defines "the rules" needs a maintainer review. Contributors normally touch
-# only frameworks/<language>/<name>/ and orms/<language>/<name>/.
-/frameworks/*/_platform/   @benchmark-maintainers
-/orms/*/_platform/         @benchmark-maintainers
-/orms/queries.yaml         @benchmark-maintainers
-/engine/                   @benchmark-maintainers
-/db/                       @benchmark-maintainers
-/docker-compose*.yml       @benchmark-maintainers
-/Makefile                  @benchmark-maintainers
-/.github/                  @benchmark-maintainers
+* @waghanza

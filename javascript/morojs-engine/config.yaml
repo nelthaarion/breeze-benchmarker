@@ -1,0 +1,5 @@
+specs: v2
+
+framework:
+  github: Moro-JS/engine
+  version: 1.2

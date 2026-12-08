@@ -1,5 +1,0 @@
-schema_version: 1
-name: "uWebSockets"
-version: "20.81"
-website: https://github.com/uNetworking/uWebSockets
-description: "uWebSockets C++ (one App per hardware thread, SO_REUSEPORT); JSON bodies built by a small shared header."

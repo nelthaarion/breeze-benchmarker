@@ -1,0 +1,9 @@
+reviewers:
+  - shootingfly
+
+framework:
+  github: runcobo/runcobo
+  version: 3.1
+
+environment:
+  SKIP_LOG: true

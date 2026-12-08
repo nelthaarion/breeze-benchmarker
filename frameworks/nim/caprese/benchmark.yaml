@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Caprese"
-version: "0.1"
-website: https://github.com/zenywallet/caprese
-description: "Caprese server macro DSL (routes: get/post) with std/json bodies."

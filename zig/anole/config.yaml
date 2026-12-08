@@ -1,0 +1,8 @@
+specs: v1
+
+reviewers:
+  - xuckless
+
+framework:
+  github: xuckless/anole
+  version: "0.5"

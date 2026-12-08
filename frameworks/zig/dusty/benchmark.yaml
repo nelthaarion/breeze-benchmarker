@@ -1,5 +1,0 @@
-schema_version: 1
-name: "dusty"
-version: "0.6"
-website: https://github.com/lalinsky/dusty
-description: "dusty on the zio runtime (router get/post, req.query/req.header/res.json)."

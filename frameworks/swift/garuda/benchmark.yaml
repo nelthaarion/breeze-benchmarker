@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Garuda"
-version: "2.1"
-website: https://github.com/grepjava/garuda
-description: "Garuda Application (get/post routes, request.withParameter); Foundation JSON for bodies."

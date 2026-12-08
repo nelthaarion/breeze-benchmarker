@@ -1,8 +1,0 @@
-{
-  "name": "bench-app",
-  "version": "1.0.0",
-  "private": true,
-  "dependencies": {
-    "uWebSockets.js": "https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.71.0.tar.gz"
-  }
-}

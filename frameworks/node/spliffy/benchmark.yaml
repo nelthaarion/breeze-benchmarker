@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Spliffy"
-version: "1.7"
-website: https://github.com/srfnstack/spliffy
-description: "Spliffy file-system routes (www/<route>/index.rt.js, www/route/$id.rt.js). Flat layout: \"~\" in a file name stands for a directory separator and is expanded by the platform."

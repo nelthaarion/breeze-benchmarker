@@ -1,5 +1,0 @@
-schema_version: 1
-name: "httpbeast"
-version: "0.4"
-website: https://github.com/dom96/httpbeast
-description: "httpbeast with a hand-written dispatcher on (method, path); std/json for bodies."

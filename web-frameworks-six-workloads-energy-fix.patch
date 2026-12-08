@@ -1,0 +1,7267 @@
+diff -ruN a/.env b/.env
+--- a/.env	2026-12-06 10:50:14.000000000 +0000
++++ b/.env	2026-12-07 19:13:53.905398456 +0000
+@@ -1,6 +1,6 @@
+ DATABASE_URL=postgresql://postgres@localhost/benchmark
+ DURATION=15s
+-CONCURRENCIES=64,256,512
++CONCURRENCIES=128,256,512
+ 
+ SERVER_CPUS=0-3
+-LOAD_CPUS=4-15
++LOAD_CPUS=4-11
+diff -ruN a/.load_scripts/bench_cached_plaintext.lua b/.load_scripts/bench_cached_plaintext.lua
+--- a/.load_scripts/bench_cached_plaintext.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_cached_plaintext.lua	2026-12-07 19:12:49.416027303 +0000
+@@ -0,0 +1,5 @@
++function init(args)
++  local root = args[1] or "."
++  local common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++end
+diff -ruN a/.load_scripts/bench_cached_query.lua b/.load_scripts/bench_cached_query.lua
+--- a/.load_scripts/bench_cached_query.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_cached_query.lua	2026-12-07 19:12:49.417124478 +0000
+@@ -0,0 +1,11 @@
++local keys = {"abcdefgh", "ijklmnop", "qrstuvwx"}
++local index = 0
++function init(args)
++  local root = args[1] or "."
++  local common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++end
++function request()
++  index = (index % #keys) + 1
++  return wrk.format("GET", "/bench/cached/query?key=" .. keys[index])
++end
+diff -ruN a/.load_scripts/bench_json.lua b/.load_scripts/bench_json.lua
+--- a/.load_scripts/bench_json.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_json.lua	2026-12-07 19:12:49.412709400 +0000
+@@ -0,0 +1,10 @@
++local body = '{"id":42,"name":"benchmark","value":12345}'
++function init(args)
++  local root = args[1] or "."
++  local common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++  wrk.headers["Content-Type"] = "application/json"
++end
++function request()
++  return wrk.format("POST", "/bench/json", wrk.headers, body)
++end
+diff -ruN a/.load_scripts/bench_path.lua b/.load_scripts/bench_path.lua
+--- a/.load_scripts/bench_path.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_path.lua	2026-12-07 19:12:49.415008046 +0000
+@@ -0,0 +1,16 @@
++local n = 0
++local threads = 0
++function setup(thread)
++  threads = threads + 1
++  thread:set("tid", threads)
++end
++function init(args)
++  local root = args[1] or "."
++  local common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++  n = (tid or 0) * 1000003
++end
++function request()
++  n = (n + 7919) % 100000000
++  return wrk.format("GET", string.format("/bench/path/%08d", n))
++end
+diff -ruN a/.load_scripts/bench_plaintext.lua b/.load_scripts/bench_plaintext.lua
+--- a/.load_scripts/bench_plaintext.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_plaintext.lua	2026-12-07 19:12:49.411763293 +0000
+@@ -0,0 +1,5 @@
++function init(args)
++  local root = args[1] or "."
++  local common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++end
+diff -ruN a/.load_scripts/bench_query.lua b/.load_scripts/bench_query.lua
+--- a/.load_scripts/bench_query.lua	1970-01-01 00:00:00.000000000 +0000
++++ b/.load_scripts/bench_query.lua	2026-12-07 19:12:49.413640945 +0000
+@@ -0,0 +1,17 @@
++local common
++local next_token
++local threads = 0
++function setup(thread)
++  threads = threads + 1
++  thread:set("tid", threads)
++end
++function init(args)
++  local root = args[1] or "."
++  common = dofile(root .. "/.load_scripts/common.lua")
++  common.configure()
++  next_token = common.sequence(tid)
++end
++function request()
++  local token = next_token()
++  return wrk.format("GET", "/bench/query?seed=" .. token)
++end
+diff -ruN a/.tasks/collect.rake b/.tasks/collect.rake
+--- a/.tasks/collect.rake	2026-12-07 14:32:32.000000000 +0000
++++ b/.tasks/collect.rake	2026-12-07 19:15:08.231673215 +0000
+@@ -176,6 +176,14 @@
+     language, framework, _, concurrency = file.split('/')
+     workload = File.basename(File.dirname(file)).tr('-', '_')
+     data = JSON.load_file(file, symbolize_names: true)
++    unless data[:valid] && data[:process_energy_joules] && data[:system_cpu_energy_joules]
++      warn "#{file}: skipping invalid or incomplete PowerJoular measurement"
++      next
++    end
++
++    benchmark_file = File.join(File.dirname(File.dirname(File.dirname(file))), "#{workload.tr('_', '-')}.json")
++    benchmark = File.file?(benchmark_file) ? JSON.load_file(benchmark_file, symbolize_names: true) : {}
++    requests = benchmark[:requests].to_f
+     framework_id = collector.upsert_framework(language, framework)
+     concurrency_level_id = collector.upsert_concurrency(concurrency)
+     results = {
+@@ -185,8 +193,21 @@
+       "#{workload}_process_energy_is_estimated".to_sym => (data[:process_energy_is_estimated] ? 1 : 0),
+       "#{workload}_system_cpu_energy_joules".to_sym => data[:system_cpu_energy_joules],
+       "#{workload}_system_cpu_average_watts".to_sym => data[:system_cpu_average_watts],
+-      "#{workload}_system_cpu_energy_is_estimated".to_sym => (data[:system_energy_is_estimated] ? 1 : 0)
++      "#{workload}_system_cpu_energy_is_estimated".to_sym => (data[:system_energy_is_estimated] ? 1 : 0),
++      "#{workload}_process_energy_coverage".to_sym => data[:process_coverage_ratio],
++      "#{workload}_system_energy_coverage".to_sym => data[:system_coverage_ratio]
+     }
++    if requests.positive?
++      results["#{workload}_process_joules_per_million_requests".to_sym] = data[:process_energy_joules] * 1_000_000.0 / requests
++      results["#{workload}_system_cpu_joules_per_million_requests".to_sym] = data[:system_cpu_energy_joules] * 1_000_000.0 / requests
++    end
++    if data[:system_gpu_energy_joules]
++      results["#{workload}_system_gpu_energy_joules".to_sym] = data[:system_gpu_energy_joules]
++      results["#{workload}_system_gpu_average_watts".to_sym] = data[:system_gpu_average_watts]
++      if requests.positive?
++        results["#{workload}_system_gpu_joules_per_million_requests".to_sym] = data[:system_gpu_energy_joules] * 1_000_000.0 / requests
++      end
++    end
+     collector.insert_metrics(framework_id, results, concurrency_level_id)
+   end
+ 
+diff -ruN a/.tasks/config.rake b/.tasks/config.rake
+--- a/.tasks/config.rake	2026-12-07 11:33:38.000000000 +0000
++++ b/.tasks/config.rake	2026-12-07 19:14:21.736593212 +0000
+@@ -104,6 +104,24 @@
+     [name, method, uri]
+   end
+   compatibility = app_config.dig('benchmark', 'compatibility_workloads', specs) || {}
++  required_workloads = %w[plaintext json query path-param cached-plaintext cached-query]
++  unless compatibility.empty?
++    missing = required_workloads - compatibility.select { |_, route| route.is_a?(String) && !route.empty? }.keys
++    raise ArgumentError, "#{language}/#{framework} #{specs} workload contract is incomplete: #{missing.join(', ')}" unless missing.empty?
++
++    routes_by_name = compatibility.to_h do |name, route|
++      method, uri = route.split(':', 2)
++      raise ArgumentError, "invalid workload route for #{language}/#{framework}: #{name}=#{route.inspect}" unless method && uri && %w[GET POST PUT PATCH DELETE].include?(method)
++      [name, [method, uri.split('?', 2).first]]
++    end
++    %w[plaintext cached-plaintext].each do |name|
++      raise ArgumentError, "#{language}/#{framework}: #{name} must not alias another workload route" if routes_by_name[name] == routes_by_name[name == 'plaintext' ? 'cached-plaintext' : 'plaintext']
++    end
++    %w[query cached-query].each do |name|
++      other = name == 'query' ? 'cached-query' : 'query'
++      raise ArgumentError, "#{language}/#{framework}: #{name} must not alias #{other}" if routes_by_name[name] == routes_by_name[other]
++    end
++  end
+   compatibility.each do |name, route|
+     next unless route.is_a?(String)
+ 
+@@ -113,14 +131,15 @@
+   powerjoular_config = app_config.dig('benchmark', 'powerjoular') || {}
+   powerjoular_default = powerjoular_config.fetch('enabled', true) ? 'required' : 'off'
+   powerjoular_enabled = ENV.fetch('POWERJOULAR', powerjoular_default) != 'off'
+-  powerjoular_image = ENV.fetch('POWERJOULAR_IMAGE', powerjoular_config.fetch('image', 'web-frameworks-powerjoular:2.0.0'))
+ 
+   # Pin the server and load generator independently when CPU sets are supplied.
+   server_cpus = ENV.fetch('SERVER_CPUS', nil)
+   load_cpus = ENV.fetch('LOAD_CPUS', nil)
+   cpuset = server_cpus ? "--cpuset-cpus=#{server_cpus} " : ''
+   docker_run_options = app_config.dig('language', 'docker_run_options').to_s
+-  taskset = load_generator_prefix(load_cpus)
++  zrk_container = ['ruby', '.tasks/zrk_container.rb']
++  zrk_container += ['--cpus', load_cpus] if load_cpus
++  zrk_prefix = zrk_container.shelljoin + ' -- '
+ 
+   options = { language: language, framework: framework, variant: variant, cpuset: cpuset,
+               docker_run_options: docker_run_options, v2: specs == 'v2', manifest: "#{MANIFESTS[:container]}.#{variant}" }
+@@ -187,7 +206,7 @@
+   saturation_probe_arg = Shellwords.escape(saturation_probe)
+   latency_probe_arg = Shellwords.escape(latency_probe)
+   cid_file_arg = Shellwords.escape(cid_file)
+-  zrk = "#{taskset}zrk --plain --closed -t #{threads}"
++  zrk = "#{zrk_prefix}zrk --plain --closed -t #{threads}"
+ 
+   # Warm up with the same request scripts and closed-loop load as collection.
+   named_workloads.each do |_name, method, uri|
+@@ -215,7 +234,7 @@
+       script_arguments = request[:arguments].shelljoin
+       measure = "#{zrk} #{args} --output #{Shellwords.escape(output)} #{url} #{script_arguments}".rstrip
+       if powerjoular_enabled
+-        measure = "POWERJOULAR_IMAGE=#{Shellwords.escape(powerjoular_image)} ruby .tasks/powerjoular_measure.rb --cid-file #{Shellwords.escape(cid_file)} --out #{Shellwords.escape(power_output)} -- #{measure}"
++        measure = "ruby .tasks/powerjoular_measure.rb --cid-file #{Shellwords.escape(cid_file)} --out #{Shellwords.escape(power_output)} -- #{measure}"
+       end
+       zrk_cmds << measure
+       next if latency_rate.empty?
+@@ -224,7 +243,7 @@
+       # energy measurement for the closed-loop throughput workload.
+       latency_output = File.join(results_dir, "#{workload_name}_latency.json")
+       rate = "`ruby #{latency_probe_arg} --closed #{Shellwords.escape(output)} --spec #{Shellwords.escape(latency_rate)}`"
+-      zrk_cmds << "#{taskset}zrk #{args} --plain -t #{threads} -R #{rate} --output #{Shellwords.escape(latency_output)} #{url} #{script_arguments}".rstrip
++      zrk_cmds << "#{zrk_prefix}zrk #{args} --plain -t #{threads} -R #{rate} --output #{Shellwords.escape(latency_output)} #{url} #{script_arguments}".rstrip
+     end
+ 
+     commands[target] << "ruby #{saturation_probe_arg} --cid #{cid_file_arg} --start --state #{Shellwords.escape(saturation_state)}"
+diff -ruN a/.tasks/powerjoular.Dockerfile b/.tasks/powerjoular.Dockerfile
+--- a/.tasks/powerjoular.Dockerfile	2026-12-07 14:31:04.000000000 +0000
++++ b/.tasks/powerjoular.Dockerfile	1970-01-01 00:00:00.000000000 +0000
+@@ -1,6 +0,0 @@
+-FROM debian:trixie-slim
+-COPY powerjoular-glibc-2.35_2.0.0_amd64.deb /tmp/powerjoular.deb
+-RUN dpkg-deb -x /tmp/powerjoular.deb /opt/powerjoular \
+-    && install -m 0755 /opt/powerjoular/usr/bin/powerjoular /usr/local/bin/powerjoular \
+-    && rm -rf /opt/powerjoular /tmp/powerjoular.deb
+-ENTRYPOINT ["/usr/local/bin/powerjoular"]
+diff -ruN a/.tasks/powerjoular_csv.rb b/.tasks/powerjoular_csv.rb
+--- a/.tasks/powerjoular_csv.rb	2026-12-07 14:36:22.000000000 +0000
++++ b/.tasks/powerjoular_csv.rb	2026-12-07 19:13:04.116306502 +0000
+@@ -3,34 +3,61 @@
+ require 'csv'
+ 
+ module PowerJoularCSV
+-  # Integrate PowerJoular's timestamped CPU-power samples with the trapezoidal
+-  # rule. The process CSV is CPU-share attribution; the system CSV is RAPL.
+-  def self.measurement(path, process:)
++  # Integrate timestamped watt samples over the exact benchmark window.
++  # PowerJoular samples at ~1 Hz; edge values are linearly extrapolated only
++  # when the nearest sample is <= 1.5 s away. Large internal gaps invalidate
++  # the measurement instead of silently reporting partial energy as complete.
++  def self.measurement(path, process:, from:, to:, column: 'CPU Power')
++    return nil unless File.file?(path) && to > from
++
+     rows = CSV.read(path, headers: true)
+     headers = rows.headers.compact
+-    return nil unless headers.include?('Timestamp') && headers.include?('CPU Power')
++    return nil unless headers.include?('Timestamp') && headers.include?(column)
+     return nil if process && (!headers.include?('CPU Usage') || headers.include?('Total Power'))
+     return nil if !process && !headers.include?('Total Power')
+ 
+     samples = rows.filter_map do |row|
+       timestamp = Float(row['Timestamp'], exception: false)
+-      watts = Float(row['CPU Power'], exception: false)
+-      next unless timestamp && watts && watts >= 0
++      watts = Float(row[column], exception: false)
++      usage = Float(row['CPU Usage'], exception: false)
++      next unless timestamp && watts && watts >= 0 && usage && usage >= 0
++      next unless timestamp >= from - 2 && timestamp <= to + 2
++
+       [timestamp, watts]
+-    end.sort_by(&:first)
+-    samples = samples.uniq { |sample| sample[0] }
++    end.sort_by(&:first).uniq { |sample| sample[0] }
+     return nil if samples.length < 2
+ 
+-    intervals = samples.each_cons(2).filter_map do |left, right|
+-      dt = right[0] - left[0]
+-      next unless dt.positive? && dt <= 30
+-      [dt, ((left[1] + right[1]) / 2.0) * dt]
++    # Keep samples bracketing the requested interval and synthesize boundary
++    # points from the closest valid reading only within one sampling period.
++    before = samples.select { |timestamp, _| timestamp <= from }.last
++    after = samples.find { |timestamp, _| timestamp >= to }
++    first_inside = samples.find { |timestamp, _| timestamp > from }
++    last_inside = samples.select { |timestamp, _| timestamp < to }.last
++    left = before || first_inside
++    right = after || last_inside
++    return nil unless left && right
++    return nil if (left[0] - from).abs > 1.5 || (right[0] - to).abs > 1.5
++
++    points = samples.select { |timestamp, _| timestamp > from && timestamp < to }
++    points.unshift([from, left[1]])
++    points << [to, right[1]]
++    points.sort_by!(&:first)
++
++    energy = 0.0
++    points.each_cons(2) do |(t0, w0), (t1, w1)|
++      dt = t1 - t0
++      return nil unless dt.positive? && dt <= 2.5
++
++      energy += ((w0 + w1) / 2.0) * dt
+     end
+-    return nil if intervals.empty?
+ 
+-    duration = intervals.sum(&:first)
+-    energy = intervals.sum(&:last)
++    duration = points.last[0] - points.first[0]
++    return nil unless duration >= (to - from) * 0.995
++
+     { energy_joules: energy, duration_seconds: duration, average_watts: energy / duration,
+-      samples: samples.length, first_timestamp: samples.first[0], last_timestamp: samples.last[0] }
++      samples: samples.length, first_timestamp: samples.first[0], last_timestamp: samples.last[0],
++      coverage_ratio: (duration / (to - from)).clamp(0.0, 1.0) }
++  rescue CSV::MalformedCSVError, Errno::ENOENT
++    nil
+   end
+ end
+diff -ruN a/.tasks/powerjoular_measure.rb b/.tasks/powerjoular_measure.rb
+--- a/.tasks/powerjoular_measure.rb	2026-12-07 12:05:30.000000000 +0000
++++ b/.tasks/powerjoular_measure.rb	2026-12-07 19:13:35.998952028 +0000
+@@ -1,9 +1,7 @@
+ # frozen_string_literal: true
+ 
+-# Run one zrk workload while PowerJoular monitors every server process name
+-# visible in the framework container's PID namespace. The monitor runs in a
+-# separate container, so it is not part of the server's measured cgroup.
+-
++# Measure a single workload with PowerJoular on the host. Docker's PID namespace
++# is deliberately not used for the monitor: PowerJoular needs host RAPL access.
+ require_relative 'powerjoular_csv'
+ require 'fileutils'
+ require 'json'
+@@ -15,137 +13,147 @@
+ options = {}
+ OptionParser.new do |opts|
+   opts.on('--cid-file PATH') { |value| options[:cid_file] = value }
+-  opts.on('--out PATH') { |value| options[:out] = value }
++  opts.on('--out DIR') { |value| options[:out] = value }
+ end.order!
+ command = ARGV
+ raise 'usage: powerjoular_measure.rb --cid-file CID --out DIR -- COMMAND...' unless options[:cid_file] && options[:out] && !command.empty?
+ 
+-IMAGE = ENV.fetch('POWERJOULAR_IMAGE', 'web-frameworks-powerjoular:2.0.0')
+-SKIP_PROCESS_NAMES = %w[sh bash dash ash zsh tini docker-init init sleep pause s6-svscan s6-supervise].freeze
+-
+ def capture!(*args)
+   stdout, stderr, status = Open3.capture3(*args)
+   raise "#{args.shelljoin} failed (#{status.exitstatus}): #{stderr.strip}" unless status.success?
+   stdout
+ end
+ 
+-def ensure_image!
+-  return if system('docker', 'image', 'inspect', IMAGE, out: File::NULL, err: File::NULL)
+-
+-  capture!('docker', 'build', '-f', '.tasks/powerjoular.Dockerfile', '-t', IMAGE, '.')
+-end
+-
+-def process_names(container_id)
+-  # Docker's `top` implementation expects the ps output to include a PID
+-  # column. Asking for `comm` alone can fail with:
+-  # "Couldn't find PID field in ps output". Keep PID in the output, then
+-  # pass only the command name to PowerJoular's -a filter.
++def host_processes(container_id)
+   output = capture!('docker', 'top', container_id, '-eo', 'pid,comm')
+-  names = output.lines.filter_map do |line|
++  output.lines.filter_map do |line|
+     fields = line.strip.split(/\s+/, 2)
+-    next unless fields.length == 2
+-    next unless fields[0].match?(/\A\d+\z/)
++    next unless fields.length == 2 && fields[0].match?(/\A\d+\z/)
+ 
+-    fields[1].strip
+-  end.uniq
+-  application_names = names.reject { |name| SKIP_PROCESS_NAMES.include?(File.basename(name).downcase) }
+-  application_names.empty? ? names : application_names
++    pid = fields[0].to_i
++    comm = File.basename(fields[1].strip)
++    next if %w[sh bash dash ash zsh tini docker-init init sleep pause s6-svscan s6-supervise].include?(comm.downcase)
++
++    { pid: pid, comm: comm }
++  end.uniq { |entry| entry[:pid] }
+ end
+ 
++def sudo_prefix
++  Process.uid.zero? ? [] : ['sudo']
++end
+ 
+ cid = File.read(options[:cid_file]).strip
+ raise 'framework container ID is empty' if cid.empty?
+ raise 'framework container is not running' unless capture!('docker', 'inspect', '--format', '{{.State.Running}}', cid).strip == 'true'
+-raise 'the bundled PowerJoular package is amd64-only; run this benchmark on an x86_64 host' unless RUBY_PLATFORM.include?('x86_64')
++raise 'PowerJoular is not installed on the host (install PowerJoular 2.0.0)' unless system('sh', '-c', 'command -v powerjoular >/dev/null 2>&1')
++raise 'PowerJoular requires an x86_64 host for the configured RAPL setup' unless RUBY_PLATFORM.include?('x86_64')
+ 
+-ensure_image!
+-names = process_names(cid)
+-raise 'PowerJoular could not identify an application process in the framework container' if names.empty?
++processes = host_processes(cid)
++raise 'No application process found in the running framework container' if processes.empty?
+ 
+ out_dir = File.expand_path(options[:out])
+-FileUtils.rm_rf(out_dir)
++FileUtils.mkdir_p(File.dirname(out_dir))
++if File.exist?(out_dir)
++  archive = File.join(File.dirname(out_dir), 'archive', Time.now.utc.strftime('%Y%m%dT%H%M%S.%6NZ'), File.basename(out_dir))
++  FileUtils.mkdir_p(File.dirname(archive))
++  FileUtils.mv(out_dir, archive)
++end
+ FileUtils.mkdir_p(out_dir)
+-monitors = []
+-started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ 
++# The first non-wrapper process is the container's application entry process.
++# Monitoring one PID avoids double-counting worker processes; PowerJoular's
++# process value is an attribution of CPU package power, not a direct RAPL rail.
++target = processes.first
++system_csv = File.join(out_dir, 'system.csv')
++log_file = File.join(out_dir, 'powerjoular.log')
++argv = sudo_prefix + ['powerjoular', '-p', target[:pid].to_s, '-f', system_csv]
++
++monitor_pid = nil
++timing_base = File.join(Dir.pwd, ".zrk-timing-#{Process.pid}")
++["#{timing_base}.start", "#{timing_base}.end"].each { |path| FileUtils.rm_f(path) }
++ENV['ZRK_TIMING_FILE'] = timing_base.sub(Dir.pwd + File::SEPARATOR, '/workspace/')
++monitor_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ begin
+-  names.each_with_index do |app_name, index|
+-    slug = app_name.gsub(/[^a-zA-Z0-9_.-]/, '_')
+-    monitor_dir = File.join(out_dir, "process-#{index}-#{slug}")
+-    FileUtils.mkdir_p(monitor_dir)
+-    monitor_name = "wf-pj-#{Process.pid}-#{index}"
+-    args = [
+-      'docker', 'run', '--detach', '--name', monitor_name,
+-      "--pid=container:#{cid}",
+-      '--mount', 'type=bind,source=/sys,target=/sys,readonly',
+-      '--mount', "type=bind,source=#{monitor_dir},target=/out",
+-      IMAGE, '-a', app_name, '-f', '/out/system.csv'
+-    ]
+-    capture!(*args)
+-    monitors << monitor_name
++  File.open(log_file, 'w') do |log|
++    monitor_pid = Process.spawn(*argv, out: log, err: log, pgroup: true)
+   end
+ 
+-  sleep 0.25
+-  monitors.each do |name|
+-    stdout, stderr, status = Open3.capture3('docker', 'inspect', '--format', '{{.State.Running}}', name)
+-    unless status.success? && stdout.strip == 'true'
+-      logs, = Open3.capture3('docker', 'logs', name)
+-      raise "PowerJoular monitor #{name} did not initialize (#{stderr.strip}): #{logs.strip}"
+-    end
++  # Wait for the first sample and fail early if sudo/PowerJoular cannot start.
++  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 12
++  until File.file?(system_csv) && File.size?(system_csv).to_i.positive?
++    waited = Process.waitpid(monitor_pid, Process::WNOHANG)
++    raise "PowerJoular exited before producing data; see #{log_file}" if waited
++    raise "PowerJoular did not produce its first sample; see #{log_file}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
++    sleep 0.2
+   end
+ 
++  # Allow a full sampling boundary before the load starts.
++  sleep 1.1
++  command_started_at = Time.now.to_f
+   unless system(*command)
+-    status = $?.exitstatus || 1
+-    raise "benchmark command failed with exit status #{status}"
++    raise "Benchmark command failed with exit status #{$?.exitstatus || 1}"
+   end
+-ensure
+-  monitors.reverse_each do |name|
+-    system('docker', 'stop', '--time', '3', name, out: File::NULL, err: File::NULL)
+-    system('docker', 'rm', '-f', name, out: File::NULL, err: File::NULL)
++  command_finished_at = Time.now.to_f
++  start_marker = "#{timing_base}.start"
++  end_marker = "#{timing_base}.end"
++  if File.file?(start_marker) && File.file?(end_marker)
++    benchmark_started_at = Float(File.read(start_marker).strip)
++    benchmark_finished_at = Float(File.read(end_marker).strip)
++  else
++    raise 'Zrk container did not produce precise benchmark timing markers'
+   end
+-end
+-
+-finished_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+-process_dirs = Dir.glob(File.join(out_dir, 'process-*')).select { |path| File.directory?(path) }
+-raise 'PowerJoular monitor directories are missing' if process_dirs.empty?
+-
+-process_measurements = process_dirs.map do |directory|
+-  process_files = Dir.glob(File.join(directory, '*.csv')).select do |path|
++ensure
++  if monitor_pid
++    begin
++      Process.kill('INT', -monitor_pid)
++    rescue Errno::ESRCH
++      nil
++    end
+     begin
+-      header = CSV.open(path, &:readline)
+-      header.include?('CPU Power') && header.include?('CPU Usage') && !header.include?('Total Power')
+-    rescue StandardError
+-      false
++      Process.waitpid(monitor_pid)
++    rescue Errno::ECHILD
++      nil
+     end
+   end
+-  raise "PowerJoular produced no process CSV for #{File.basename(directory)}" if process_files.empty?
+-
+-  measurement = PowerJoularCSV.measurement(process_files.first, process: true)
+-  raise "PowerJoular produced insufficient valid samples for #{File.basename(directory)}" unless measurement
+-  measurement
+ end
+ 
+-system_file = File.join(process_dirs.first, 'system.csv')
+-system_measurement = File.file?(system_file) && PowerJoularCSV.measurement(system_file, process: false)
+-raise 'PowerJoular produced no valid system RAPL CSV samples; refusing to publish this benchmark result' unless system_measurement
+-raise 'PowerJoular system RAPL energy was zero; no valid CPU energy source was measured' unless system_measurement[:energy_joules].positive?
++monitor_finished = Process.clock_gettime(Process::CLOCK_MONOTONIC)
++process_csv = "#{File.basename(system_csv, '.csv')}-#{target[:pid]}.csv"
++process_csv = File.join(out_dir, process_csv)
++system_measurement = PowerJoularCSV.measurement(system_csv, process: false, from: benchmark_started_at, to: benchmark_finished_at)
++gpu_measurement = PowerJoularCSV.measurement(system_csv, process: false, from: benchmark_started_at, to: benchmark_finished_at, column: 'GPU Power')
++process_measurement = PowerJoularCSV.measurement(process_csv, process: true, from: benchmark_started_at, to: benchmark_finished_at)
++
++raise 'PowerJoular system CSV has fewer than two valid samples' unless system_measurement
++raise 'PowerJoular process CSV has fewer than two valid samples' unless process_measurement
++raise 'PowerJoular process CSV contains no attributable CPU energy' unless process_measurement[:energy_joules].positive?
++raise 'PowerJoular samples do not cover the complete benchmark interval' unless process_measurement[:coverage_ratio] >= 0.995 && system_measurement[:coverage_ratio] >= 0.995
+ 
+-process_energy = process_measurements.sum { |measurement| measurement[:energy_joules] }
+ result = {
+-  source: 'powerjoular-2.0.0',
+-  hardware_source: 'RAPL_CPU_package',
+-  process_attribution: 'PowerJoular_CPU_usage_share',
++  source: 'powerjoular-2.0.0-host',
++  hardware_source: 'Intel_RAPL_CPU_package',
++  process_attribution: 'PowerJoular_process_CPU_usage_share',
+   process_attribution_is_estimated: true,
+-  estimated_from_tdp: false,
++  process_energy_is_estimated: true,
+   system_energy_is_estimated: false,
+-  process_names: names,
+-  process_energy_joules: process_energy.round(6),
+-  process_average_watts: process_measurements.sum { |measurement| measurement[:average_watts] }.round(6),
+-  process_samples: process_measurements.sum { |measurement| measurement[:samples] },
++  process: target,
++  process_pid: target[:pid],
++  process_energy_joules: process_measurement[:energy_joules].round(6),
++  process_average_watts: process_measurement[:average_watts].round(6),
++  process_samples: process_measurement[:samples],
++  process_measurement_seconds: process_measurement[:duration_seconds].round(3),
+   system_cpu_energy_joules: system_measurement[:energy_joules].round(6),
+   system_cpu_average_watts: system_measurement[:average_watts].round(6),
++  system_gpu_energy_joules: gpu_measurement && gpu_measurement[:energy_joules].round(6),
++  system_gpu_average_watts: gpu_measurement && gpu_measurement[:average_watts].round(6),
++  system_gpu_samples: gpu_measurement && gpu_measurement[:samples],
++  system_gpu_energy_is_estimated: false,
+   system_samples: system_measurement[:samples],
+-  monitor_wall_seconds: (finished_at - started_at).round(3),
+-  process_energy_is_estimated: true
++  system_measurement_seconds: system_measurement[:duration_seconds].round(3),
++  benchmark_wall_seconds: (benchmark_finished_at - benchmark_started_at).round(3),
++  monitor_wall_seconds: (monitor_finished - monitor_started).round(3),
++  process_coverage_ratio: process_measurement[:coverage_ratio].round(4),
++  system_coverage_ratio: system_measurement[:coverage_ratio].round(4),
++  valid: process_measurement[:coverage_ratio] >= 0.995 && system_measurement[:coverage_ratio] >= 0.995
+ }
+ File.write(File.join(out_dir, 'powerjoular.json'), JSON.pretty_generate(result) + "\n")
+diff -ruN a/.tasks/workload_coverage.rb b/.tasks/workload_coverage.rb
+--- a/.tasks/workload_coverage.rb	1970-01-01 00:00:00.000000000 +0000
++++ b/.tasks/workload_coverage.rb	2026-12-07 19:14:13.986809362 +0000
+@@ -0,0 +1,30 @@
++# frozen_string_literal: true
++
++require 'json'
++require 'yaml'
++
++REQUIRED = %w[plaintext json query path-param cached-plaintext cached-query].freeze
++
++frameworks = Dir.glob('*/*/config.yaml').sort.map do |path|
++  config = YAML.safe_load_file(path) || {}
++  specs = config.fetch('specs', 'v2').to_s
++  workloads = config.dig('benchmark', 'compatibility_workloads', specs) || {}
++  missing = REQUIRED - workloads.select { |_, route| route.is_a?(String) && !route.empty? }.keys
++  {
++    framework: path.delete_suffix('/config.yaml'),
++    specs: specs,
++    implemented: REQUIRED.length - missing.length,
++    required: REQUIRED.length,
++    missing: missing
++  }
++end
++
++complete = frameworks.select { |entry| entry[:missing].empty? }
++puts JSON.pretty_generate({
++  total_frameworks: frameworks.length,
++  complete_frameworks: complete.length,
++  incomplete_frameworks: frameworks.length - complete.length,
++  required_workloads: REQUIRED,
++  frameworks: frameworks
++})
++exit(1) if ARGV.include?('--strict') && complete.length != frameworks.length
+diff -ruN a/.tasks/workloads.rb b/.tasks/workloads.rb
+--- a/.tasks/workloads.rb	2026-12-07 14:37:28.000000000 +0000
++++ b/.tasks/workloads.rb	2026-12-07 19:13:20.819729272 +0000
+@@ -15,7 +15,13 @@
+     'user_id.lua' => [['GET', %r{\A/user/[^/]+\z}]],
+     'serialization.lua' => [['GET', '/serialization']],
+     'deserialization.lua' => [['POST', '/deserialization']],
+-    'upload.lua' => [['POST', '/upload']]
++    'upload.lua' => [['POST', '/upload']],
++    'bench_plaintext.lua' => [['GET', '/bench/plaintext']],
++    'bench_json.lua' => [['POST', '/bench/json']],
++    'bench_query.lua' => [['GET', '/bench/query']],
++    'bench_path.lua' => [['GET', %r{\A/bench/path/[^/]+\z}]],
++    'bench_cached_plaintext.lua' => [['GET', '/bench/cached/plaintext']],
++    'bench_cached_query.lua' => [['GET', '/bench/cached/query']]
+   }.freeze
+ 
+   def self.routes(specs: 'v2')
+diff -ruN a/.tasks/zrk_container.rb b/.tasks/zrk_container.rb
+--- a/.tasks/zrk_container.rb	1970-01-01 00:00:00.000000000 +0000
++++ b/.tasks/zrk_container.rb	2026-12-07 19:13:53.905134838 +0000
+@@ -0,0 +1,57 @@
++# frozen_string_literal: true
++
++# Run the host-installed zrk binary in an isolated Docker container. The binary
++# is copied into a tiny local image; benchmark scripts/results are bind-mounted.
++require 'fileutils'
++require 'open3'
++require 'shellwords'
++require 'tmpdir'
++
++args = ARGV.dup
++cpus = nil
++if args[0] == '--cpus'
++  cpus = args[1]
++  args.shift(2)
++end
++raise 'usage: zrk_container.rb [--cpus LIST] -- zrk zrk-arguments...' unless args.shift == '--' && args.shift == 'zrk' && !args.empty?
++
++def capture!(*argv)
++  out, err, status = Open3.capture3(*argv)
++  raise "#{argv.shelljoin} failed: #{err.strip}" unless status.success?
++  out
++end
++
++binary = capture!('sh', '-c', 'command -v zrk').strip
++raise 'zrk binary was not found on the host PATH' if binary.empty?
++version = capture!(binary, '--version').strip
++tag = "web-frameworks-zrk:#{version.split.last.gsub(/[^a-zA-Z0-9_.-]/, '_')}-timed"
++
++unless system('docker', 'image', 'inspect', tag, out: File::NULL, err: File::NULL)
++  Dir.mktmpdir('wf-zrk-image-') do |context|
++    FileUtils.cp(binary, File.join(context, 'zrk'))
++    File.write(File.join(context, 'zrk-entrypoint'), <<~'SH')
++      #!/bin/sh
++      if [ -n "${ZRK_TIMING_FILE:-}" ]; then date +%s.%N > "${ZRK_TIMING_FILE}.start"; fi
++      /usr/local/bin/zrk "$@"
++      status=$?
++      if [ -n "${ZRK_TIMING_FILE:-}" ]; then date +%s.%N > "${ZRK_TIMING_FILE}.end"; fi
++      exit "$status"
++    SH
++    File.write(File.join(context, 'Dockerfile'), <<~DOCKER)
++      FROM debian:trixie-slim
++      COPY zrk /usr/local/bin/zrk
++      COPY zrk-entrypoint /usr/local/bin/zrk-entrypoint
++      RUN apt-get update && apt-get install -y --no-install-recommends libgcc-s1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/* && chmod 0755 /usr/local/bin/zrk /usr/local/bin/zrk-entrypoint
++      ENTRYPOINT ["/usr/local/bin/zrk-entrypoint"]
++    DOCKER
++    capture!('docker', 'build', '-t', tag, context)
++  end
++end
++
++repo = Dir.pwd
++docker = ['docker', 'run', '--rm', '--network', 'host']
++docker += ["--cpuset-cpus=#{cpus}"] if cpus && !cpus.empty?
++docker += ['--mount', "type=bind,source=#{repo},target=/workspace", '--workdir', '/workspace']
++docker += ['-e', 'ZRK_TIMING_FILE'] if ENV['ZRK_TIMING_FILE']
++docker += [tag]
++exec(*docker, *args)
+diff -ruN a/PATCH-NOTES.md b/PATCH-NOTES.md
+--- a/PATCH-NOTES.md	1970-01-01 00:00:00.000000000 +0000
++++ b/PATCH-NOTES.md	2026-12-07 19:14:46.907706718 +0000
+@@ -0,0 +1,37 @@
++# Benchmark workload and energy-measurement patch
++
++## Implemented in this patch
++
++- Preserved the original v1/v2 benchmark routes and the existing result archives.
++- Added six distinct workload endpoints to `go/breeze/main.go`:
++  - `GET /bench/plaintext`: fixed non-empty plaintext.
++  - `POST /bench/json`: JSON body binding and JSON response serialization.
++  - `GET /bench/query?seed=...`: query extraction.
++  - `GET /bench/path/:id`: dynamic path extraction.
++  - `GET /bench/cached/plaintext`: immutable in-memory string response.
++  - `GET /bench/cached/query?key=...`: lookup in a preloaded in-memory map.
++- Added one Zrk Lua script per workload and explicit route-to-script selection.
++- Registered all six workloads for both `specs: v1` and `specs: v2` in the Breeze framework config. The names are not aliases to the legacy routes.
++- Added a coverage audit: `ruby .tasks/workload_coverage.rb`. It reports each framework and missing workload names; `--strict` exits non-zero unless all framework configs have six mappings.
++- Added validation for incomplete workload maps and duplicate plaintext/cache or query/cache route mappings.
++- Moved Zrk timing markers inside the Zrk container entrypoint. PowerJoular integration now uses the actual Zrk execution interval rather than Docker wrapper startup/shutdown time.
++- Tightened PowerJoular CSV integration: samples must bracket the benchmark interval within 1.5 seconds, internal sample gaps may not exceed 2.5 seconds, and incomplete coverage is rejected.
++- Updated `.env` to the verified host CPU range: server `0-3`, load generator `4-11`, concurrency `128,256,512`.
++
++## Coverage status — important
++
++The archive contains 450 framework configurations. At the time this patch was prepared, the audit reports:
++
++- 1 framework with all six workload mappings: `go/breeze`.
++- 449 frameworks still missing some or all of the six workload mappings and corresponding application handlers.
++
++This patch does **not** claim six-workload support for those 449 applications. Adding a config alias without implementing the handler would produce invalid benchmark labels and is deliberately rejected. The remaining applications require language/framework-specific route implementations and must be ported and verified before the project can be called complete.
++
++## Validation performed
++
++- Ruby syntax checks passed for workload routing, PowerJoular integration, CSV integration, Zrk container wrapper, and coverage audit.
++- Workload routing test passed: all six routes select their dedicated Lua script.
++- Breeze config test passed: both v1 and v2 contain exactly six distinct workload paths.
++- Synthetic PowerJoular CSV integration test passed: a 15-second interval integrated to 600 J at 40 W with 100% coverage.
++- Zrk entrypoint shell syntax passed.
++- Full Docker/RAPL integration and Breeze compilation could not be run in this build environment: Docker is unavailable, and the available Go toolchain is Go 1.23 while the project requires Go 1.27.4. The user's Debian host is required for end-to-end validation.
+diff -ruN a/README.md b/README.md
+--- a/README.md	2026-12-07 14:37:44.000000000 +0000
++++ b/README.md	2026-12-07 19:14:15.033669817 +0000
+@@ -110,41 +110,39 @@
+                              # framework version, files, command, and overrides
+ ```
+ 
+-### Additional named workloads and PowerJoular energy
++### Six standardized workloads and PowerJoular energy
+ 
+-The runner preserves the selected upstream v1/v2 workloads and adds six named
+-compatibility measurements by reusing existing application routes. For v2 the
+-mapping is:
++The standardized workload contract uses six distinct routes. Each name must
++refer to a real handler with the behavior described below; aliases to the
++legacy root or serialization route are not accepted:
+ 
+-| Workload name | Existing route used | Notes |
++| Workload | Route | Required behavior |
+ |:--|:--|:--|
+-| `plaintext` | `GET /` | Existing root route returns an empty body. |
+-| `json` | `POST /deserialization` | Existing JSON body parsing and JSON response. |
+-| `query` | `GET /serialization?seed=...` | Existing seed query and JSON serialization. |
+-| `path-param` | `GET /user/:id` | Existing dynamic route and parameter extraction. |
+-| `cached-plaintext` | `GET /` | Route-only counterpart; no cache is added. |
+-| `cached-query` | `GET /serialization?seed=...` | Route-only counterpart; no cache is added. |
+-
+-No framework application route is renamed or replaced. These are additional
+-benchmark labels, not new handlers. The `cached-*` labels do not measure a real
+-in-memory cache, and `plaintext` reuses the upstream empty-body root route; the
+-mapping is deliberately explicit so those results are not mistaken for a
+-separate cache or non-empty plaintext implementation. V1 configs list all six
+-names, but JSON/query aliases are `null` because the v1 contract has no matching
+-JSON or query route; only supported v1 counterparts are executed.
++| `plaintext` | `GET /bench/plaintext` | Return a fixed non-empty plaintext response. |
++| `json` | `POST /bench/json` | Parse a JSON request body and serialize a JSON response. |
++| `query` | `GET /bench/query?seed=...` | Read a query parameter and return its value. |
++| `path-param` | `GET /bench/path/:id` | Extract and return a dynamic path parameter. |
++| `cached-plaintext` | `GET /bench/cached/plaintext` | Return a preloaded immutable in-memory string. |
++| `cached-query` | `GET /bench/cached/query?key=...` | Look up a preloaded in-memory map entry using a query parameter. |
++
++The cached workloads must not access Redis, a database, disk, or another service.
++The original v1/v2 contract routes remain present and are measured separately.
++Breeze now implements all six routes in `go/breeze/main.go`; its configuration
++registers the six named workloads for both specs versions. Other framework
++applications must implement the same contract before they can be marked as
++six-workload complete. Run `ruby .tasks/workload_coverage.rb` to see exact
++coverage; `--strict` exits non-zero while any framework is incomplete.
+ 
+ The default concurrency matrix is `128,256,512`. Override it with
+ `CONCURRENCIES=...` when generating Makefiles.
+ 
+-PowerJoular 2.0.0 is integrated into every measured workload by default. The
+-bundled package is amd64-only, so the benchmark host must be x86_64 and expose
+-RAPL powercap sensors to Docker. The monitor runs in a separate container
+-sharing the framework container's PID namespace and read-only host `/sys`
+-access. It records process-attributed CPU power and system CPU-package RAPL
+-power separately. Process-attributed energy is an allocation based on CPU
+-usage, not a direct per-process hardware meter. The run fails rather than
+-substituting a TDP estimate when valid RAPL samples are unavailable. Set
+-`POWERJOULAR=off` only to explicitly disable energy monitoring.
++PowerJoular 2.0.0 runs on the Debian host so it can access host RAPL/GPU sensors.
++Process-attributed CPU energy is an estimate based on process CPU share, not a
++direct per-process hardware measurement. System CPU-package energy is a direct
++RAPL reading and includes other host CPU activity. The harness keeps these
++metrics separate and rejects incomplete sample coverage rather than treating
++partial energy integration as valid. Set `POWERJOULAR=off` only to explicitly
++disable energy monitoring.
+ 
+ ## 📊 Results
+ 
+@@ -327,3 +325,33 @@
+ ## 📄 License
+ 
+ This project is available under the [MIT License](LICENSE).
++
++
++## Isolated load generation and host-side energy measurement
++
++The benchmark harness runs the host-installed `zrk` binary in a dedicated Docker
++container (`.tasks/zrk_container.rb`). The framework remains in its own container.
++The load-generator container uses host networking, mounts the checkout read/write
++for scripts and result JSON, and receives `LOAD_CPUS` as its Docker cpuset.
++
++PowerJoular runs on the Debian host, not in Docker, because it needs direct access
++to host RAPL/GPU sensors. For each workload the wrapper obtains the framework's
++host PID with `docker top`, starts `sudo powerjoular -p PID -f system.csv`, runs
++the load generator, then stops the monitor. PowerJoular writes a system CSV and
++a `system-PID.csv` process-attribution CSV. Energy is integrated only over the
++load-generator wall-clock window. Process energy is CPU-share attribution and
++therefore estimated; system CPU package energy is the direct RAPL reading.
++GPU energy is retained as a separate metric when the GPU sensor is available.
++
++The default concurrency matrix is `128,256,512`. Existing `.results` directories
++are preserved by `run.sh`; a repeated workload's previous PowerJoular directory
++is moved into `powerjoular/archive/` before the new result is written.
++
++### Workload coverage status
++
++Six-workload support is tracked per framework application, not inferred from
++`specs: v1` or `specs: v2`. A framework is complete only when its own config
++registers all six routes and its application implements them. Use
++`ruby .tasks/workload_coverage.rb` for the machine-readable coverage report.
++The current patch adds the six handlers to Breeze; it does not claim that the
++remaining framework applications have been ported yet.
+diff -ruN a/WORKLOAD-COVERAGE.json b/WORKLOAD-COVERAGE.json
+--- a/WORKLOAD-COVERAGE.json	1970-01-01 00:00:00.000000000 +0000
++++ b/WORKLOAD-COVERAGE.json	2026-12-07 19:14:47.043710427 +0000
+@@ -0,0 +1,6310 @@
++{
++  "total_frameworks": 450,
++  "complete_frameworks": 1,
++  "incomplete_frameworks": 449,
++  "required_workloads": [
++    "plaintext",
++    "json",
++    "query",
++    "path-param",
++    "cached-plaintext",
++    "cached-query"
++  ],
++  "frameworks": [
++    {
++      "framework": "c/agoo-c",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "c/apex",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "c/cstl",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "c/cwist-gc-mode",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "c/cwist",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "c/lwan",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "clojure/coast",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "clojure/donkey",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "clojure/http-kit",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "clojure/luminus",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "clojure/pedestal",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "cpp/drogon",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "cpp/libhv",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "cpp/oatpp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "cpp/uwebsockets",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/amber",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/athena-routing",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/athena",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/grip",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/kemal",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/lucky",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/marten",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/orion",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/router.cr",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/runcobo",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/spectre",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/spider-gazelle",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "crystal/toro",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/aspnet-minimal-api",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/aspnet-mvc",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/callmejerry",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/carter",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/codebehind",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/effinitive-framework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/fastendpoints",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/genhttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "csharp/simplify.web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/cgi_hybrid",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/cgi_processes",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/cgi_threads",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/lighttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/serverino",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/vibed",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "d/vibed_light",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/angel3-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/angel3",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/dox",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/jet_server-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/jet_server",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/relic-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/relic",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/shelf-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/shelf",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/spry-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/spry",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/stream-vm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "dart/stream",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/cowboy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/cowboy_stream",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/phoenix_bandit",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/phoenix_cowboy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/plug_bandit",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "elixir/plug_cowboy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/falco",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/frank",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/giraffe-endpoints",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/giraffe",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/oxpecker",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/saturn",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/suave",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "fsharp/websharper",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "gleam/mist",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/aero",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/air",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/apirouter",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/atreugo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/aurora",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/beego",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/breeze",
++      "specs": "v1",
++      "implemented": 6,
++      "required": 6,
++      "missing": [
++
++      ]
++    },
++    {
++      "framework": "go/bunrouter",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/chi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/clevergo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/echo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/fasthttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/fiber",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/flamego",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/flow",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gearbox",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gin",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/go-zero",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/goframe",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gogo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/goravel-fiber",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/goravel-gin",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gorilla-mux",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/goroute",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gorouter-fasthttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gorouter",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/goyave",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/gramework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/hertz",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/httprouter",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/kami",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/laravel",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/macaron",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/mars",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/nethttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/poteto",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/r2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/router",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/rte",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/spine-nethttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/spine",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/stgin",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/tango",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/violetear",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "go/webgo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "goose/naati",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "guile/fibers",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "guile/guile-web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "haskell/scotty",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "haskell/servant",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/activej",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/armeria",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/aspectran",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/blade",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/dropwizard",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/helidon-mp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/helidon-se",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/javalin",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/jersey-grizzly2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/jersey3-grizzly2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/jooby",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/light-4j",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/micronaut",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/quarkus",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/rapidoid",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/restheart",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/shoostr",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/spark",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/spring-webflux",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/spring",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/struts2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/undertow",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/vertx",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "java/vertx4web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/0http-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/0http",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/adonisjs-http",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/adonisjs-slim",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/barejs-uws",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/barejs",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/blaze-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/blaze-node",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/brahma-firelight",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/bunicorn",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/chubbyts-uwebsockets",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/chubbyts",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/concarne",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/durian.js-fastify",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/durian.js",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/elysia-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/elysia-deno",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/elysia-node",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/express-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/express-deno",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/express",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fast",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fastify-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fastify",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/feathersjs",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/foalts",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/foxify",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fulmine.js-uwslite",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fulmine.js",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/fyrejet",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/h3",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/hapi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/hono-deno",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/hono-node",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/hono",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/hyper-express",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/ignisia",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/iotjs-express",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/koa-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/koa",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/loopback",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/low-http-server",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/mesh",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/moleculer",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/morojs-engine",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/morojs",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/muneem",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nestjs-express",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nestjs-fastify",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nextjs",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nhttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nifra-bun",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nifra-node-uws",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nifra-node",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/nitro",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/oak-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/oak-deno",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/polka",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/polkadot",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/pxe",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/rayo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/restana",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/restify",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/routejs-uwebsocket",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/routejs",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/sails",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/sifrr",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/spliffy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/tinyhttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/totaljs",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/tspace-spear",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/turbo_polka",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/ultimate-express",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/uwebsockets",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/vinext",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/vixeny-bun",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/vixeny-deno",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "javascript/yume-server",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "julia/genie",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "julia/http",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "julia/merly",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "julia/mongoose",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "julia/oxygen",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/hexagon-jetty",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/hexagon-netty-epoll",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/hexagon-netty",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/http4k",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/javalin",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/jooby",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/ktor",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "kotlin/spring",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "lua/lapis",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "luau/lute",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/basolato",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/caprese",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/cps-http",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/guildenstern",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/hashi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/httpbeast",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/invoker",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/jester",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/mike",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/powpow",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/prologue",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/rosencrantz",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/scorper",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/supranim",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "nim/whip",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ocaml/dream",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "perl/dancer2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "perl/feersum-psgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "perl/feersum",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "perl/kossy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "perl/mojolicious",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/amp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/antidot",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/aplus-app",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/aplus-one",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/basicphp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/bearframework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/bootgly",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/cakephp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/chubbyphp-swoole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/chubbyphp-workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/chubbyphp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/codeigniter4",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/comet",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/coresky",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/cubex-workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/cubex",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/fastsitephp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/fatfree",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/flight",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/fomo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/framework-x",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/hleb2-roadrunner",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/hleb2-swoole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/hleb2-workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/hleb2",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/hyperf",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/ice",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/imi-workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/kuiper",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/laminas",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/laravel-s-laravel",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/laravel-s-lumen",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/laravel",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/lemon",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/lumen",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/macropay-solutions-php-framework",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/mark",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/mezzio",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/mixphp-swoole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/mixphp-workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/mixphp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/nano",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/nette",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/one-fpm",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/phalcon",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/simps",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/slim-adapterman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/slim-roadrunner",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/slim-swoole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/slim",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/spiral",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/sunrise-router-roadrunner",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/swoole-coroutine",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/swoole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/symfony-adapterman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/symfony",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/ubiquity",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/webman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/workerman",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/yaf",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "php/yii",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/aiohttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/asgineer",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/baize-asgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/baize-wsgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/blacksheep",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/bottle",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/cherrypy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/clastic",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/django-ninja",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/django",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/emmett",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/falcon",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/fastapi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/fastpysgi-wsgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/flask",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/guillotina",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/heaven",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/index.py",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/jero",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/klein",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/lihil",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/litestar",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/masonite",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/micropie",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/molten",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/mq-bridge-py",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/nameko",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/oxapy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/panther",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-asgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-blacksheep",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-django",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-fastapi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-flask",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/peregrine-wsgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/pyramid",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/quart",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/responder",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/robyn",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/sanic",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/starlette",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/tonberry",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/tornado",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/turbogears",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/veil",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/veloce",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/weft-asgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/weft-fastapi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/weft-wsgi",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "python/wred",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "r/ambiorix",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "r/httpuv",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "r/plumber",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "r/restrserve",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "r/rserve",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/agoo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/camping",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/cuba",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/grape",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/hanami-api",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/hanami",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/iodine",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/rack_app",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/rage",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/rails-api",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/rails",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/roda",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/sinatra",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "ruby/syro",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/actix",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/argan",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/axum",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/gotham",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/graphul",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/hyper",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/hyperlane",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/iron",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/khttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/may_minihttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/micro-web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/mq-bridge",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/nickel",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/ohkami-nio",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/ohkami-smol",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/ohkami-tokio",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/oxidy",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/pakem",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/poem",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/potato",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/proa",
++      "specs": "v2",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/rama",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/reinhardt-web",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/rocket",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/ruvel",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/salvo",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/silent",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/summer-boot",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/tako",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/tide",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/trillium-smol",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/trillium-tokio",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/viz",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/warp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/zeno-rs-actix",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "rust/zeno-rs-axum",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/cask",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/http4s",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/pekkohttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/play",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/sharaf",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "scala/zio-http",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/flying-fox",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/garuda",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/hummingbird-framework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/kitura",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/swifter-framework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "swift/vapor-framework",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/fasthttp",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/pico",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/vanilla_epoll",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/vanilla_io_uring",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/veb",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "v/viltrum",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "zig/anole",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "zig/dusty",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "zig/httpz",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    },
++    {
++      "framework": "zig/zzz",
++      "specs": "v1",
++      "implemented": 0,
++      "required": 6,
++      "missing": [
++        "plaintext",
++        "json",
++        "query",
++        "path-param",
++        "cached-plaintext",
++        "cached-query"
++      ]
++    }
++  ]
++}
+diff -ruN a/config.yaml b/config.yaml
+--- a/config.yaml	2026-12-07 14:36:56.000000000 +0000
++++ b/config.yaml	2026-12-07 19:13:16.615440696 +0000
+@@ -29,29 +29,6 @@
+   [Install]
+   WantedBy=multi-user.target
+ 
+-# Additional named workload aliases. These reuse the framework's existing
+-# contract routes instead of changing any application route. The two cached-*
+-# entries are route-only counterparts; they do not prove application caching.
+-benchmark:
+-  powerjoular:
+-    enabled: true
+-    image: web-frameworks-powerjoular:2.0.0
+-  compatibility_workloads:
+-    v2:
+-      plaintext: "GET:/"
+-      json: "POST:/deserialization"
+-      query: "GET:/serialization?seed=abcdefgh"
+-      path-param: "GET:/user/00000042"
+-      cached-plaintext: "GET:/"
+-      cached-query: "GET:/serialization?seed=abcdefgh"
+-    v1:
+-      plaintext: "GET:/"
+-      json: null       # Not part of the v1 contract.
+-      query: null      # Not part of the v1 contract.
+-      path-param: "GET:/user/00000042"
+-      cached-plaintext: "GET:/"
+-      cached-query: null # No query workload exists in the v1 contract.
+-
+ providers:
+   docker:
+     build:
+diff -ruN a/go/breeze/config.yaml b/go/breeze/config.yaml
+--- a/go/breeze/config.yaml	2026-12-06 10:50:14.000000000 +0000
++++ b/go/breeze/config.yaml	2026-12-07 19:13:16.615512404 +0000
+@@ -6,3 +6,20 @@
+   version: 2.5
+   engines:
+     - gnet
++
++benchmark:
++  compatibility_workloads:
++    v1:
++      plaintext: "GET:/bench/plaintext"
++      json: "POST:/bench/json"
++      query: "GET:/bench/query?seed=abcdefgh"
++      path-param: "GET:/bench/path/00000042"
++      cached-plaintext: "GET:/bench/cached/plaintext"
++      cached-query: "GET:/bench/cached/query?key=abcdefgh"
++    v2:
++      plaintext: "GET:/bench/plaintext"
++      json: "POST:/bench/json"
++      query: "GET:/bench/query?seed=abcdefgh"
++      path-param: "GET:/bench/path/00000042"
++      cached-plaintext: "GET:/bench/cached/plaintext"
++      cached-query: "GET:/bench/cached/query?key=abcdefgh"
+diff -ruN a/go/breeze/main.go b/go/breeze/main.go
+--- a/go/breeze/main.go	2026-12-06 10:50:14.000000000 +0000
++++ b/go/breeze/main.go	2026-12-07 19:14:01.607409100 +0000
+@@ -6,9 +6,25 @@
+ 	"github.com/nelthaarion/breeze/v2"
+ )
+ 
++var (
++	cachedPlaintext = "breeze-bench-cached-plaintext-v1"
++	cachedQueries  = map[string]string{
++		"abcdefgh": "breeze-bench-cached-query-v1",
++		"ijklmnop": "breeze-bench-cached-query-v1",
++		"qrstuvwx": "breeze-bench-cached-query-v1",
++	}
++)
++
++type jsonPayload struct {
++	ID    int    `json:"id"`
++	Name  string `json:"name"`
++	Value int    `json:"value"`
++}
++
+ func main() {
+ 	router := breeze.NewRouter()
+ 
++	// Original framework benchmark contract. These routes remain unchanged.
+ 	router.Handle(breeze.GET, "/", func(ctx *breeze.Context) error {
+ 		return ctx.WriteString("")
+ 	})
+@@ -25,9 +41,38 @@
+ 		return ctx.WriteString(ctx.GetParam("id"))
+ 	})
+ 
++	// Six standardized workloads. Cached endpoints use immutable in-process data;
++	// they do not access Redis, a database, disk, or another service.
++	router.Handle(breeze.GET, "/bench/plaintext", func(ctx *breeze.Context) error {
++		return ctx.WriteString("breeze-bench-plaintext-v1")
++	})
++	router.Handle(breeze.POST, "/bench/json", func(ctx *breeze.Context) error {
++		var payload jsonPayload
++		if err := ctx.Bind(&payload); err != nil {
++			// Bind has already written a 400 response for malformed input.
++			return nil
++		}
++		return ctx.JSON(payload)
++	})
++	router.Handle(breeze.GET, "/bench/query", func(ctx *breeze.Context) error {
++		return ctx.WriteString(ctx.Query("seed"))
++	})
++	router.Handle(breeze.GET, "/bench/path/:id", func(ctx *breeze.Context) error {
++		return ctx.WriteString(ctx.Param("id"))
++	})
++	router.Handle(breeze.GET, "/bench/cached/plaintext", func(ctx *breeze.Context) error {
++		return ctx.WriteString(cachedPlaintext)
++	})
++	router.Handle(breeze.GET, "/bench/cached/query", func(ctx *breeze.Context) error {
++		value, ok := cachedQueries[ctx.Query("key")]
++		if !ok {
++			return breeze.NewHTTPError(400, "unknown benchmark cache key")
++		}
++		return ctx.WriteString(value)
++	})
++
+ 	app := breeze.New(router, breeze.NewEventLoopWorkerPool(runtime.NumCPU()))
+ 	app.SetPollYield(breeze.PollYieldNever)
+ 	app.SetZeroCopyHeaders(true)
+ 	app.Run(3000, true)
+-
+ }
+diff -ruN a/run.sh b/run.sh
+--- a/run.sh	2026-12-07 11:41:12.000000000 +0000
++++ b/run.sh	2026-12-07 19:11:56.815680526 +0000
+@@ -112,7 +112,7 @@
+     echo "Cannot release TCP port 3000; check permissions to terminate its owner." >&2
+     exit 1
+   fi
+-  rm -rf "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results"
++  # Preserve existing measurements; create missing result directories only.
+   for level in $(printf '%s' "${CONCURRENCIES:-128,256,512}" | tr ',' ' '); do
+     mkdir -p "$BASEDIR/$LANGUAGE/$FRAMEWORK/.results/$level"
+   done

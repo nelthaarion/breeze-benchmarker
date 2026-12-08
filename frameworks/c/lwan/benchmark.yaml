@@ -1,5 +1,0 @@
-schema_version: 1
-name: "Lwan"
-version: "0.7"
-website: https://lwan.ws
-description: "Lwan handlers with longest-prefix URL routes; JSON bodies built by a small shared header."

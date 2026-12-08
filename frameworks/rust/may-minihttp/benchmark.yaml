@@ -1,6 +1,0 @@
-schema_version: 1
-name: "may_minihttp"
-version: "0.1"
-website: https://github.com/Xudong-Huang/may_minihttp
-description: "may_minihttp coroutine HTTP server (the TechEmpower-style minimal service) with a hand-written match on (method, path)."
-notes: "The framework only accepts &'static str response headers, so the per-request X-Echo-Id value is interned once per distinct value."

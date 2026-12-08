@@ -1,5 +1,0 @@
-schema_version: 1
-name: "uWebSockets.js"
-version: "20.71"
-website: https://github.com/uNetworking/uWebSockets.js
-description: "uWebSockets.js App (get/post/any routes, cork/onData); one worker per CPU from the platform."
