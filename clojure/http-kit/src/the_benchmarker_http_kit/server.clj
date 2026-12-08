@@ -1,7 +1,8 @@
 (ns the-benchmarker-http-kit.server
   (:gen-class)
   (:require [org.httpkit.server :as http-kit]
-            [reitit.ring :as ring]))
+            [reitit.ring :as ring]
+            [ring.middleware.params :refer [wrap-params]]))
 
 (def cached-queries {"abcdefgh" "abcdefgh" "ijklmnop" "ijklmnop" "qrstuvwx" "qrstuvwx"})
 (defn text-response [body] {:status 200 :headers {"content-type" "text/plain"} :body body})
@@ -20,7 +21,8 @@
     (text-response value)
     {:status 404 :body ""}))
 (def app
-  (ring/ring-handler
+  (wrap-params
+   (ring/ring-handler
    (ring/router
     [["/" {:get root}]
      ["/user" {:post create-user}]
@@ -31,5 +33,5 @@
      ["/bench/path/:id" {:get path-param}]
      ["/bench/cached/plaintext" {:get cached-plaintext}]
      ["/bench/cached/query" {:get cached-query}]])
-   (ring/create-default-handler)))
+   (ring/create-default-handler))))
 (defn -main [& _] (http-kit/run-server app {:ip "0.0.0.0" :port 3000}))
